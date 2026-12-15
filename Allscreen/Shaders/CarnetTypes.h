@@ -317,6 +317,28 @@ typedef struct {
 } CarnetDisplayUniforms;      // 272 bytes
 
 // ---------------------------------------------------------------------------
+// Allscreen: the other layers of a project, composed on the GPU into the
+// layers under and over the open one (TEX_LAYERS_UNDER, TEX_LAYERS_OVER).
+// Each layer's ink is kept as coverage (R8) cropped to where it has any.
+// v_layerInk / f_layerInk draw one such texture as a quad over `rect`
+// (x0, y0, x1, y1 target pixels; the texture's pixel (0, 0) is at its top
+// left), `color.rgb` x coverage x `color.a`, premultiplied: blended
+// "over" into a group's colour, or with colour 1 as ink over ink into a
+// group's gathered coverage (1 - (1 - a)(1 - b)).
+// ---------------------------------------------------------------------------
+typedef struct {
+    simd_float4 rect;
+    simd_float4 color;
+    simd_float2 target;      // the target's width and height (pixels)
+    simd_float2 unused;
+} CarnetLayerInkUniforms;     // 48 bytes
+
+// k_inkTake: the open layer's coverage (the alpha of a CLEAR composite in
+// TEX_DISPLAY) from canvas pixel (rect.x, rect.y) on, into TEX_LAYER_INK
+// (R8). The slot is TEX_BRUSH_IN's, which no kernel binding this one uses.
+#define TEX_LAYER_INK 10
+
+// ---------------------------------------------------------------------------
 // A piece being lifted or placed (k_liftPiece, k_pieceFromImage,
 // k_placePiece). Canvas pixel p (continuous) -> piece pixel
 // (dot(axisX, p - center), dot(axisY, p - center)) + size / 2.

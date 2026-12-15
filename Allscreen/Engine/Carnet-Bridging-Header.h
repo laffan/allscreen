@@ -2,3 +2,5 @@
 #include "../Shaders/CarnetTypes.h"
 // Photoshop files read and written in C (LayeredScrap.swift).
 #include "PSDCodec.h"
+// A layer's ink cropped to where it has any (LayerInk.swift).
+#include "LayerInk.h"

@@ -482,6 +482,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         case pieceRaster(Piece, completion: (CGImage?) -> Void)
         /// A stamp pressed onto the page (k_stamp), in canvas pixels.
         case stamp(StampPress, face: MTLTexture)
+        /// Allscreen: the open layer's ink, kept for a layer (takeLayerInk).
+        case takeInk(UUID, version: Date, completion: ((LayerCoverage?) -> Void)?)
     }
 
     /// A stamp's print as the GPU takes it: StampPrint in canvas pixels.
@@ -513,12 +515,30 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// 0...1): the gutter's grey, or the colour round the page that shows
     /// through a clear gutter. Main thread.
     var magnifierGutter = SIMD3<Float>(0.17, 0.17, 0.18)
-    /// A layered scrap (opened from a PSD): the layers under and over the
-    /// open one, flattened (sRGB, premultiplied, canvas sized), which the
-    /// canvas is shown between (see CARNET_COMPOSITE_LAYERS). Nil for any
-    /// other drawing.
+    /// A project's layers under and over the open one, laid in their
+    /// groups' colours (sRGB, premultiplied, canvas sized), which the
+    /// canvas is shown between (see CARNET_COMPOSITE_LAYERS and
+    /// showLayers). Nil for a drawing on its own.
     private var layersUnder: MTLTexture?
     private var layersOver: MTLTexture?
+    /// Each layer's ink as kept here (see LayerInk.swift): coverage (R8)
+    /// cropped to where it has any, its top left at `origin` (canvas
+    /// pixels); no texture when it has none. `version` is the layer's as
+    /// of when it was taken. Main thread.
+    private struct LayerInk {
+        var texture: MTLTexture?
+        var origin: SIMD2<Int>
+        var version: Date
+    }
+    private var layerInks: [UUID: LayerInk] = [:]
+    /// What lies under and over the open layer (nil: it is on its own),
+    /// laid at the next refresh when changed.
+    private var layerRuns: (under: [LayerRun], over: [LayerRun])?
+    private var layerRunsChanged = false
+    /// A colour group's layers gathered, ink over ink (R8, canvas sized).
+    private var layerGather: MTLTexture?
+    private var layerTintPipeline: MTLRenderPipelineState?
+    private var layerGatherPipeline: MTLRenderPipelineState?
     /// The open layer's opacity, as it is shown (its exports are opaque).
     private var layerOpacity: Float = 1
     /// Allscreen's print look (CARNET_COMPOSITE_PRINT): the open layer's
@@ -643,7 +663,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                      "k_inkFine", "k_inkCopy", "k_inkCoarse", "k_coarseCopy", "k_oilBrushLoad",
                      "k_oilBrush", "k_oilCanvas", "k_solvent", "k_dryAll", "k_composite", "k_shiftLayer",
                      "k_liftPiece", "k_pieceFromImage", "k_placePiece", "k_tear", "k_pieceRaster", "k_stamp",
-                     "k_marker"]
+                     "k_marker", "k_inkTake"]
         for n in names {
             guard let f = lib.makeFunction(name: n) else {
                 throw NSError(domain: "Allscreen", code: 2,
@@ -660,6 +680,25 @@ final class Renderer: NSObject, MTKViewDelegate {
         d.fragmentFunction = lib.makeFunction(name: "f_display")
         d.colorAttachments[0].pixelFormat = .bgra8Unorm
         displayPipeline = try device.makeRenderPipelineState(descriptor: d)
+        // A layer's ink laid "over" in its colour (premultiplied), or
+        // gathered with its group's as ink over ink (see CarnetLayerInkUniforms).
+        func inkPipeline(_ format: MTLPixelFormat, gather: Bool) throws -> MTLRenderPipelineState {
+            let p = MTLRenderPipelineDescriptor()
+            p.vertexFunction = lib.makeFunction(name: "v_layerInk")
+            p.fragmentFunction = lib.makeFunction(name: "f_layerInk")
+            let a = p.colorAttachments[0]!
+            a.pixelFormat = format
+            a.isBlendingEnabled = true
+            a.rgbBlendOperation = .add
+            a.alphaBlendOperation = .add
+            a.sourceRGBBlendFactor = .one
+            a.sourceAlphaBlendFactor = .one
+            a.destinationRGBBlendFactor = gather ? .oneMinusSourceColor : .oneMinusSourceAlpha
+            a.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            return try device.makeRenderPipelineState(descriptor: p)
+        }
+        layerTintPipeline = try inkPipeline(.rgba8Unorm, gather: false)
+        layerGatherPipeline = try inkPipeline(.r8Unorm, gather: true)
     }
 
     /// Creates the canvas the first time the view knows its screen.
@@ -741,6 +780,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         pendingBlocks = TileSet(capacity: blockGrid.count)
         contentBlocks = TileSet(capacity: blockGrid.count)
         movePaper = nil; moveMarks = nil; moveShift = nil
+        // The other layers are laid again at the new size.
+        if layerRuns != nil { layerRunsChanged = true }
         dirty = TileSet(capacity: n)
         dabBins = DabBins(capacity: n)
         for _ in 0..<Self.frameSlots {
@@ -793,31 +834,224 @@ final class Renderer: NSObject, MTKViewDelegate {
         needsPresent = true
     }
 
-    /// Shows the canvas as one layer of a layered scrap, between `under`
-    /// and `over` (the other layers flattened: sRGB, premultiplied alpha,
-    /// rows top to bottom, `width` x `height`, which must be the canvas's
-    /// size; until it is, the canvas shows alone), at `opacity`. Nil
-    /// pictures: the canvas is a drawing on its own again.
-    func setLayers(under: [UInt8]?, over: [UInt8]?, width: Int, height: Int, opacity: Float = 1) {
-        guard let under = under, let over = over, width > 0, height > 0,
-              under.count >= width * height * 4, over.count >= width * height * 4 else {
-            if layersUnder != nil {
-                layersUnder = nil
-                layersOver = nil
-                needsFullComposite = true
-                needsPresent = true
+    // MARK: - Allscreen: the other layers
+
+    /// Shows the canvas as one layer of a project, between `under` and
+    /// `over` (bottom first), at `opacity`. They are laid at the next
+    /// refresh from the layers' ink kept here (keepLayerInk, takeLayerInk);
+    /// a layer with none kept is left out until it is. Main thread.
+    func showLayers(under: [LayerRun], over: [LayerRun], opacity: Float) {
+        layerRuns = (under, over)
+        layerOpacity = min(max(opacity, 0), 1)
+        layerRunsChanged = true
+    }
+
+    /// The canvas is a drawing on its own again.
+    func showLayersAlone() {
+        guard layerRuns != nil || layersUnder != nil else { return }
+        layerRuns = nil
+        layerRunsChanged = true
+    }
+
+    /// The version of a layer's ink kept here (nil: none is).
+    func layerInkVersion(_ id: UUID) -> Date? { layerInks[id]?.version }
+
+    /// Keeps a layer's ink (nil or empty: it has none) as of `version`,
+    /// unless a newer one is kept; the layers are laid again with it.
+    func keepLayerInk(_ id: UUID, _ ink: LayerCoverage?, version: Date) {
+        if let kept = layerInks[id], kept.version > version { return }
+        var texture: MTLTexture?
+        if let ink = ink, !ink.isEmpty {
+            texture = ink.bytes.withUnsafeBytes { b in
+                uploadedTexture(.r8Unorm, ink.width, ink.height, bytes: b.baseAddress!, bytesPerRow: ink.width)
             }
+        }
+        layerInks[id] = LayerInk(texture: texture, origin: SIMD2<Int>(ink?.x ?? 0, ink?.y ?? 0), version: version)
+        if layerRuns != nil { layerRunsChanged = true }
+    }
+
+    /// Forgets the ink kept for every layer but those in `ids`.
+    func forgetLayerInks(keeping ids: Set<UUID>) {
+        layerInks = layerInks.filter { ids.contains($0.key) }
+    }
+
+    /// Keeps the open layer's ink for layer `id` as of `version`, taken
+    /// once the edits before this call have run (before a drawing loaded
+    /// after it replaces the canvas), to lie under or over the next layer
+    /// opened at once. It counts as kept from now. `completion`, if
+    /// given, gets it too (main queue; nil if it could not be read).
+    func takeLayerInk(_ id: UUID, version: Date, completion: ((LayerCoverage?) -> Void)? = nil) {
+        if let kept = layerInks[id], kept.version > version {
+            if let completion = completion { DispatchQueue.main.async { completion(nil) } }
             return
         }
-        layersUnder = under.withUnsafeBytes { b in
-            uploadedTexture(.rgba8Unorm, width, height, bytes: b.baseAddress!, bytesPerRow: width * 4)
+        layerInks[id] = LayerInk(texture: layerInks[id]?.texture, origin: layerInks[id]?.origin ?? .zero,
+                                 version: version)
+        enqueue(.takeInk(id, version: version, completion: completion))
+    }
+
+    /// The open layer's ink into a texture of its own (k_inkTake): where
+    /// the canvas may hold marks (the blocks a snapshot keeps), from its
+    /// transparent export.
+    private func encodeTakeInk(_ cb: MTLCommandBuffer, compute: inout MTLComputeCommandEncoder?, id: UUID,
+                               version: Date, completion: ((LayerCoverage?) -> Void)?) {
+        let w = canvasWidth, h = canvasHeight
+        func keep(_ texture: MTLTexture?, _ origin: SIMD2<Int>) {
+            if let kept = layerInks[id], kept.version > version { return }
+            layerInks[id] = LayerInk(texture: texture, origin: origin, version: version)
+            if layerRuns != nil { layerRunsChanged = true }
         }
-        layersOver = over.withUnsafeBytes { b in
-            uploadedTexture(.rgba8Unorm, width, height, bytes: b.baseAddress!, bytesPerRow: width * 4)
+        func finish(_ c: LayerCoverage?) {
+            if let completion = completion { DispatchQueue.main.async { completion(c) } }
         }
-        layerOpacity = min(max(opacity, 0), 1)
+        let done = completion
+        var x0 = w, y0 = h, x1 = 0, y1 = 0
+        func add(_ r: PixelRect) {
+            x0 = min(x0, r.x0); y0 = min(y0, r.y0); x1 = max(x1, r.x1); y1 = max(y1, r.y1)
+        }
+        if w > 0 {
+            let b = blockGrid.side
+            for i in contentBlocks.indices {
+                let bx = i % blockGrid.columns, by = i / blockGrid.columns
+                add(PixelRect(x0: bx * b, y0: by * b, x1: (bx + 1) * b, y1: (by + 1) * b))
+            }
+            let t = grid.side
+            for i in inkTiles.candidates + oilTiles.indices + solubleTiles.indices {
+                let tx = i % grid.columns, ty = i / grid.columns
+                add(PixelRect(x0: tx * t, y0: ty * t, x1: (tx + 1) * t, y1: (ty + 1) * t))
+            }
+        }
+        let box = PixelRect(x0: max(x0, 0), y0: max(y0, 0), x1: min(x1, w), y1: min(y1, h))
+        guard !box.isEmpty else {
+            keep(nil, .zero)
+            finish(LayerCoverage())
+            return
+        }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: box.width, height: box.height,
+                                                         mipmapped: false)
+        d.usage = [.shaderRead, .shaderWrite]
+        d.storageMode = .private
+        guard let texture = device.makeTexture(descriptor: d),
+              let image = encodeExportImage(cb, compute: &compute, transparent: true),
+              let enc = cb.makeComputeCommandEncoder() else {
+            // Not kept: read from its picture instead.
+            layerInks[id] = nil
+            finish(nil)
+            return
+        }
+        var L = CarnetLayerInkUniforms()
+        L.rect = SIMD4<Float>(Float(box.x0), Float(box.y0), Float(box.x1), Float(box.y1))
+        enc.setBytes(&L, length: MemoryLayout<CarnetLayerInkUniforms>.stride, index: 0)
+        enc.setTexture(image, index: Int(TEX_DISPLAY))
+        enc.setTexture(texture, index: Int(TEX_LAYER_INK))
+        dispatchRect(enc, "k_inkTake", width: box.width, height: box.height)
+        enc.endEncoding()
+        keep(texture, SIMD2<Int>(box.x0, box.y0))
+        guard completion != nil else { return }
+        let n = box.width * box.height
+        guard let buffer = device.makeBuffer(length: n, options: .storageModeShared),
+              let blit = cb.makeBlitCommandEncoder() else { finish(nil); return }
+        blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                  sourceSize: MTLSize(width: box.width, height: box.height, depth: 1), to: buffer,
+                  destinationOffset: 0, destinationBytesPerRow: box.width, destinationBytesPerImage: n)
+        blit.endEncoding()
+        cb.addCompletedHandler { _ in
+            DispatchQueue.global(qos: .userInitiated).async {
+                // Cropped again, to the ink itself.
+                let c = LayerCoverage(cropping: UnsafeRawBufferPointer(start: buffer.contents(), count: n),
+                                      width: box.width, height: box.height, stride: box.width, x: box.x0, y: box.y0)
+                DispatchQueue.main.async { done?(c) }
+            }
+        }
+    }
+
+    /// Lays the layers under and over the open one (layerRuns) from their
+    /// ink: each colour group's run gathered, ink over ink (a run of one
+    /// layer needs none), then laid "over" in the group's colour.
+    private func encodeLayerRuns(_ cb: MTLCommandBuffer) {
+        layerRunsChanged = false
         needsFullComposite = true
         needsPresent = true
+        let w = canvasWidth, h = canvasHeight
+        guard let runs = layerRuns, w > 0, h > 0, let tint = layerTintPipeline, let gather = layerGatherPipeline else {
+            layersUnder = nil
+            layersOver = nil
+            layerGather = nil
+            return
+        }
+        func target(_ t: MTLTexture?, _ format: MTLPixelFormat) -> MTLTexture? {
+            if let t = t, t.width == w, t.height == h { return t }
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: w, height: h, mipmapped: false)
+            d.usage = [.renderTarget, .shaderRead]
+            d.storageMode = .private
+            return device.makeTexture(descriptor: d)
+        }
+        guard let under = target(layersUnder, .rgba8Unorm), let over = target(layersOver, .rgba8Unorm) else {
+            layersUnder = nil
+            layersOver = nil
+            return
+        }
+        layersUnder = under
+        layersOver = over
+        let size = SIMD2<Float>(Float(w), Float(h))
+        func pass(_ t: MTLTexture, clear: Bool, _ pipe: MTLRenderPipelineState) -> MTLRenderCommandEncoder? {
+            let rpd = MTLRenderPassDescriptor()
+            rpd.colorAttachments[0].texture = t
+            rpd.colorAttachments[0].loadAction = clear ? .clear : .load
+            rpd.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+            rpd.colorAttachments[0].storeAction = .store
+            let e = cb.makeRenderCommandEncoder(descriptor: rpd)
+            e?.setRenderPipelineState(pipe)
+            return e
+        }
+        func draw(_ e: MTLRenderCommandEncoder, _ tex: MTLTexture, at origin: SIMD2<Int>, color: SIMD3<Float>,
+                  opacity: Float) {
+            var L = CarnetLayerInkUniforms()
+            L.rect = SIMD4<Float>(Float(origin.x), Float(origin.y), Float(origin.x + tex.width),
+                                  Float(origin.y + tex.height))
+            L.color = SIMD4<Float>(color, min(max(opacity, 0), 1))
+            L.target = size
+            e.setVertexBytes(&L, length: MemoryLayout<CarnetLayerInkUniforms>.stride, index: 0)
+            e.setFragmentBytes(&L, length: MemoryLayout<CarnetLayerInkUniforms>.stride, index: 0)
+            e.setFragmentTexture(tex, index: 0)
+            e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        }
+        for (t, list) in [(under, runs.under), (over, runs.over)] {
+            var e = pass(t, clear: true, tint)
+            for run in list where run.opacity > 0 {
+                let inks: [(texture: MTLTexture, origin: SIMD2<Int>, opacity: Float)] = run.layers.compactMap { l in
+                    guard l.opacity > 0, let k = layerInks[l.id], let tex = k.texture else { return nil }
+                    return (tex, k.origin, l.opacity)
+                }
+                if inks.count == 1, let one = inks.first, let e = e {
+                    draw(e, one.texture, at: one.origin, color: run.color, opacity: run.opacity * one.opacity)
+                    continue
+                }
+                guard inks.count > 1, let g = target(layerGather, .r8Unorm) else { continue }
+                layerGather = g
+                e?.endEncoding()
+                if let ge = pass(g, clear: true, gather) {
+                    for k in inks {
+                        draw(ge, k.texture, at: k.origin, color: SIMD3<Float>(1, 1, 1), opacity: k.opacity)
+                    }
+                    ge.endEncoding()
+                }
+                e = pass(t, clear: false, tint)
+                guard let next = e else { continue }
+                // The group's gathered ink, over where its layers lie.
+                var bx0 = w, by0 = h, bx1 = 0, by1 = 0
+                for k in inks {
+                    bx0 = min(bx0, k.origin.x); by0 = min(by0, k.origin.y)
+                    bx1 = max(bx1, k.origin.x + k.texture.width); by1 = max(by1, k.origin.y + k.texture.height)
+                }
+                bx0 = max(bx0, 0); by0 = max(by0, 0); bx1 = min(bx1, w); by1 = min(by1, h)
+                guard bx1 > bx0, by1 > by0 else { continue }
+                next.setScissorRect(MTLScissorRect(x: bx0, y: by0, width: bx1 - bx0, height: by1 - by0))
+                draw(next, g, at: SIMD2<Int>(0, 0), color: run.color, opacity: run.opacity)
+                next.setScissorRect(MTLScissorRect(x: 0, y: 0, width: w, height: h))
+            }
+            e?.endEncoding()
+        }
     }
 
     /// The layered scrap's other layers, when they fit the canvas.
@@ -2990,7 +3224,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private func frame(_ view: MTKView, now: Double, present: Bool, waitForSlot: Bool) {
         let encodeStart = metrics == nil ? 0 : CACurrentMediaTime()
         if replay == nil { strokes.tick(now: now) }
-        guard !edits.isEmpty || strokes.hasPendingDabs || needsPresent || needsFullComposite ||
+        guard !edits.isEmpty || strokes.hasPendingDabs || needsPresent || needsFullComposite || layerRunsChanged ||
                 inkTiles.isActive || !fastCompositeLater.indices.isEmpty else { return }
 
         let timeout: DispatchTime = waitForSlot ? .now() + .milliseconds(250) : .now()
@@ -3121,6 +3355,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 encodeExport(cb, compute: &compute, transparent: transparent, completion: completion)
             case .coverage(let completion):
                 encodeExport(cb, compute: &compute, transparent: true, coverage: completion) { _ in }
+            case .takeInk(let id, let version, let completion):
+                encodeTakeInk(cb, compute: &compute, id: id, version: version, completion: completion)
             case .thumbnail(let maxSide, let completion):
                 compute?.endEncoding()
                 compute = nil
@@ -3219,6 +3455,13 @@ final class Renderer: NSObject, MTKViewDelegate {
             encodeInk(encoder(), plan: plan, slot: fi, now: now)
         }
         lastSimulatedTiles = plan.fine.count
+
+        // Allscreen: the other layers, laid again when they changed.
+        if layerRunsChanged {
+            compute?.endEncoding()
+            compute = nil
+            encodeLayerRuns(cb)
+        }
 
         // Composite: direct edits, tiles stepped at full rate (skipped if
         // the fine pass found them dry and unchanged), and a slice of the
@@ -3529,6 +3772,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         s.seed = d.seed
         s.strokeTime = d.strokeTime
         s.travel = d.travel
+        s.pad1 = d.bleed
         return s
     }
 
@@ -3664,6 +3908,13 @@ final class Renderer: NSObject, MTKViewDelegate {
             let r = grid.contact(d, kind: .oil, radius: t.canvasRadius)
             u.rectOrigin = SIMD2<Int32>(Int32(r.x0), Int32(r.y0))
             u.rectSize = SIMD2<Int32>(Int32(max(r.width, 0)), Int32(max(r.height, 0)))
+            if mode == Int32(CARNET_EXCHANGE_INK) {
+                // The ink brush pulls out ink that was wet when its stroke
+                // began, not its own fresh film (inkBrushWork's pool).
+                var pool = false
+                grid.forEachTile(r) { if !pool && inkStrokeOrigin.contains($0) { pool = true } }
+                u.dab.pad1 = pool ? 1 : 0
+            }
             setUniforms(enc, u)
 
             enc.setTexture(brushA, index: Int(TEX_BRUSH_IN))
@@ -3856,16 +4107,45 @@ final class Renderer: NSObject, MTKViewDelegate {
                               transparent: Bool, coverage: (([UInt8]?, Int, Int) -> Void)? = nil,
                               completion: @escaping (Data?) -> Void) {
         let w = canvasWidth, h = canvasHeight
-        if exportImage == nil { exportImage = makeTexture(.rgba8Unorm, w, h) }
-        if exportList == nil { exportList = device.makeBuffer(length: grid.count * 8, options: .storageModeShared) }
         let rowBytes = w * 4
-        guard w > 0, h > 0, let image = exportImage, let list = exportList,
-              let pixels = device.makeBuffer(length: rowBytes * h, options: .storageModeShared) else {
+        guard w > 0, h > 0, let pixels = device.makeBuffer(length: rowBytes * h, options: .storageModeShared),
+              let image = encodeExportImage(cb, compute: &compute, transparent: transparent) else {
             DispatchQueue.main.async {
                 if let coverage = coverage { coverage(nil, 0, 0) } else { completion(nil) }
             }
             return
         }
+        let blit = cb.makeBlitCommandEncoder()!
+        blit.copy(from: image, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                  sourceSize: MTLSize(width: w, height: h, depth: 1), to: pixels, destinationOffset: 0,
+                  destinationBytesPerRow: rowBytes, destinationBytesPerImage: rowBytes * h)
+        blit.endEncoding()
+        cb.addCompletedHandler { _ in
+            DispatchQueue.global(qos: .userInitiated).async {
+                if let coverage = coverage {
+                    let px = pixels.contents().assumingMemoryBound(to: UInt8.self)
+                    var alpha = [UInt8](repeating: 0, count: w * h)
+                    for i in 0..<(w * h) { alpha[i] = px[i * 4 + 3] }
+                    DispatchQueue.main.async { coverage(alpha, w, h) }
+                    return
+                }
+                let data = ImageExport.encode(pixels.contents(), width: w, height: h, transparent: transparent)
+                DispatchQueue.main.async { completion(data) }
+            }
+        }
+    }
+
+    /// The whole canvas composited (k_composite) into exportImage, made
+    /// the first time: with its paper and every layer as shown, or
+    /// `transparent` (CARNET_COMPOSITE_CLEAR), the open layer's marks
+    /// alone. Nil if it could not be made. Ends `compute`.
+    private func encodeExportImage(_ cb: MTLCommandBuffer, compute: inout MTLComputeCommandEncoder?,
+                                   transparent: Bool) -> MTLTexture? {
+        let w = canvasWidth, h = canvasHeight
+        guard w > 0, h > 0 else { return nil }
+        if exportImage == nil { exportImage = makeTexture(.rgba8Unorm, w, h) }
+        if exportList == nil { exportList = device.makeBuffer(length: grid.count * 8, options: .storageModeShared) }
+        guard let image = exportImage, let list = exportList else { return nil }
         let entries = list.contents().assumingMemoryBound(to: SIMD2<UInt32>.self)
         for t in 0..<grid.count { entries[t] = SIMD2(grid.packed(t), 0) }
 
@@ -3898,25 +4178,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         dispatchTiles(enc, "k_composite", count: grid.count)
         enc.endEncoding()
         compute = nil
-
-        let blit = cb.makeBlitCommandEncoder()!
-        blit.copy(from: image, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
-                  sourceSize: MTLSize(width: w, height: h, depth: 1), to: pixels, destinationOffset: 0,
-                  destinationBytesPerRow: rowBytes, destinationBytesPerImage: rowBytes * h)
-        blit.endEncoding()
-        cb.addCompletedHandler { _ in
-            DispatchQueue.global(qos: .userInitiated).async {
-                if let coverage = coverage {
-                    let px = pixels.contents().assumingMemoryBound(to: UInt8.self)
-                    var alpha = [UInt8](repeating: 0, count: w * h)
-                    for i in 0..<(w * h) { alpha[i] = px[i * 4 + 3] }
-                    DispatchQueue.main.async { coverage(alpha, w, h) }
-                    return
-                }
-                let data = ImageExport.encode(pixels.contents(), width: w, height: h, transparent: transparent)
-                DispatchQueue.main.async { completion(data) }
-            }
-        }
+        return image
     }
 
     // MARK: - Thumbnail

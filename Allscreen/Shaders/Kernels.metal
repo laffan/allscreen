@@ -210,12 +210,12 @@ kernel void k_marker(constant CarnetUniforms& U                [[buffer(BUF_UNIF
     float2 x = carnet::toF2(p) + 0.5f;
     float m = 0.0f;
     for (uint mask = bin.y; mask != 0; mask &= mask - 1u) {
-        m = max(m, carnet::markerCover(x, dabs[ctz(mask)], U.tool));
+        m = max(m, carnet::markerCover(x, dabs[ctz(mask)], U.tool, U.surface.resScale));
     }
     if (m <= 0.0f) return;
     uint2 c = carnet::toU2(p);
     float4 st = stain.read(c);
-    float3 od = carnet::markerDensity(U.tool.color.xyz) * m;
+    float3 od = carnet::markerPrintDensity(carnet::markerDensity(U.tool.color.xyz), m);
     if (od.x <= st.x && od.y <= st.y && od.z <= st.z) return;
     stain.write(carnet::roundHalf(carnet::f4(max(st.xyz, od), st.w)), c);
 }
@@ -777,7 +777,8 @@ kernel void k_oilBrush(constant CarnetUniforms& U                     [[buffer(B
                     here = carnet::f4(here.xyz + so.pigment, here.w);
                     work = carnet::solubleBrushWork(share, U.tool);
                 }
-                carried = carnet::inkBrushWork(k * work, body * work, here, carried, U.tool).brush;
+                carried = carnet::inkBrushWork(k * work, body * work, here, carried, U.tool,
+                                               U.dab.ds / max(U.tool.radius, 1.0f), U.dab.pad1).brush;
             }
         }
     }
@@ -888,7 +889,8 @@ kernel void k_oilCanvas(constant CarnetUniforms& U                     [[buffer(
             st = carnet::f4(st.xyz - lifted, st.w * (1.0f - share));
             wet = carnet::f4(wet.xyz + lifted, wet.w);
         }
-        wet = carnet::inkBrushWork(k * work, body * work, wet, sampleBrushInk(brushInkIn, uv), U.tool).canvas;
+        wet = carnet::inkBrushWork(k * work, body * work, wet, sampleBrushInk(brushInkIn, uv), U.tool,
+                                   U.dab.ds / max(U.tool.radius, 1.0f), U.dab.pad1).canvas;
         if ((ol.w <= 0.0f && brush.v <= 0.0f) || k <= 0.002f) {
             if (lift) stain.write(carnet::halfDither(st, seed + 7U), c);
             ink.write(carnet::halfDither(wet, seed), c);
@@ -1456,6 +1458,46 @@ kernel void k_composite(constant CarnetUniforms& U               [[buffer(BUF_UN
     float dither = clear ? 0.0f : noise;
     // Alpha: opaque on screen; for an export, how much the paper is hidden.
     display.write(carnet::f4(clamp(srgb + float3(dither), float3(0.0f), float3(1.0f)), clear ? lit.w : 1.0f), c);
+}
+
+// ---------------------------------------------------------------------------
+// Allscreen: the other layers of a project, composed on the GPU (see
+// CarnetLayerInkUniforms).
+// ---------------------------------------------------------------------------
+kernel void k_inkTake(constant CarnetLayerInkUniforms& L      [[buffer(0)]],
+                      texture2d<float, access::read> display  [[texture(TEX_DISPLAY)]],
+                      texture2d<float, access::write> ink     [[texture(TEX_LAYER_INK)]],
+                      uint2 gid [[thread_position_in_grid]])
+{
+    if (gid.x >= ink.get_width() || gid.y >= ink.get_height()) return;
+    int2 c = carnet::toI2(gid) + carnet::i2(int(L.rect.x), int(L.rect.y));
+    ink.write(carnet::f4(display.read(carnet::toU2(c)).w, 0.0f, 0.0f, 0.0f), gid);
+}
+
+struct LayerInkVertexOut {
+    float4 position [[position]];
+};
+
+vertex LayerInkVertexOut v_layerInk(uint vid [[vertex_id]],
+                                    constant CarnetLayerInkUniforms& L [[buffer(0)]])
+{
+    // A strip of four corners over rect.
+    float2 t = carnet::f2(float(vid & 1u), float((vid >> 1) & 1u));
+    float2 p = L.rect.xy + (L.rect.zw - L.rect.xy) * t;
+    LayerInkVertexOut o;
+    o.position = carnet::f4(p.x / L.target.x * 2.0f - 1.0f, 1.0f - p.y / L.target.y * 2.0f, 0.0f, 1.0f);
+    return o;
+}
+
+fragment float4 f_layerInk(LayerInkVertexOut in               [[stage_in]],
+                           constant CarnetLayerInkUniforms& L [[buffer(0)]],
+                           texture2d<float, access::read> ink [[texture(0)]])
+{
+    // The target pixel's centre, less rect's corner: the texture's pixel.
+    int2 q = carnet::toI2(in.position.xy - L.rect.xy);
+    q = carnet::i2(clamp(q.x, 0, int(ink.get_width()) - 1), clamp(q.y, 0, int(ink.get_height()) - 1));
+    float k = ink.read(carnet::toU2(q)).x * L.color.w;
+    return carnet::f4(L.color.xyz * k, k);
 }
 
 // ---------------------------------------------------------------------------

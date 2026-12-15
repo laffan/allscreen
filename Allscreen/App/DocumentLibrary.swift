@@ -19,6 +19,7 @@
 // strokes.
 
 import Compression
+import ImageIO
 import UIKit
 
 final class DocumentLibrary {
@@ -103,7 +104,13 @@ final class DocumentLibrary {
     /// A layer's picture: its marks alone, as a transparent export (nil
     /// when it has none yet: an empty layer). Reads the file.
     func layerPicture(_ id: UUID) -> CGImage? {
-        LayerPictures.read(layerPictureURL(id))
+        Self.readPicture(layerPictureURL(id))
+    }
+
+    /// A picture file, if there is one (no error is logged when not).
+    private static func readPicture(_ file: URL) -> CGImage? {
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        return LayerPictures.read(file)
     }
 
     /// Reads layers' pictures once the writes queued so far are done, and
@@ -114,18 +121,65 @@ final class DocumentLibrary {
         queue.async {
             var out: [UUID: CGImage] = [:]
             for (id, file) in files {
-                if let image = LayerPictures.read(file) { out[id] = image }
+                if let image = Self.readPicture(file) { out[id] = image }
             }
             DispatchQueue.global(qos: .userInitiated).async { work(out) }
+        }
+    }
+
+    /// Layers' ink (see LayerInk.swift) read from their pictures, each
+    /// stretched over a width x height canvas, once the writes queued so
+    /// far are done: a few at a time, in the background. A layer with no
+    /// picture has none. `work` runs on the main queue.
+    func readLayerInks(_ ids: [UUID], width: Int, height: Int, then work: @escaping ([UUID: LayerCoverage]) -> Void) {
+        let files = ids.map { ($0, layerPictureURL($0)) }
+        queue.async {
+            DispatchQueue.global(qos: .userInitiated).async {
+                let read = InksRead()
+                // Each picture is decoded whole (4 bytes a pixel): a few at once.
+                let workers = min(3, files.count)
+                DispatchQueue.concurrentPerform(iterations: workers) { k in
+                    var i = k
+                    while i < files.count {
+                        read.add(files[i].0, LayerPictures.ink(file: files[i].1, width: width, height: height))
+                        i += workers
+                    }
+                }
+                let out = read.inks
+                DispatchQueue.main.async { work(out) }
+            }
+        }
+    }
+
+    /// Ink read by several threads at once.
+    private final class InksRead: @unchecked Sendable {
+        private let lock = NSLock()
+        private(set) var inks: [UUID: LayerCoverage] = [:]
+        func add(_ id: UUID, _ ink: LayerCoverage) {
+            lock.lock()
+            inks[id] = ink
+            lock.unlock()
         }
     }
 
     /// A small picture of a layer's marks on white (the layers list), on
     /// the main queue; nil when it has none yet.
     func layerThumbnail(_ id: UUID, maxSide: Int, then done: @escaping (UIImage?) -> Void) {
-        readLayerPictures([id]) { pictures in
-            let thumb = pictures[id].flatMap { LayerPictures.thumbnail($0, maxSide: maxSide) }
-            DispatchQueue.main.async { done(thumb.map { UIImage(cgImage: $0) }) }
+        let file = layerPictureURL(id)
+        queue.async {
+            DispatchQueue.global(qos: .utility).async {
+                // Read small (ImageIO scales it as it decodes), then laid on white.
+                var small: CGImage?
+                if FileManager.default.fileExists(atPath: file.path),
+                   let source = CGImageSourceCreateWithURL(file as CFURL, nil) {
+                    small = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                        kCGImageSourceCreateThumbnailFromImageAlways as String: true,
+                        kCGImageSourceThumbnailMaxPixelSize as String: maxSide,
+                    ] as CFDictionary)
+                }
+                let thumb = small.flatMap { LayerPictures.thumbnail($0, maxSide: maxSide) }
+                DispatchQueue.main.async { done(thumb.map { UIImage(cgImage: $0) }) }
+            }
         }
     }
 
@@ -139,6 +193,19 @@ final class DocumentLibrary {
         let target = layerPictureURL(id)
         queue.async {
             try? png.write(to: target, options: .atomic)
+            if let done = done { DispatchQueue.main.async(execute: done) }
+        }
+    }
+
+    /// A layer's picture is none (its drawing is empty) as of `version`:
+    /// its file goes. `done` runs on the main queue once it has.
+    func clearLayerPicture(_ id: UUID, of version: Date, then done: (() -> Void)? = nil) {
+        guard var s = stack(ofLayer: id) else { return }
+        s.pictureOf[id] = version
+        writeStack(s)
+        let target = layerPictureURL(id)
+        queue.async {
+            try? FileManager.default.removeItem(at: target)
             if let done = done { DispatchQueue.main.async(execute: done) }
         }
     }
@@ -318,7 +385,7 @@ final class DocumentLibrary {
             let tw = max(1, Int(Double(width) * k)), th = max(1, Int(Double(height) * k))
             var pictures: [UUID: CGImage] = [:]
             for id in probe.layerIDs {
-                if let image = LayerPictures.read(folder.appendingPathComponent("\(id.uuidString).layer.png")) {
+                if let image = Self.readPicture(folder.appendingPathComponent("\(id.uuidString).layer.png")) {
                     pictures[id] = image
                 }
             }

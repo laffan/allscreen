@@ -48,8 +48,11 @@ public protocol MTLBlitCommandEncoder: MTLCommandEncoder {
   func copy(from sourceTexture: MTLTexture, sourceSlice: Int, sourceLevel: Int, sourceOrigin: MTLOrigin, sourceSize: MTLSize, to destinationBuffer: MTLBuffer, destinationOffset: Int, destinationBytesPerRow: Int, destinationBytesPerImage: Int)
   func copy(from sourceTexture: MTLTexture, to destinationTexture: MTLTexture)
   func copy(from sourceTexture: MTLTexture, sourceSlice: Int, sourceLevel: Int, sourceOrigin: MTLOrigin, sourceSize: MTLSize, to destinationTexture: MTLTexture, destinationSlice: Int, destinationLevel: Int, destinationOrigin: MTLOrigin) }
+public struct MTLScissorRect { public init(x: Int, y: Int, width: Int, height: Int) {} }
 public protocol MTLRenderCommandEncoder: MTLCommandEncoder {
   func setRenderPipelineState(_ pipelineState: MTLRenderPipelineState)
+  func setVertexBytes(_ bytes: UnsafeRawPointer, length: Int, index: Int)
+  func setScissorRect(_ rect: MTLScissorRect)
   func setFragmentBytes(_ bytes: UnsafeRawPointer, length: Int, index: Int)
   func setFragmentTexture(_ texture: MTLTexture?, index: Int)
   func drawPrimitives(type primitiveType: MTLPrimitiveType, vertexStart: Int, vertexCount: Int)
@@ -75,7 +78,12 @@ public class MTLTextureDescriptor {
   public var usage: MTLTextureUsage = []; public var storageMode: MTLStorageMode = .shared
   public class func texture2DDescriptor(pixelFormat: MTLPixelFormat, width: Int, height: Int, mipmapped: Bool) -> MTLTextureDescriptor { MTLTextureDescriptor() }
 }
-public class MTLRenderPipelineColorAttachmentDescriptor { public var pixelFormat: MTLPixelFormat = .invalid }
+public enum MTLBlendOperation: UInt { case add, subtract, reverseSubtract, min, max }
+public enum MTLBlendFactor: UInt { case zero, one, sourceColor, oneMinusSourceColor, sourceAlpha, oneMinusSourceAlpha, destinationColor, oneMinusDestinationColor, destinationAlpha, oneMinusDestinationAlpha }
+public class MTLRenderPipelineColorAttachmentDescriptor { public var pixelFormat: MTLPixelFormat = .invalid
+  public var isBlendingEnabled = false; public var rgbBlendOperation: MTLBlendOperation = .add; public var alphaBlendOperation: MTLBlendOperation = .add
+  public var sourceRGBBlendFactor: MTLBlendFactor = .one; public var sourceAlphaBlendFactor: MTLBlendFactor = .one
+  public var destinationRGBBlendFactor: MTLBlendFactor = .zero; public var destinationAlphaBlendFactor: MTLBlendFactor = .zero }
 public class MTLRenderPipelineColorAttachmentDescriptorArray { public subscript(i: Int) -> MTLRenderPipelineColorAttachmentDescriptor! { get { nil } set {} } }
 public class MTLRenderPipelineDescriptor { public init() {}; public var vertexFunction: MTLFunction?; public var fragmentFunction: MTLFunction?
   public var colorAttachments = MTLRenderPipelineColorAttachmentDescriptorArray() }

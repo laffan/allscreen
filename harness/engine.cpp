@@ -150,19 +150,21 @@ Rect Engine::dabRect(const std::vector<CarnetDab>& dabs, float reach) const
 void Engine::marker(const std::vector<CarnetDab>& dabs)
 {
     if (dabs.empty()) return;
-    float maxDs = 0.0f;
-    for (const CarnetDab& d : dabs) maxDs = std::max(maxDs, d.ds);
-    float reach = U.tool.radius + maxDs + 2.0f;
+    float maxDs = 0.0f, maxHeld = 0.0f;
+    for (const CarnetDab& d : dabs) { maxDs = std::max(maxDs, d.ds); maxHeld = std::max(maxHeld, d.pad1); }
+    // As StrokeEngine.markerReach: the swept nib, its blot and wicked edge.
+    float reach = std::max(U.tool.radius, 0.6f) * (1.1f + 0.35f * std::sqrt(std::min(maxHeld, MARKER_BLEED_TIME))) * 1.15f
+                + maxDs + 3.0f;
     Rect r = dabRect(dabs, reach);
     #pragma omp parallel for schedule(dynamic, 4)
     for (int y = r.y0; y < r.y1; ++y) {
         for (int xx = r.x0; xx < r.x1; ++xx) {
             float2 x = f2(float(xx) + 0.5f, float(y) + 0.5f);
             float m = 0.0f;
-            for (const CarnetDab& d : dabs) m = std::max(m, markerCover(x, d, U.tool));
+            for (const CarnetDab& d : dabs) m = std::max(m, markerCover(x, d, U.tool, U.surface.resScale));
             if (m <= 0.0f) continue;
             float4 st = stain.read(xx, y);
-            float3 od = markerDensity(U.tool.color.xyz) * m;
+            float3 od = markerPrintDensity(markerDensity(U.tool.color.xyz), m);
             if (od.x <= st.x && od.y <= st.y && od.z <= st.z) continue;
             stain.write(toHalf(f4(max(st.xyz, od), st.w)), xx, y);
         }
@@ -725,6 +727,16 @@ void Engine::brushDab(const CarnetDab& dab, int mode, double now)
 {
     ++frameSeed;
     U.dab = dab;
+    if (mode == CARNET_EXCHANGE_INK) {
+        // As Renderer: the ink brush pulls out ink that was wet when its
+        // stroke began (stirTiles), not its own fresh film.
+        float pool = 0.0f;
+        Rect pr = dabRect(std::vector<CarnetDab>{dab}, U.tool.radius * 1.42f + 3.0f);
+        for (int y = pr.y0; y < pr.y1 && pool == 0.0f; ++y)
+            for (int x = pr.x0; x < pr.x1; ++x)
+                if (!stirTiles.empty() && stirTiles[size_t(tileOf(x, y))]) { pool = 1.0f; break; }
+        U.dab.pad1 = pool;
+    }
     const bool oilMode = mode == CARNET_EXCHANGE_OIL;
     const bool spongeMode = mode == CARNET_EXCHANGE_SPONGE;
     const float R = U.tool.radius;
@@ -799,7 +811,8 @@ void Engine::brushDab(const CarnetDab& dab, int mode, double now)
                             here = f4(here.xyz + so.pigment, here.w);
                             work = solubleBrushWork(share, U.tool);
                         }
-                        carried = inkBrushWork(k * work, body * work, here, carried, U.tool).brush;
+                        carried = inkBrushWork(k * work, body * work, here, carried, U.tool,
+                                               dab.ds / std::max(U.tool.radius, 1.0f), U.dab.pad1).brush;
                     }
                 }
             }
@@ -882,7 +895,8 @@ void Engine::brushDab(const CarnetDab& dab, int mode, double now)
                     st = f4(st.xyz - lifted, st.w * (1.0f - share));
                     wet = f4(wet.xyz + lifted, wet.w);
                 }
-                wet = inkBrushWork(k * work, body * work, wet, sampleBrushInk(brushInkA, uv), U.tool).canvas;
+                wet = inkBrushWork(k * work, body * work, wet, sampleBrushInk(brushInkA, uv), U.tool,
+                                   dab.ds / std::max(U.tool.radius, 1.0f), U.dab.pad1).canvas;
                 if ((ol.w <= 0.0f && brush.v <= 0.0f) || k <= 0.002f) {
                     if (lift) stain.write(store16(st, xx, y, 7), xx, y);
                     ink.write(store16(wet, xx, y, 0), xx, y);

@@ -159,6 +159,27 @@ enum PictureLayers {
         // Canvas pixels, y down.
         ctx.translateBy(x: 0, y: CGFloat(height))
         ctx.scaleBy(x: 1, y: -1)
+        drawPlaced(ink, size: size, at: placement, in: ctx)
+        guard let out = ctx.makeImage() else { return nil }
+        return LayerPictures.png(out)
+    }
+
+    /// The layer's ink on a width x height canvas (`scale` canvas pixels a
+    /// project pixel), drawn only where the picture lies.
+    static func ink(_ ink: CGImage, size: SIMD2<Float>, at placement: LayerPlacement, width: Int, height: Int,
+                    scale: CGFloat = 1) -> LayerCoverage {
+        guard size.x > 0, size.y > 0 else { return LayerCoverage() }
+        let bounds = LayerPictures.turnedBox(center: placement.middle, size: size * placement.scale,
+                                             rotation: placement.rotation)
+        return LayerPictures.ink(width: width, height: height, scale: scale, bounds: bounds) { ctx in
+            drawPlaced(ink, size: size, at: placement, in: ctx)
+        }
+    }
+
+    /// Draws `ink`, `size` of its own pixels across, where `placement`
+    /// puts it (a context in project pixels, y down).
+    private static func drawPlaced(_ ink: CGImage, size: SIMD2<Float>, at placement: LayerPlacement,
+                                   in ctx: CGContext) {
         let c = placement.middle
         ctx.translateBy(x: CGFloat(c.x), y: CGFloat(c.y))
         ctx.rotate(by: CGFloat(placement.rotation))
@@ -167,7 +188,5 @@ enum PictureLayers {
         ctx.scaleBy(x: CGFloat(placement.scale), y: -CGFloat(placement.scale))
         ctx.draw(ink, in: CGRect(x: -CGFloat(size.x) / 2, y: -CGFloat(size.y) / 2,
                                  width: CGFloat(size.x), height: CGFloat(size.y)))
-        guard let out = ctx.makeImage() else { return nil }
-        return LayerPictures.png(out)
     }
 }

@@ -351,7 +351,7 @@ extension ToolPreset {
             let s = shapes[min(max(Int((shape ?? 0).rounded()), 0), 2)]
             return "\(size) · Absorb \(pc(load)) · Softness \(pc(paintDensity)) · \(s)"
         case .marker:
-            return size
+            return "\(size) · Age \(pc(1 - load))"
         }
     }
 }

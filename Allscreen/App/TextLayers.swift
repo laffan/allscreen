@@ -154,14 +154,32 @@ enum TextLayers {
     /// height canvas: the text set where its placement puts it.
     static func picture(_ t: TextLayer, width: Int, height: Int) -> Data? {
         guard let ctx = context(width: width, height: height) else { return nil }
+        drawPlaced(t, in: ctx)
+        guard let out = ctx.makeImage() else { return nil }
+        return LayerPictures.png(out)
+    }
+
+    /// The layer's ink on a width x height canvas (`scale` canvas pixels a
+    /// project pixel), set only round the text, which is quick.
+    static func ink(_ t: TextLayer, width: Int, height: Int, scale: CGFloat = 1) -> LayerCoverage {
+        // Its picture's box, with room for glyphs reaching further still.
+        let reach = pictureSize(t) + SIMD2<Float>(repeating: 2 * pad(t))
+        let bounds = LayerPictures.turnedBox(center: t.placement.middle, size: reach * t.placement.scale,
+                                             rotation: t.placement.rotation)
+        return LayerPictures.ink(width: width, height: height, scale: scale, bounds: bounds) { ctx in
+            drawPlaced(t, in: ctx)
+        }
+    }
+
+    /// Sets the text where its placement puts it (a context in project
+    /// pixels, y down).
+    private static func drawPlaced(_ t: TextLayer, in ctx: CGContext) {
         let c = t.placement.middle
         ctx.translateBy(x: CGFloat(c.x), y: CGFloat(c.y))
         ctx.rotate(by: CGFloat(t.placement.rotation))
         ctx.scaleBy(x: CGFloat(t.placement.scale), y: CGFloat(t.placement.scale))
         let b = t.boxSize
         draw(t, in: ctx, origin: CGPoint(x: -CGFloat(b.x) / 2, y: -CGFloat(b.y) / 2))
-        guard let out = ctx.makeImage() else { return nil }
-        return LayerPictures.png(out)
     }
 
     /// A clear width x height picture to draw into, y down (as UIKit draws).

@@ -940,6 +940,30 @@ SPL_INLINE float spongeScrub(float2 x, CarnetDab d, CarnetToolParams T, CarnetSu
     return k > 0.0f ? 1.0f - exp(-SPONGE_INK_SCRUB * k * wet * max(d.dt, 0.0f)) : 0.0f;
 }
 
+// Allscreen's Ink past about 85% (stock ink load over INK_FLOOD_FROM): the
+// brush carries more than the paper takes in, and floods it. It lays more
+// water, lets it stand deeper and beads more where it rests, so the
+// stroke pools: puddles spread past the hairs' track and stand in blobs
+// where the hand slows, rests or turns, wet long enough to be pulled out
+// (inkBrushWork).
+SPL_CONSTANT float INK_FLOOD_FROM  = 0.86f;
+SPL_CONSTANT float INK_FLOOD_WATER = 1.6f;   // extra water at full flood, share of the usual
+SPL_CONSTANT float INK_FLOOD_DEPTH = 1.2f;   // extra depth a flooded spot holds, share of the usual
+SPL_CONSTANT float INK_FLOOD_BEAD  = 1.2f;   // extra dwell bead, share of the usual
+
+SPL_INLINE float inkFlood(CarnetToolParams T)
+{
+    return T.kind == CARNET_TOOL_INK ? smoothstep(INK_FLOOD_FROM, 1.0f, saturate(T.load)) : 0.0f;
+}
+
+// About how deep the film an ink brush lays itself stands while fresh
+// (water depth; measured: a full flooding brush about 3.5, Allscreen's
+// Ink 50% about 0.6, a nearly dry brush under 0.1).
+SPL_INLINE float inkOwnFilm(CarnetToolParams T)
+{
+    return 1.2f * inkWaterMultiplier(saturate(T.water)) * (1.0f + INK_FLOOD_WATER * inkFlood(T)) * inkLiquid(T);
+}
+
 // Water and pigment a single ink-brush dab adds at canvas point x.
 // `existing` is the water already there; a soaked spot takes less.
 SPL_INLINE InkDeposit inkBrushDeposit(float2 x, CarnetDab d, CarnetToolParams T,
@@ -983,9 +1007,10 @@ SPL_INLINE InkDeposit inkBrushDeposit(float2 x, CarnetDab d, CarnetToolParams T,
     // A moving brush transfers a film per unit distance. Dwell adds a
     // pressure-dependent bead. Both use the remaining charge, so an empty
     // brush cannot keep laying down pigment indefinitely.
+    float flood = inkFlood(T);
     float travel = 0.62f * min(d.ds / r, 1.0f);
-    float dwell = (7.0f + 23.0f * p) * d.dt;
-    float room = saturate(1.0f - existing / (INK_HCAP * (0.48f + wash)));
+    float dwell = (7.0f + 23.0f * p) * d.dt * (1.0f + INK_FLOOD_BEAD * flood);
+    float room = saturate(1.0f - existing / (INK_HCAP * (0.48f + wash) * (1.0f + INK_FLOOD_DEPTH * flood)));
     float transfer = (travel + dwell) * charge * prof * mask;
 
     // Brush presence: hairs carry unequal amounts of ink and press some of
@@ -1002,7 +1027,7 @@ SPL_INLINE InkDeposit inkBrushDeposit(float2 x, CarnetDab d, CarnetToolParams T,
     float pigment = inkPigmentLoad(wash) * inkStockShare(T)
                   * (1.0f + wash * (0.64f * (bundle - 0.5f) + 0.24f * along))
                   * max(1.0f + 1.9f * lines * hair, 0.0f);
-    out.water = transfer * inkWaterMultiplier(wash) * belly * room;
+    out.water = transfer * inkWaterMultiplier(wash) * belly * room * (1.0f + INK_FLOOD_WATER * flood);
     // A full pool resists additional volume. Loaded hairs can still release
     // concentrated pigment directly into that water without raising the bead.
     float laid = transfer * pigment * mix(0.65f, 1.0f, room);
@@ -1799,30 +1824,143 @@ SPL_INLINE PencilOut pencilDab(float2 x, CarnetDab d, CarnetToolParams T, float 
 }
 
 // ---------------------------------------------------------------------------
-// Allscreen's marker: a poster marker's round felt nib, laying flat,
-// opaque ink of an even width (pressure barely changes it) with a crisp,
-// antialiased edge. Its ink goes straight into the stain (as the stamp's
-// does), already dry, and where the line crosses itself or other ink it
-// does not get darker (k_marker keeps the denser of the two).
+// Allscreen's marker: a poster marker's round felt nib laying opaque ink.
+// Its ink goes straight into the stain (as the stamp's does), already
+// dry, and where the line crosses itself or other ink it does not get
+// darker (k_marker keeps the denser of the two).
+//
+// The felt holds ink and passes it on. Soaked, it lays a solid line of
+// even width (firm felt: pressing barely widens it) whose edge wicks a
+// little way along the paper's fibres, more when the nib goes slowly.
+// Starved, the line breaks up: streaks run along the stroke where the
+// felt's fibre lanes run dry (they hold their places across the nib and
+// drift apart and rejoin slowly along it), short skips where the nib
+// jumps the paper's tooth, and a ragged rim, since the nib's rim presses
+// less than its middle. The stroke engine keeps how wet the nib is
+// (CarnetDab.reservoir: StrokeEngine's marker nib): a stroke drains it
+// with distance and the barrel refills it with time, the faster the
+// fresher the marker (CarnetToolParams.load: 1 new .. 0 dried out; the
+// app's Age is 1 - load). A quick stroke also outruns the felt's flow.
+//
+// The ends: the nib lands soaked, so a stroke opens on a solid round cap;
+// its contact eases in as it lands and out as it lifts, so a stroke
+// landed or flicked off on the move narrows and breaks into streaks at
+// that end. Held still, a fresh nib bleeds into the paper: a blot that
+// grows with the time held (CarnetDab.pad1, seconds), its edge feathered
+// along the fibres.
 // ---------------------------------------------------------------------------
-SPL_INLINE float markerRadius(float R, float pressure)
+SPL_CONSTANT float MARKER_BLEED      = 0.35f;  // blot growth, nib radii after 1 s held (fresh marker)
+SPL_CONSTANT float MARKER_BLEED_TIME = 4.0f;   // s held after which the blot grows no more (StrokeEngine.markerBleedMax)
+
+// How fully the nib meets the paper: it eases in as the tip lands and out
+// as it lifts (pressure near zero).
+SPL_INLINE float markerContact(float pressure)
 {
-    return max(R * (0.88f + 0.12f * saturate(pressure)), 0.6f);
+    return smoothstep(0.0f, 0.22f, saturate(pressure));
 }
 
-// How much of a pixel (its centre x) one dab's nib covers: the nib swept
-// from where the last dab was (d.ds back along d.dir) to this one, so the
-// line's edge stays smooth however far apart the dabs fall.
-SPL_INLINE float markerCover(float2 x, CarnetDab d, CarnetToolParams T)
+SPL_INLINE float markerRadius(float R, float pressure)
 {
+    float p = saturate(pressure);
+    return max(R * (0.9f + 0.1f * p) * (0.62f + 0.38f * markerContact(p)), 0.6f);
+}
+
+// How starved of ink the nib is as it lays this dab: 0, soaked (a solid
+// line) .. 1, nothing left to give.
+SPL_INLINE float markerStarve(CarnetDab d, CarnetToolParams T)
+{
+    float fresh = saturate(T.load);
+    float p = saturate(d.pressure);
+    // Pace in nib radii per second: a quick stroke outruns the felt's flow,
+    // an old felt's sooner.
+    float pace = max(d.speed, 0.0f) / max(T.radius, 1.0f);
+    float lag = pace / (pace + 150.0f + 1350.0f * fresh * fresh);
+    float dry = 1.0f - saturate(d.reservoir);
+    // A nib only grazing the paper, as it lands or lifts, skips: a soaked
+    // one barely (it wicks ink across the gap), one going quickly or
+    // drained a good deal. So a flick or an old marker's ends break up.
+    float graze = (1.0f - markerContact(p)) * (0.15f + 0.85f * saturate(dry + pace / (pace + 120.0f)));
+    float s = 0.6f * dry
+            + 0.08f * (1.0f - fresh)
+            + 0.7f * lag
+            + 0.75f * graze
+            - 0.1f * p;
+    // Held still, the felt gives up what it has: a soaked blot.
+    return saturate(s) * exp(-3.0f * max(d.pad1, 0.0f));
+}
+
+// Where a starved nib still lays ink (higher: sooner). `v` canvas px across
+// the stroke from its centre line, `s` along it, `r` the nib's radius;
+// `res` canvas px per reference px. Without a heading (the first touch)
+// the felt's face lands flat: a mottle, no lanes; `v` is then the distance
+// from the nib's centre. Roughly -1 .. 0.7 (quantiles: markerThreshold).
+SPL_INLINE float markerTexture(float2 x, float v, float s, float r, uint seed, float res, bool heading)
+{
+    float k = 1.0f / max(res, 0.25f);
+    float felt;
+    if (heading) {
+        float lanes  = gnoise(f2(v * k / 1.4f, s * k / 110.0f), seed);          // the felt's fibre lanes
+        float bundle = gnoise(f2(v * k / 4.5f, s * k / 240.0f), seed + 101U);   // and bundles of them
+        float skips  = gnoise(f2(v * k / 2.2f, s * k / 7.0f), seed + 202U);     // the nib jumping the tooth
+        felt = 0.62f * lanes + 0.45f * bundle + 0.3f * skips;
+    } else {
+        felt = 0.85f * gnoise(x * (k / 2.0f), seed) + 0.3f * gnoise(x * (k / 5.0f), seed + 101U);
+    }
+    float tooth = gnoise(x * (k / 1.6f), 0x5eedU);   // the paper's own, the same under every stroke
+    float rim = smoothstep(0.6f, 1.0f, abs(v) / max(r, 0.5f));
+    return felt + 0.25f * tooth - 0.35f * rim;
+}
+
+// The texture value above which a nib this starved still lays ink: the
+// texture's measured quantiles, so that about 1 - starve of the line
+// covers (and all of it at 0, none at 1).
+SPL_INLINE float markerThreshold(float starve)
+{
+    float s = saturate(starve);
+    if (s < 0.05f) return mix(-1.6f, -0.463f, s / 0.05f);
+    if (s < 0.2f) return mix(-0.463f, -0.266f, (s - 0.05f) / 0.15f);
+    if (s < 0.5f) return mix(-0.266f, -0.069f, (s - 0.2f) / 0.3f);
+    if (s < 0.8f) return mix(-0.069f, 0.114f, (s - 0.5f) / 0.3f);
+    if (s < 0.95f) return mix(0.114f, 0.274f, (s - 0.8f) / 0.15f);
+    return mix(0.274f, 0.9f, (s - 0.95f) / 0.05f);
+}
+
+// How much of a pixel (its centre x) one dab covers: the nib swept from
+// where the last dab was (d.ds back along d.dir) to this one, so the
+// line's edge stays smooth however far apart the dabs fall, then thinned
+// to the streaks a starved nib leaves. The texture is read across and
+// along the stroke's own line, not round the swept nib's ends, so the
+// overlapping dabs of one stroke agree on it.
+SPL_INLINE float markerCover(float2 x, CarnetDab d, CarnetToolParams T, float res)
+{
+    float fresh = saturate(T.load);
     float r = markerRadius(T.radius, d.pressure);
+    float held = clamp(d.pad1, 0.0f, MARKER_BLEED_TIME);
+    float blot = r * MARKER_BLEED * fresh * sqrt(held);
+    // A fresh nib moving slowly has time to wick into the paper.
+    float pace = max(d.speed, 0.0f) / max(T.radius, 1.0f);
+    float wick = r * 0.08f * fresh * (1.0f - smoothstep(2.0f, 12.0f, pace));
     float2 b = d.pos;
     float2 a = b - d.dir * max(d.ds, 0.0f);
     float2 ab = b - a;
     float len2 = dot(ab, ab);
     float t = len2 > 1e-6f ? saturate(dot(x - a, ab) / len2) : 1.0f;
     float dist = length(x - (a + ab * t));
-    return saturate(r + 0.5f - dist);
+    float k = 1.0f / max(res, 0.25f);
+    // The edge follows the paper's fibres, more round a blot.
+    float fibres = fbm(x * (k / 2.4f), 2, 0x51bU);
+    float edge = (0.5f * res * (0.35f + 0.65f * fresh) + 0.35f * blot) * fibres;
+    float shape = saturate(r + blot + wick + 0.5f - (dist - edge));
+    if (shape <= 0.0f) return 0.0f;
+    float starve = markerStarve(d, T);
+    if (starve <= 0.0f) return shape;
+    // Before the nib has a heading (the first touch) it has no lanes.
+    bool heading = d.ds > 0.0f || d.travel > 0.0f;
+    float v = heading ? dot(x - b, f2(-d.dir.y, d.dir.x)) : dist;
+    float s = d.travel + dot(x - b, d.dir);
+    float f = markerTexture(x, v, s, r, hashU(uint(d.seed * 65535.0f) + 0x3a7U), res, heading);
+    float e = markerThreshold(starve);
+    return shape * smoothstep(e - 0.06f, e + 0.06f, f);
 }
 
 // The marker's ink as optical density, from its colour (black: about 4.6).
@@ -2181,6 +2319,9 @@ SPL_CONSTANT float INK_LIFT         = 0.18f;  // settled, still damp pigment a c
 SPL_CONSTANT float INK_DRAG_PICK    = 0.80f;  // standing wet pigment a clean brush sweeps up per dab
 SPL_CONSTANT float INK_DRAG_GIVE    = 0.60f;  // share of swept pigment a wet brush lets go per dab
 SPL_CONSTANT float INK_BODY         = 0.35f;  // brush body radius at no pressure, share of R
+SPL_CONSTANT float INK_PULL_PICK    = 0.50f;  // share of a standing pool under the belly that clings to the brush per dab
+SPL_CONSTANT float INK_PULL_REACH   = 6.0f;   // brush radii over which liquid carried over the tip's fill runs off (1/e)
+SPL_CONSTANT float INK_PULL_HOLD    = 3.0f;   // most liquid the brush drags along over its fill, in tip volumes
 
 SPL_INLINE float4 inkBrushLoadTexel(CarnetToolParams T, float reservoir)
 {
@@ -2227,7 +2368,21 @@ SPL_INLINE float inkBrushBody(float2 x, CarnetDab d, CarnetToolParams T, CarnetS
 // it rather than taking it away. An empty, dry brush (no ink, no water)
 // keeps what it picks up: it lifts colour without smearing it. A loaded
 // brush lays its own ink instead.
-SPL_INLINE InkPair inkBrushWork(float k, float body, float4 canvasInk, float4 brushInk, CarnetToolParams T)
+//
+// Allscreen: liquid also clings to whatever is drawn through it. Where the
+// belly passes through a standing pool, part of the pool (its water and
+// the pigment in it) rides along over what the tip holds, and runs back
+// onto the paper as the brush goes on (over INK_PULL_REACH brush radii),
+// so a stroke drawn through a wet pool pulls it out along its path, as a
+// stick does, thinning as it goes. Only ink that was wet before the
+// stroke began clings (`pool`: 1 where the dab is over it, CarnetDab.pad1
+// for the exchange), and only what stands deeper than the film the brush
+// lays itself (inkOwnFilm): the brush's own film stays where it lays it,
+// and a full brush through a full pool floods it rather than pulling it.
+// So the drier the brush, the more it pulls, like a stick. `step` is the
+// dab's travel in brush radii.
+SPL_INLINE InkPair inkBrushWork(float k, float body, float4 canvasInk, float4 brushInk, CarnetToolParams T,
+                                float step, float pool)
 {
     InkPair o = inkBrushMix(k, canvasInk, brushInk);
     float clean = (1.0f - inkStockShare(T)) * (0.5f + 0.5f * saturate(T.water));
@@ -2242,16 +2397,39 @@ SPL_INLINE InkPair inkBrushWork(float k, float body, float4 canvasInk, float4 br
     float3 moved = pick * max(o.canvas.xyz, float3(0.0f)) - give * max(o.brush.xyz, float3(0.0f));
     o.canvas = f4(max(o.canvas.xyz - moved, float3(0.0f)), o.canvas.w);
     o.brush = f4(max(o.brush.xyz + moved, float3(0.0f)), o.brush.w);
+
+    // The pull: liquid over the tip's fill is what clings to the brush. An
+    // empty, dry brush has no fill: its hairs drink what they touch and
+    // keep it (it blots; inkBlot), so nothing clings to run off.
+    if (inkLiquid(T) <= 0.0f) return o;
+    float full = INK_BRUSH_VOL * inkLiquid(T);
+    float over = max(o.brush.w - full, 0.0f);
+    float h = max(o.canvas.w, 0.0f);
+    float excess = max(h - inkOwnFilm(T), 0.0f);
+    float hold = saturate(1.0f - over / (INK_PULL_HOLD * INK_BRUSH_VOL));
+    float cling = saturate(sweep * INK_PULL_PICK * smoothstep(INK_STAND_LO, INK_STAND_HI, excess) * saturate(pool) * hold)
+                * (h > 1e-4f ? excess / h : 0.0f);
+    float runoff = over > 1e-4f && o.brush.w > 1e-4f
+                 ? saturate(sweep * (1.0f - exp(-max(step, 0.0f) / INK_PULL_REACH))) * over / o.brush.w : 0.0f;
+    float4 up = f4(max(o.canvas.xyz, float3(0.0f)), max(o.canvas.w, 0.0f)) * cling;
+    float4 down = f4(max(o.brush.xyz, float3(0.0f)), o.brush.w) * runoff;
+    o.canvas = o.canvas - up + down;
+    o.brush = o.brush + up - down;
     return o;
 }
 
 // The belly keeps flushing the tip with the brush's own ink, pushing out
 // what the tip picked up. A clean brush has no ink to flush with: whatever
 // it swept up stays in the tip until it is laid down.
+// Liquid clinging to the brush over its fill (the pull, inkBrushWork) is
+// outside the tip: it runs off onto the paper, not back into the belly.
 SPL_INLINE float4 inkBrushFlush(float4 brushInk, CarnetToolParams T, float reservoir)
 {
     float f = INK_BRUSH_FLUSH * sqrt(saturate(reservoir)) * inkLiquid(T) * inkStockShare(T);
-    return lerp(brushInk, inkBrushLoadTexel(T, reservoir), f);
+    float w = max(brushInk.w, 0.0f);
+    float over = max(w - INK_BRUSH_VOL * inkLiquid(T), 0.0f);
+    float4 clinging = w > 1e-4f ? brushInk * (over / w) : float4(0.0f);
+    return lerp(brushInk - clinging, inkBrushLoadTexel(T, reservoir), f) + clinging;
 }
 
 // Sponge, per dab: it smears what is still wet as it is dragged. It sweeps
@@ -2474,6 +2652,22 @@ SPL_INLINE float printDarkness(float3 linear)
 SPL_INLINE float printInk(float3 density)
 {
     return smoothstep(PRINT_INK_LO, PRINT_INK_HI, printDarkness(exp(-max(density, float3(0.0f)))));
+}
+
+// The marker's ink (markerDensity) for a pixel its nib covers `m` of: thin
+// enough that printInk gives back m, so its streaks and edges print as
+// they cover; a pixel covered whole gets the ink's full density.
+SPL_INLINE float3 markerPrintDensity(float3 full, float m)
+{
+    if (m >= 0.999f) return full;
+    if (m <= 0.0f) return float3(0.0f);
+    // smoothstep's inverse: t = 1/2 - sin(asin(1 - 2m) / 3).
+    float y = 1.0f - 2.0f * m;
+    float t = 0.5f - sin(atan2(y, sqrt(max(1.0f - y * y, 0.0f))) / 3.0f);
+    float dark = mix(PRINT_INK_LO, PRINT_INK_HI, t);
+    float d = -log(max(srgbToLinear(1.0f - dark), 1e-4f));
+    float top = max(full.x, max(full.y, full.z));
+    return full * min(d / max(top, 1e-4f), 1.0f);
 }
 
 SPL_INLINE float printCoverage(CompositeIn c)

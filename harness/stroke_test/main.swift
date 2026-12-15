@@ -314,4 +314,65 @@ require(part.resume.map { $0.reservoir < 0.999 && $0.travel > 700 } == true,
         "the stretch starts with the brush load and travel the stroke had there")
 require(whole.events.count == page.events.count, "the full option redraws every stroke whole")
 print(String(format: "Crop redraw: %.1f s of strokes trimmed vs %.1f s whole", strokeTime(trimmed), strokeTime(whole)))
+
+// The marker: no dab before the nib moves or rests; its first dab sweeps
+// back to the touchdown point; held still it bleeds, the blot's time
+// growing; a stroke drains the nib and a pause refills it; and an old
+// marker runs drier than a fresh one over the same line.
+do {
+    let fresh = BrushConfig(kind: .marker, radius: 12, load: 1)
+    engine.begin(sample(300, 300, 0, force: 0.35), config: fresh)
+    require(!engine.hasPendingDabs, "a marker lays nothing before it moves or rests")
+    for i in 1...6 { engine.add(sample(300 + Float(i) * 4, 300, Double(i) / 240)) }
+    let start = engine.drainDabs()
+    require(!start.isEmpty && simd_distance_f(start[0].pos - start[0].dir * start[0].ds, SIMD2(300, 300)) < 0.5,
+            "the first marker dab sweeps back to touchdown")
+    require(start.allSatisfy { $0.bleed == 0 }, "a moving marker does not bleed")
+    engine.end(nil)
+    _ = engine.drainDabs()
+
+    engine.begin(sample(300, 340, 2, force: 0.35), config: fresh)
+    var bleeds: [Float] = []
+    for i in 1...120 {
+        let t = 2 + Double(i) / 120
+        engine.add(sample(300, 340, t))
+        engine.tick(now: t)
+        bleeds += engine.drainDabs().map { $0.bleed }
+    }
+    require(bleeds.count > 60, "a marker held still keeps marking")
+    require(bleeds.first == 0 && abs(bleeds.last! - Float(1 - StrokeEngine.markerBleedGrace)) < 0.02,
+            "the blot's time grows past the grace")
+    require(zip(bleeds, bleeds.dropFirst()).allSatisfy { $0 <= $1 }, "the blot only grows while held")
+    engine.end(nil)
+    let lift = engine.drainDabs()
+    require(lift.allSatisfy { $0.pos == SIMD2(300, 340) }, "a held marker's last dab stays put")
+
+    func line(_ config: BrushConfig, pause: Bool) -> [Float] {
+        engine.begin(sample(0, 500, 10, force: 0.35), config: config)
+        var wet: [Float] = []
+        var t = 10.0
+        for i in 1...480 {
+            t += 1.0 / 240
+            if pause && i == 240 { t += 0.5 }
+            engine.add(sample(Float(i) * 4, 500, t))
+            wet += engine.drainDabs().map { $0.reservoir }
+        }
+        engine.end(nil)
+        _ = engine.drainDabs()
+        return wet
+    }
+    let freshLine = line(fresh, pause: false)
+    let oldLine = line(BrushConfig(kind: .marker, radius: 12, load: 0.1), pause: false)
+    let paused = line(BrushConfig(kind: .marker, radius: 12, load: 0.1), pause: true)
+    require(freshLine.min()! > 0.9, "a fresh marker stays soaked at 80 nib radii a second")
+    require(oldLine.last! < 0.5 && oldLine.first! > oldLine.last! + 0.1, "an old marker drains along a stroke")
+    let half = oldLine.count / 2
+    require(paused[half + 2] > oldLine[half + 2] + 0.15, "a pause refills an old marker's nib")
+    let tap = BrushConfig(kind: .marker, radius: 12, load: 1)
+    engine.begin(sample(500, 500, 20, force: 0.35), config: tap)
+    engine.end(sample(500, 500, 20.01, force: 0.35))
+    let dot = engine.drainDabs()
+    require(dot.count == 1 && dot[0].ds == 0, "a marker tap is the nib's round print")
+}
+
 print("Stroke and tile checks passed")

@@ -35,6 +35,8 @@
 		B97125584EB61C4DD8BC5FFF /* PictureLayers.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1FB7844BFFAB09A191F3757 /* PictureLayers.swift */; };
 		30DEE494B3690E573158BB50 /* TextLayers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C2830209BA2FEF524E51307 /* TextLayers.swift */; };
 		1945E0F213AF406C93699C85 /* TextEditing.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC2D027F29BB29B2BA0AEFF0 /* TextEditing.swift */; };
+		552C7DEDA34F638AA5A4F759 /* LayerInk.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22E439643B11B56B648FAD47 /* LayerInk.swift */; };
+		584351E5A7D5313E32E8D288 /* LayerInk.c in Sources */ = {isa = PBXBuildFile; fileRef = 88477C2F57C99BD2714B5F7E /* LayerInk.c */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -73,6 +75,9 @@
 		F1FB7844BFFAB09A191F3757 /* PictureLayers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PictureLayers.swift"; sourceTree = "<group>"; };
 		2C2830209BA2FEF524E51307 /* TextLayers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TextLayers.swift"; sourceTree = "<group>"; };
 		EC2D027F29BB29B2BA0AEFF0 /* TextEditing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TextEditing.swift"; sourceTree = "<group>"; };
+		22E439643B11B56B648FAD47 /* LayerInk.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LayerInk.swift"; sourceTree = "<group>"; };
+		88477C2F57C99BD2714B5F7E /* LayerInk.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "LayerInk.c"; sourceTree = "<group>"; };
+		6617D89F8BC13DFADEB53E28 /* LayerInk.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "LayerInk.h"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -152,6 +157,9 @@
 				D2B1C3A4E5F60718293A4B56 /* PSDCodec.c */,
 				D2B1C3A4E5F60718293A4B57 /* PSDCodec.h */,
 				F902DAB156B6ABF2E1450A78 /* Carnet-Bridging-Header.h */,
+				22E439643B11B56B648FAD47 /* LayerInk.swift */,
+				88477C2F57C99BD2714B5F7E /* LayerInk.c */,
+				6617D89F8BC13DFADEB53E28 /* LayerInk.h */,
 			);
 			path = Engine;
 			sourceTree = "<group>";
@@ -263,6 +271,8 @@
 				B97125584EB61C4DD8BC5FFF /* PictureLayers.swift in Sources */,
 				30DEE494B3690E573158BB50 /* TextLayers.swift in Sources */,
 				1945E0F213AF406C93699C85 /* TextEditing.swift in Sources */,
+				552C7DEDA34F638AA5A4F759 /* LayerInk.swift in Sources */,
+				584351E5A7D5313E32E8D288 /* LayerInk.c in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

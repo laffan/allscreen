@@ -34,9 +34,9 @@ The sidebar holds the brush tools and the selection, stamp and fill tools. Hold 
 
 | Tool | What it does |
 | --- | --- |
-| **Ink** | Carnet's ink brush, fully opaque in print. Its load, water and hair presence are joined in one **Ink** setting. A full brush lays wet ink that flows and pools; a dry one drags, and its hairs show. |
+| **Ink** | Carnet's ink brush, fully opaque in print. Its load, water and hair presence are joined in one **Ink** setting. A full brush lays wet ink that flows and pools; near 100% it floods, leaving more liquid than the paper takes, which spreads, beads where the brush rests and stays wet longer. While a pool is wet, a later ink stroke through it pulls the liquid along with it, like a stick dragged through spilt ink; a drier brush pulls a cleaner trail, a full one mostly adds to the flood. A dry one drags, and its hairs show. |
 | **Pencil** | Graphite with less paper grain than Carnet's, for cleaner screens. |
-| **Marker** | A flat, even, opaque line, like a poster marker. |
+| **Marker** | A poster marker's felt nib laying opaque ink. Its **Age** setting is how dried out it is. A fresh marker lays a solid line whose edge wicks a little into the paper. An old one streaks along the stroke, breaks at its rim and skips on the paper's tooth, more the faster it moves. A stroke drains the nib and a pause refills it, so each stroke starts on a solid round cap. Ends landed or flicked off on the move narrow and streak. Holding the nib still bleeds a blot that grows with time. |
 | **Oil** | Heavy paint that keeps its strokes, with no highlights or shadows. |
 | **Sponge** | Drinks wet ink and smudges marks, as in Carnet. |
 | **Cut** | Draw around marks to float them. Then move, turn, scale, repeat, tear, copy, remove, or **Fill** the outline with ink. Colour tools such as Tint are gone. |

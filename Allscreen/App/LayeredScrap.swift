@@ -9,8 +9,9 @@
 // shows, with a thumbnail of all the layers. Only the open layer is on
 // the canvas; the others are pictures (each layer's transparent export:
 // black, its alpha the marks' coverage, kept beside it as
-// <layer id>.layer.png), tinted with their group's colour and shown
-// under and over it (Renderer.setLayers) and written into exports.
+// <layer id>.layer.png), written into exports. On screen the renderer
+// keeps each one's ink and lays it under and over the open layer in its
+// group's colour (LayerInk.swift, Renderer.showLayers).
 //
 // PSDFile below turns a .psd into rows of layers and back, through
 // PSDCodec.c.
@@ -701,16 +702,97 @@ extension LayerPictures {
                                   canvas: canvas ? s.paper : nil, count: width * height)
     }
 
-    /// Pictures (black ink) tinted, each with its colour, and flattened at
-    /// their opacities, bottom first: the groups under or over the open
-    /// layer on the canvas. Premultiplied RGBA.
-    static func flatten(tinted pictures: [(image: CGImage, opacity: Float, color: SIMD3<Float>)],
-                        width: Int, height: Int) -> [UInt8] {
-        var acc: [(coverage: [UInt8], color: SIMD3<Float>, opacity: Float)] = []
-        for p in pictures where p.opacity > 0 {
-            acc.append((coverage(p.image, width: width, height: height), p.color, p.opacity))
+}
+
+// MARK: - A layer's ink, as the canvas shows it
+
+extension LayerPictures {
+    /// A layer's ink from its picture file, stretched over width x height
+    /// canvas pixels, cropped to where it has any (none: no file yet).
+    static func ink(file: URL, width: Int, height: Int) -> LayerCoverage {
+        guard width > 0, height > 0, FileManager.default.fileExists(atPath: file.path) else { return LayerCoverage() }
+        return autoreleasepool {
+            guard let image = read(file) else { return LayerCoverage() }
+            let plane = coverage(image, width: width, height: height)
+            return plane.withUnsafeBytes { LayerCoverage(cropping: $0, width: width, height: height, stride: width) }
         }
-        return Coverage.composite(acc, canvas: nil, count: width * height)
+    }
+
+    /// The ink `draw` lays (black, in project pixels, y down) on a width x
+    /// height canvas at `scale` canvas pixels a project pixel, drawn only
+    /// within `bounds` (project pixels, where it can fall) and cropped to
+    /// where it has any.
+    static func ink(width: Int, height: Int, scale k: CGFloat, bounds: CGRect,
+                    _ draw: (CGContext) -> Void) -> LayerCoverage {
+        let canvas = CGRect(x: 0, y: 0, width: width, height: height)
+        let b = CGRect(x: bounds.minX * k, y: bounds.minY * k, width: bounds.width * k, height: bounds.height * k)
+            .insetBy(dx: -2, dy: -2).integral.intersection(canvas)
+        guard !b.isNull, b.width >= 1, b.height >= 1 else { return LayerCoverage() }
+        let x0 = Int(b.minX), y0 = Int(b.minY), w = Int(b.width), h = Int(b.height)
+        func setUp(_ ctx: CGContext) {
+            // Canvas pixels from (x0, y0), y down, then project pixels.
+            ctx.translateBy(x: 0, y: CGFloat(h))
+            ctx.scaleBy(x: 1, y: -1)
+            ctx.translateBy(x: -CGFloat(x0), y: -CGFloat(y0))
+            ctx.scaleBy(x: k, y: k)
+            ctx.interpolationQuality = .high
+            ctx.setShouldAntialias(true)
+            ctx.setAllowsFontSmoothing(false)
+        }
+        var plane = [UInt8](repeating: 0, count: w * h)
+        // Straight into alpha alone; through RGBA if that is refused.
+        let drawn: Bool = plane.withUnsafeMutableBytes { p in
+            guard let ctx = CGContext(data: p.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                      space: CGColorSpaceCreateDeviceGray(),
+                                      bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue) else { return false }
+            setUp(ctx)
+            draw(ctx)
+            return true
+        }
+        if !drawn {
+            var rgba = [UInt8](repeating: 0, count: w * h * 4)
+            let ok: Bool = rgba.withUnsafeMutableBytes { p in
+                guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                      let ctx = CGContext(data: p.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                          bytesPerRow: w * 4, space: space,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+                setUp(ctx)
+                draw(ctx)
+                return true
+            }
+            guard ok else { return LayerCoverage() }
+            rgba.withUnsafeBytes { s in
+                plane.withUnsafeMutableBytes { d in
+                    for i in 0..<(w * h) { d[i] = s[i * 4 + 3] }
+                }
+            }
+        }
+        return plane.withUnsafeBytes { LayerCoverage(cropping: $0, width: w, height: h, stride: w, x: x0, y: y0) }
+    }
+
+    /// Where a box `size` across, turned by `rotation` about its middle at
+    /// `center`, reaches (the same units).
+    static func turnedBox(center: SIMD2<Float>, size: SIMD2<Float>, rotation: Float) -> CGRect {
+        let c = cos(rotation), s = sin(rotation)
+        let hx = size.x / 2, hy = size.y / 2
+        let ex = abs(c) * hx + abs(s) * hy, ey = abs(s) * hx + abs(c) * hy
+        return CGRect(x: CGFloat(center.x - ex), y: CGFloat(center.y - ey), width: CGFloat(2 * ex), height: CGFloat(2 * ey))
+    }
+
+    /// A layer's picture (a PNG: black, alpha its ink) of `ink` on a width
+    /// x height canvas.
+    static func png(_ ink: LayerCoverage, width: Int, height: Int) -> Data? {
+        guard width > 0, height > 0 else { return nil }
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+        if !ink.isEmpty {
+            ink.bytes.withUnsafeBufferPointer { src in
+                rgba.withUnsafeMutableBufferPointer { dst in
+                    allscreen_ink_to_rgba(src.baseAddress, Int32(ink.width), Int32(ink.height), Int32(ink.x), Int32(ink.y),
+                                          dst.baseAddress, Int32(width), Int32(height))
+                }
+            }
+        }
+        return image(premultiplied: rgba, width: width, height: height).flatMap { png($0) }
     }
 }
 

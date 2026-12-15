@@ -26,7 +26,7 @@ final class DabWriter {
         for d in dabs {
             f32(d.pos.x); f32(d.pos.y); f32(d.dir.x); f32(d.dir.y); f32(d.azimuth.x); f32(d.azimuth.y)
             f32(d.pressure); f32(d.altitude); f32(d.dt); f32(d.ds); f32(d.speed)
-            f32(d.reservoir); f32(d.seed); f32(d.strokeTime); f32(d.travel); f32(0)
+            f32(d.reservoir); f32(d.seed); f32(d.strokeTime); f32(d.travel); f32(d.bleed)
         }
     }
 }
@@ -627,6 +627,63 @@ func printScenario() -> [Action] {
     return a
 }
 
+// Markers of five ages (Age 0, 25, 50, 75 and 100%: load 1 - age), a row
+// each: a stroke at an everyday pace that lands and lifts with the hand,
+// a quick flick landed and lifted on the move, a slow stroke, a stroke
+// that rests half-way, a touchdown held a second before it moves, and a
+// quick scribble (render with CARNET_PRINT=1).
+func markerScenario() -> [Action] {
+    var a: [Action] = []
+    for (i, age) in [Float(0), 0.25, 0.5, 0.75, 1].enumerated() {
+        let y = 70 + Float(i) * 170
+        func spec(_ r: Float, _ d: Double, _ path: @escaping (Float) -> SIMD2<Float>,
+                  _ p: @escaping (Float) -> Float, pause: (Float, Double)? = nil) -> StrokeSpec {
+            StrokeSpec(tool: .marker, radius: r, load: 1 - age, seed: 0.11 + Float(i) * 0.17, color: black,
+                       duration: d, path: path, pressure: p, pause: pause)
+        }
+        // Lands and lifts with the hand: pressure eases in and out.
+        let hand: (Float) -> Float = { t in 0.55 * min(t / 0.06, 1) * min((1 - t) / 0.08, 1) + 0.02 }
+        // On the move: lands light, lifts while still going.
+        let flick: (Float) -> Float = { t in 0.5 * sin(min(max(t, 0), 1) * .pi) + 0.01 }
+        a.append(.stroke(spec(14, 0.45, wave(SIMD2(40, y), SIMD2(420, y), amp: 20, cycles: 1), hand)))
+        a.append(.stroke(spec(14, 0.12, line(SIMD2(460, y + 50), SIMD2(640, y - 50)), flick)))
+        a.append(.stroke(spec(14, 2.0, line(SIMD2(680, y - 40), SIMD2(900, y - 40)), hand)))
+        a.append(.stroke(spec(14, 0.6, line(SIMD2(680, y + 30), SIMD2(900, y + 30)), hand, pause: (0.5, 1.0))))
+        a.append(.stroke(spec(14, 0.5, line(SIMD2(940, y), SIMD2(1120, y)), { _ in 0.55 }, pause: (0.0, 1.0))))
+        a.append(.stroke(spec(9, 0.5, zigzag(origin: SIMD2(1160, y - 45), width: 200, height: 90, rows: 5), hand)))
+    }
+    a += [.snapshot(0)]
+    return a
+}
+
+// Ink pooling and pulling (render with CARNET_PRINT=1). Left: a slow
+// stroke that rests at Ink 70, 85 and 100%. Right, a row each: an Ink 100%
+// pool, then while it is wet a stroke through it and out, at Ink 100, 50
+// and 0% (a near-dry brush, like a stick).
+func pullScenario(pullOnly: Bool = false) -> [Action] {
+    var a: [Action] = []
+    func ink(_ amount: Float, _ r: Float, _ d: Double, _ path: @escaping (Float) -> SIMD2<Float>,
+             _ p: @escaping (Float) -> Float, pause: (Float, Double)? = nil) -> StrokeSpec {
+        StrokeSpec(tool: .ink, radius: r, load: InkAmount.load(amount), water: InkAmount.water(amount),
+                   presence: InkAmount.presence(amount), color: black, duration: d, path: path, pressure: p,
+                   pause: pause)
+    }
+    for (i, amount) in [Float(0.7), 0.85, 1].enumerated() where !pullOnly {
+        let y = 110 + Float(i) * 250
+        a.append(.stroke(ink(amount, 16, 1.2, wave(SIMD2(60, y), SIMD2(480, y), amp: 30, cycles: 1),
+                             bell(0.4, 0.8), pause: (0.5, 1.0))))
+    }
+    for (i, amount) in [Float(1), 0.5, 0].enumerated() {
+        let y = 110 + Float(i) * 250
+        a.append(.stroke(ink(1, 22, 0.8, line(SIMD2(640, y), SIMD2(860, y)), bell(0.6, 0.9), pause: (0.5, 0.8))))
+        a.append(.wait(0.4))
+        a.append(.stroke(ink(amount, 12, 0.45, line(SIMD2(690, y - 120), SIMD2(850, y + 150)), { _ in 0.5 })))
+        a.append(.stroke(ink(amount, 12, 0.35, line(SIMD2(820, y + 10), SIMD2(1250, y - 40)), { _ in 0.4 })))
+    }
+    a += pullOnly ? [.snapshot(0), .wait(3.0), .snapshot(1)] : [.snapshot(0), .wait(10.0), .snapshot(1)]
+    return a
+}
+
 // MARK: - main
 
 let args = CommandLine.arguments
@@ -657,6 +714,9 @@ case "blend": sim.run(blendScenario())
 case "papers": sim.run(paperSwitchScenario())
 case "stamps": sim.run(stampScenario())
 case "print": sim.run(printScenario())
+case "markers": sim.run(markerScenario())
+case "pull": sim.run(pullScenario())
+case "pullonly": sim.run(pullScenario(pullOnly: true))
 case "trim": sim.run(trimScenario(trimmed: args.count > 3 && args[3] == "trimmed", sim: sim))
 case "swatch":
     guard args.count >= 4, args[3] == "pencil" || Float(args[3]).map({ (0...1).contains($0) }) == true else {

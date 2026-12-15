@@ -185,8 +185,10 @@ final class CanvasViewController: UIViewController {
     // top bar (the open layer's group colour and name on it).
     private let layersButton = UIButton(configuration: .gray())
     private weak var layersPanel: ColorGroupsViewController?
-    /// Counts the flattenings of the other layers, so only the latest shows.
-    private var layersGeneration = 0
+    /// Layer pictures being made or written in the background (exports
+    /// and copies read them), and what waits for them.
+    private var picturesWriting = 0
+    private var afterPicturesWritten: [() -> Void] = []
     // Saved drawings. Each is saved a moment after it changes; `savedAt`
     // is the edit time last written for each.
     private let library = DocumentLibrary()
@@ -265,8 +267,9 @@ final class CanvasViewController: UIViewController {
         .ink: ToolPrefs(radius: BrushSize.radius(ofIndex: 1, .ink), load: InkAmount.standard, color: .black),
         .pencil: ToolPrefs(radius: BrushSize.radius(ofIndex: 1, .pencil), load: 1.0, color: .black),
         .oil: ToolPrefs(radius: BrushSize.radius(ofIndex: 3, .oil), load: 1.0, color: .black),
-        // The marker has only its size: a flat, opaque line.
-        .marker: ToolPrefs(radius: BrushSize.radius(ofIndex: 2, .marker), load: 1.0, color: .black),
+        // The marker's `load` is how fresh it is (1 new); the tray shows
+        // it as Age (1 - load). It starts a little used.
+        .marker: ToolPrefs(radius: BrushSize.radius(ofIndex: 2, .marker), load: 0.85, color: .black),
         // Load is how fast the sponge drinks (Absorb); it has no colour.
         // Its paint density is its softness: 1 a soft kitchen sponge, 0 a
         // hard sea sponge.
@@ -1711,10 +1714,12 @@ final class CanvasViewController: UIViewController {
         updateToolPalette()
         guard let p = prefs[kind] else { return }
         sizeScrub.value = BrushSize.value(ofRadius: p.radius, kind)
-        loadScrub.title = kind == .oil ? "Paint" : kind == .sponge ? "Absorb" : kind == .ink ? "Ink" : "Load"
+        loadScrub.title = kind == .oil ? "Paint" : kind == .sponge ? "Absorb" : kind == .ink ? "Ink"
+            : kind == .marker ? "Age" : "Load"
         loadScrub.accessibilityHint = kind == .ink
-            ? "Slide up for a full, wet brush, down for a drier one whose hairs show." : nil
-        loadScrub.value = p.load
+            ? "Slide up for a full, wet brush, down for a drier one whose hairs show."
+            : kind == .marker ? "Slide up for an older marker, whose line streaks, down for a fresh one." : nil
+        loadScrub.value = kind == .marker ? 1 - p.load : p.load
         densityScrub.value = p.paintDensity
         gradeScrub.value = p.hardness
         showOptions(for: kind)
@@ -1726,7 +1731,7 @@ final class CanvasViewController: UIViewController {
         let brush = kind != nil
         sizeScrub.isHidden = !brush
         gradeScrub.isHidden = kind != .pencil
-        loadScrub.isHidden = !brush || kind == .pencil || kind == .marker
+        loadScrub.isHidden = !brush || kind == .pencil
         densityScrub.title = kind == .sponge ? "Softness" : "Density"
         densityScrub.isHidden = kind != .oil && kind != .sponge
         shapeButton.isHidden = kind != .sponge
@@ -1975,19 +1980,20 @@ final class CanvasViewController: UIViewController {
         let name = Self.unusedName("Image", in: s)
         let pixels = SIMD2<Float>(Float(width), Float(height))
         let pose = r.fittedPose(size: pixels, atViewPoint: point, scale: scale)
-        refreshLayerPicture { [weak self] in
-            guard let self = self, let r = self.renderer, !self.opening, let s = self.currentStack else { return }
-            let below = s.slot(of: r.latestDocument.id) ?? LayerSlot(folder: s.groups.first?.id, index: 0)
-            let doc = r.newDocument(scale: docScale, name: name, size: size)
-            let layer = ImageLayer(width: width, height: height,
-                                   placement: LayerPlacement(center: pose.center, scale: pose.scale, rotation: 0))
-            self.library.addImageLayer(doc, image: layer, original: original, to: s.id, at: below)
-            self.savedAt[doc.id] = doc.modified
-            self.inkCache = (doc.id, ink)
-            self.newPictureLayer = doc.id
-            self.afterLoad()
-            self.beginLayerTransform()
-        }
+        // The layer left is kept as ink, to show under the new one at once.
+        keepOpenLayerInk()
+        // (As finishing a placement may have changed it.)
+        guard let stack = currentStack else { return }
+        let below = stack.slot(of: open.id) ?? LayerSlot(folder: stack.groups.first?.id, index: 0)
+        let doc = r.newDocument(scale: docScale, name: name, size: size)
+        let layer = ImageLayer(width: width, height: height,
+                               placement: LayerPlacement(center: pose.center, scale: pose.scale, rotation: 0))
+        library.addImageLayer(doc, image: layer, original: original, to: stack.id, at: below)
+        savedAt[doc.id] = doc.modified
+        inkCache = (doc.id, ink)
+        newPictureLayer = doc.id
+        afterLoad()
+        beginLayerTransform()
     }
 
     /// The open layer, if it is a picture layer (not painted on).
@@ -2070,18 +2076,17 @@ final class CanvasViewController: UIViewController {
             applyLayers { [weak self] in self?.dropPendingLayerPiece() }
             return
         }
-        let w = s.width, h = s.height
-        let make: () -> Data?
+        let make: (Int, Int, CGFloat) -> LayerCoverage?
         if let t = node.text {
             // Text is set again at the size the frame left it.
             let placed = TextLayers.placed(t, at: placement)
             s.update(lt.id) { $0.text = placed }
             if inkCache?.id == lt.id { inkCache = nil }
-            make = { TextLayers.picture(placed, width: w, height: h) }
+            make = { w, h, k in TextLayers.ink(placed, width: w, height: h, scale: k) }
         } else {
             s.update(lt.id) { $0.placement = placement }
             let ink = lt.ink, size = lt.size
-            make = { PictureLayers.picture(ink: ink, size: size, at: placement, width: w, height: h) }
+            make = { w, h, k in PictureLayers.ink(ink, size: size, at: placement, width: w, height: h, scale: k) }
         }
         s.modified = Date()
         library.writeStack(s)
@@ -2095,24 +2100,32 @@ final class CanvasViewController: UIViewController {
         }
     }
 
-    /// Draws a picture or text layer's picture in the background and keeps
-    /// it, unless another has been started for the layer since (or the
-    /// layer has gone). `done` runs on the main queue (true: kept).
-    private func redrawLayerPicture(_ id: UUID, _ make: @escaping () -> Data?, done: @escaping (Bool) -> Void) {
+    /// Draws a picture or text layer's ink in the background (only where
+    /// it lies, which is quick) and gives it to the renderer, unless
+    /// another has been started for the layer since (or the layer has
+    /// gone); its picture file is written after. `make` gets the canvas's
+    /// width, height and canvas pixels a project pixel. `done` runs on the
+    /// main queue (true: kept).
+    private func redrawLayerPicture(_ id: UUID, _ make: @escaping (Int, Int, CGFloat) -> LayerCoverage?,
+                                    done: @escaping (Bool) -> Void) {
+        guard let r = renderer, let s = library.stack(ofLayer: id) else { done(false); return }
         let run = (pictureRuns[id] ?? 0) + 1
         pictureRuns[id] = run
+        let size = r.latestDocument.canvasSize
+        let k = CGFloat(size.width) / CGFloat(max(s.width, 1))
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let png = make()
+            let ink = make(size.width, size.height, k)
             DispatchQueue.main.async {
-                guard let self = self, self.pictureRuns[id] == run, let png = png,
+                guard let self = self, self.pictureRuns[id] == run, let ink = ink,
                       self.library.stack(ofLayer: id) != nil else {
                     done(false)
                     return
                 }
-                self.library.saveLayerPicture(id, png: png, of: Date()) { [weak self] in
-                    self?.layersPanel?.forgetThumbnails()
-                    done(true)
-                }
+                let version = Date()
+                self.renderer?.keepLayerInk(id, ink, version: version)
+                self.picturesWriting += 1
+                self.writeLayerPicture(id, ink, version: version, width: size.width, height: size.height)
+                done(true)
             }
         }
     }
@@ -2262,34 +2275,30 @@ final class CanvasViewController: UIViewController {
             library.writeStack(changed)
             if inkCache?.id == id { inkCache = nil }
             refreshLayersButton()
-            drawText(id, t, width: s.width, height: s.height)
+            drawText(id, t)
             return
         }
         guard !empty, !opening else {
             textEditor.end()
             return
         }
-        // A layer of its own over the open one.
+        // A layer of its own over the open one, which is kept as ink to
+        // show under it at once.
         autosave(force: true)
         let open = r.latestDocument
         let size = open.size, scale = open.scale
-        refreshLayerPicture { [weak self] in
-            guard let self = self, let r = self.renderer, !self.opening, let s = self.currentStack else {
-                self?.textEditor.end()
-                return
-            }
-            let below = s.slot(of: r.latestDocument.id) ?? LayerSlot(folder: s.groups.first?.id, index: 0)
-            let doc = r.newDocument(scale: scale, name: Self.textLayerName(t.text), size: size)
-            self.library.addTextLayer(doc, text: t, to: s.id, at: below)
-            self.savedAt[doc.id] = doc.modified
-            self.textHidden = doc.id
-            self.afterLoad()
-            self.drawText(doc.id, t, width: s.width, height: s.height)
-        }
+        keepOpenLayerInk()
+        let below = s.slot(of: open.id) ?? LayerSlot(folder: s.groups.first?.id, index: 0)
+        let doc = r.newDocument(scale: scale, name: Self.textLayerName(t.text), size: size)
+        library.addTextLayer(doc, text: t, to: s.id, at: below)
+        savedAt[doc.id] = doc.modified
+        textHidden = doc.id
+        afterLoad()
+        drawText(doc.id, t)
     }
 
-    private func drawText(_ id: UUID, _ t: TextLayer, width: Int, height: Int) {
-        redrawLayerPicture(id, { TextLayers.picture(t, width: width, height: height) }) { [weak self] _ in
+    private func drawText(_ id: UUID, _ t: TextLayer) {
+        redrawLayerPicture(id, { w, h, k in TextLayers.ink(t, width: w, height: h, scale: k) }) { [weak self] _ in
             self?.showText(id)
         }
     }
@@ -2698,7 +2707,8 @@ final class CanvasViewController: UIViewController {
 
     @objc private func loadChanged() {
         guard var p = prefs[currentTool] else { return }
-        p.load = loadScrub.value
+        // The marker's scrub is its Age.
+        p.load = currentTool == .marker ? 1 - loadScrub.value : loadScrub.value
         prefs[currentTool] = p
         pushTool()
     }
@@ -2949,12 +2959,12 @@ final class CanvasViewController: UIViewController {
         autosave(force: true)
         opening = true
         showBusy(0, "Opening")
-        // The layer left is read back and written before this one is read
-        // (it may be this one, opened again straight away), and its
-        // picture first, to show under or over the next.
-        refreshLayerPicture { [weak self] in
-            self?.whenCanvasSaved { [weak self] in self?.readAndOpen(id) }
-        }
+        // The layer left is kept as ink, to show under or over the next at
+        // once (its picture is written in the background), and its canvas
+        // saved before this one is read (it may be this one, opened again
+        // straight away).
+        keepOpenLayerInk()
+        whenCanvasSaved { [weak self] in self?.readAndOpen(id) }
     }
 
     /// The drawing to open for `id`: a project's layer it was left at (or
@@ -3355,16 +3365,16 @@ final class CanvasViewController: UIViewController {
 
     /// Lays the other layers under and over the canvas, each in its
     /// group's colour, and gives the canvas the open layer's colour and
-    /// the project's canvas colour. The other layers' pictures are
-    /// flattened in the background; `thenThumbnail` saves the project's
-    /// thumbnail once they show.
+    /// the project's canvas colour. The renderer keeps each layer's ink,
+    /// so this is a few draws on the GPU; ink it does not have yet (a
+    /// project just opened) is read from the layers' pictures in the
+    /// background and laid once it is. `done` runs once the layers are
+    /// laid; `thenThumbnail` saves the project's thumbnail then.
     private func applyLayers(thenThumbnail: Bool = false, then done: (() -> Void)? = nil) {
         guard let r = renderer else { done?(); return }
         let doc = r.latestDocument
-        layersGeneration += 1
-        let generation = layersGeneration
         guard let s = library.stack(ofLayer: doc.id) else {
-            r.setLayers(under: nil, over: nil, width: 0, height: 0)
+            r.showLayersAlone()
             r.inkColor = SIMD3<Float>(0, 0, 0)
             r.canvasColor = SIMD3<Float>(1, 1, 1)
             done?()
@@ -3372,12 +3382,13 @@ final class CanvasViewController: UIViewController {
         }
         r.inkColor = s.inkColor(of: doc.id)
         r.canvasColor = s.paper
-        // Bottom first: every shown layer with its opacity and colour.
-        var order: [(id: UUID, shown: Bool, opacity: Float, color: SIMD3<Float>)] = []
-        for g in s.printOrder {
-            for l in g.layers { order.append((l.id, g.shown, l.opacity * g.opacity, g.color)) }
+        // Bottom first: every layer, its group (in printOrder), whether
+        // the group shows, and its opacity in the group.
+        let groups = s.printOrder
+        var order: [(id: UUID, group: Int, shown: Bool, opacity: Float)] = []
+        for (gi, g) in groups.enumerated() {
+            for l in g.layers { order.append((l.id, gi, g.shown, l.opacity)) }
         }
-        let openShown = order.first { $0.id == doc.id }
         let at = order.firstIndex { $0.id == doc.id } ?? order.count
         // An open picture layer is not drawn live: its picture goes under
         // the (empty) canvas, unless it floats in the frame.
@@ -3385,22 +3396,47 @@ final class CanvasViewController: UIViewController {
             && layerPicturePending != doc.id && textHidden != doc.id
         let below = order[..<(ownPicture ? min(at + 1, order.count) : at)].filter { $0.shown }
         let above = order[min(at + 1, order.count)...].filter { $0.shown }
-        let opacity = openShown.map { $0.shown ? $0.opacity : 0 } ?? 0
+        // Next to one another in a group: one run, gathered as ink over ink.
+        func runs(_ layers: [(id: UUID, group: Int, shown: Bool, opacity: Float)]) -> [LayerRun] {
+            var out: [LayerRun] = []
+            var last = -1
+            for l in layers {
+                if l.group == last, !out.isEmpty {
+                    out[out.count - 1].layers.append((l.id, l.opacity))
+                } else {
+                    let g = groups[l.group]
+                    out.append(LayerRun(color: g.color, opacity: g.opacity, layers: [(l.id, l.opacity)]))
+                    last = l.group
+                }
+            }
+            return out
+        }
+        let open = at < order.count ? order[at] : nil
+        let opacity = open.map { $0.shown ? $0.opacity * groups[$0.group].opacity : 0 } ?? 0
+        r.forgetLayerInks(keeping: Set(s.layerIDs))
+        r.showLayers(under: runs(below), over: runs(above), opacity: opacity)
+        // Ink not kept yet, or older than the layer's picture.
+        let missing = (below + above).map { $0.id }.filter { id in
+            guard let kept = r.layerInkVersion(id) else { return true }
+            return kept < (s.pictureOf[id] ?? .distantPast)
+        }
+        // (The layers are laid at the next refresh.)
+        func finish() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                done?()
+                if thenThumbnail { self?.saveScrapThumbnail() }
+            }
+        }
+        guard !missing.isEmpty else { finish(); return }
         let size = doc.canvasSize
-        library.readLayerPictures((below + above).map { $0.id }) { [weak self] pictures in
-            func flat(_ layers: [(id: UUID, shown: Bool, opacity: Float, color: SIMD3<Float>)]) -> [UInt8] {
-                LayerPictures.flatten(tinted: layers.compactMap { l in
-                    pictures[l.id].map { (image: $0, opacity: l.opacity, color: l.color) }
-                }, width: size.width, height: size.height)
-            }
-            let under = flat(below), over = flat(above)
-            DispatchQueue.main.async {
-                defer { done?() }
-                guard let self = self, let r = self.renderer, generation == self.layersGeneration,
-                      r.latestDocument.id == doc.id else { return }
-                r.setLayers(under: under, over: over, width: size.width, height: size.height, opacity: opacity)
-                if thenThumbnail { self.saveScrapThumbnail() }
-            }
+        let versions = s.pictureOf
+        let project = s.id
+        library.readLayerInks(missing, width: size.width, height: size.height) { [weak self] inks in
+            guard let self = self, let r = self.renderer,
+                  self.library.stack(ofLayer: r.latestDocument.id)?.id == project,
+                  r.latestDocument.canvasSize == size else { done?(); return }
+            for (id, ink) in inks { r.keepLayerInk(id, ink, version: versions[id] ?? .distantPast) }
+            finish()
         }
     }
 
@@ -3420,25 +3456,76 @@ final class CanvasViewController: UIViewController {
         }
     }
 
-    /// Writes the open layer's picture (its transparent export: black,
-    /// alpha its ink) if its strokes changed since it was last written;
-    /// then `done` (main queue).
+    /// Writes the open layer's picture (see keepOpenLayerInk), then `done`
+    /// (main queue) once every layer picture being written is.
     private func refreshLayerPicture(then done: @escaping () -> Void) {
-        guard let r = renderer, !r.isRedrawing, !r.hasPendingLoad else { done(); return }
+        keepOpenLayerInk()
+        whenPicturesWritten(done)
+    }
+
+    /// Before the open layer is left (or its picture read): its ink is
+    /// kept by the renderer, to lie under or over the next layer at once,
+    /// and its picture (black, alpha its ink) written in the background,
+    /// if its strokes changed since either was.
+    private func keepOpenLayerInk() {
+        guard let r = renderer, !r.isRedrawing, !r.hasPendingLoad else { return }
         let doc = r.document
-        guard let s = library.stack(ofLayer: doc.id), library.contains(doc.id) else { done(); return }
+        guard let s = library.stack(ofLayer: doc.id), library.contains(doc.id) else { return }
         // A picture layer's picture is drawn from what it keeps, not from
         // its (empty) drawing.
-        if s.node(doc.id)?.isPictureLayer == true { done(); return }
-        let version = doc.modified
-        if let at = s.pictureOf[doc.id], at >= version { done(); return }
-        r.export(transparent: true) { [weak self] data in
-            guard let self = self, let data = data, self.library.stack(ofLayer: doc.id) != nil else { done(); return }
-            self.library.saveLayerPicture(doc.id, png: data, of: version) { [weak self] in
-                self?.layersPanel?.forgetThumbnails()
-                done()
+        if s.node(doc.id)?.isPictureLayer == true { return }
+        let id = doc.id, version = doc.modified, size = doc.canvasSize
+        let pictureStale = (s.pictureOf[id] ?? .distantPast) < version
+        let inkStale = (r.layerInkVersion(id) ?? .distantPast) < version
+        guard pictureStale else {
+            if inkStale { r.takeLayerInk(id, version: version) }
+            return
+        }
+        picturesWriting += 1
+        r.takeLayerInk(id, version: version) { [weak self] ink in
+            guard let self = self else { return }
+            guard let ink = ink else { self.pictureWritten(); return }
+            self.writeLayerPicture(id, ink, version: version, width: size.width, height: size.height)
+        }
+    }
+
+    /// Writes a layer's picture of `ink` (on a width x height canvas),
+    /// made in the background, unless a newer one has been written since.
+    /// The caller has counted it in picturesWriting.
+    private func writeLayerPicture(_ id: UUID, _ ink: LayerCoverage, version: Date, width: Int, height: Int) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let png = ink.isEmpty ? nil : LayerPictures.png(ink, width: width, height: height)
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                guard let s = self.library.stack(ofLayer: id), (s.pictureOf[id] ?? .distantPast) < version,
+                      png != nil || ink.isEmpty else {
+                    self.pictureWritten()
+                    return
+                }
+                let written = { [weak self] in
+                    self?.layersPanel?.forgetThumbnails()
+                    self?.pictureWritten()
+                }
+                if let png = png {
+                    self.library.saveLayerPicture(id, png: png, of: version, then: written)
+                } else {
+                    self.library.clearLayerPicture(id, of: version, then: written)
+                }
             }
         }
+    }
+
+    private func pictureWritten() {
+        picturesWriting = max(picturesWriting - 1, 0)
+        guard picturesWriting == 0, !afterPicturesWritten.isEmpty else { return }
+        let waiting = afterPicturesWritten
+        afterPicturesWritten.removeAll()
+        waiting.forEach { $0() }
+    }
+
+    /// Runs `f` once every layer picture being made has been written.
+    private func whenPicturesWritten(_ f: @escaping () -> Void) {
+        if picturesWriting == 0 { f() } else { afterPicturesWritten.append(f) }
     }
 
     /// Waits for the colour picker to settle before the other groups are
@@ -3473,13 +3560,12 @@ final class CanvasViewController: UIViewController {
             library.writeStack(s)
             if s.group(of: open)?.id == id { r.inkColor = LayerStack.rgb(rgb) ?? r.inkColor }
             refreshLayersButton()
+            // Laid again on the GPU from the ink it keeps: live as the
+            // colour is picked; the thumbnail once it settles.
+            applyLayers()
             recolorTimer?.invalidate()
-            if final {
-                applyLayers(thenThumbnail: true)
-            } else {
-                recolorTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
-                    self?.applyLayers(thenThumbnail: true)
-                }
+            recolorTimer = Timer.scheduledTimer(withTimeInterval: final ? 0 : 0.35, repeats: false) { [weak self] _ in
+                self?.saveScrapThumbnail()
             }
         case .setCanvasColor(let rgb):
             s.canvasColor = rgb
@@ -3530,25 +3616,25 @@ final class CanvasViewController: UIViewController {
         let open = r.latestDocument
         let size = open.size, scale = open.scale
         let name = Self.unusedName("Layer", in: s)
-        // The layer left is shown under the new one as its picture.
-        refreshLayerPicture { [weak self] in
-            guard let self = self, let r = self.renderer, !self.opening, var s = self.currentStack else { return }
-            let doc = r.newDocument(scale: scale, name: name, size: size)
-            let slot: LayerSlot
-            if let g = group, s.node(g)?.isFolder == true {
-                slot = LayerSlot(folder: g, index: 0)
-            } else {
-                let used = s.groups.compactMap { $0.color }
-                let g = LayerNode(id: UUID(), name: Self.unusedName("Colour", in: s), isFolder: true,
-                                  color: ColorGroups.nextColor(after: used))
-                s.insert(g, at: LayerSlot(folder: nil, index: 0))
-                self.library.writeStack(s)
-                slot = LayerSlot(folder: g.id, index: 0)
-            }
-            self.library.addLayer(doc, to: s.id, at: slot)
-            self.savedAt[doc.id] = doc.modified
-            self.afterLoad()
+        // The layer left is kept as ink, to show under the new one at once.
+        keepOpenLayerInk()
+        // (As finishing a placement may have changed it.)
+        guard var stack = currentStack else { return }
+        let doc = r.newDocument(scale: scale, name: name, size: size)
+        let slot: LayerSlot
+        if let g = group, stack.node(g)?.isFolder == true {
+            slot = LayerSlot(folder: g, index: 0)
+        } else {
+            let used = stack.groups.compactMap { $0.color }
+            let g = LayerNode(id: UUID(), name: Self.unusedName("Colour", in: stack), isFolder: true,
+                              color: ColorGroups.nextColor(after: used))
+            stack.insert(g, at: LayerSlot(folder: nil, index: 0))
+            library.writeStack(stack)
+            slot = LayerSlot(folder: g.id, index: 0)
         }
+        library.addLayer(doc, to: stack.id, at: slot)
+        savedAt[doc.id] = doc.modified
+        afterLoad()
     }
 
     /// Merge Down (confirmed in the list): the layer's ink is drawn onto
@@ -3595,9 +3681,12 @@ final class CanvasViewController: UIViewController {
             if picture {
                 self.readInk(id) { ink in draw(ink) }
             } else {
-                // Its picture, written as it was left (an empty layer has none).
-                self.library.readLayerPictures([id]) { pictures in
-                    DispatchQueue.main.async { draw(pictures[id]) }
+                // Its picture, written as it was left (an empty layer has
+                // none), once it is.
+                self.whenPicturesWritten { [weak self] in
+                    self?.library.readLayerPictures([id]) { pictures in
+                        DispatchQueue.main.async { draw(pictures[id]) }
+                    }
                 }
             }
         }
