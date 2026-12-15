@@ -43,20 +43,22 @@ struct ImageLayer: Codable, Equatable {
 }
 
 extension LayerNode {
-    /// A layer drawn from a picture of its own (not painted on).
-    var isPictureLayer: Bool { image != nil }
+    /// A layer drawn from a picture or text of its own (not painted on).
+    var isPictureLayer: Bool { image != nil || text != nil }
 
-    /// Where a picture layer sits (nil for any other row).
+    /// Where a picture or text layer sits (nil for any other row).
     var placement: LayerPlacement? {
-        get { image?.placement }
+        get { image?.placement ?? text?.placement }
         set {
             guard let p = newValue else { return }
             image?.placement = p
+            text?.placement = p
         }
     }
 
-    /// The size of a picture layer's own picture, in its pixels.
-    var pictureSize: SIMD2<Float>? { image?.size }
+    /// The size of a picture layer's own picture, in its pixels (a text
+    /// layer's: its ink picture's, canvas pixels at scale 1).
+    var pictureSize: SIMD2<Float>? { image?.size ?? text.map { TextLayers.pictureSize($0) } }
 }
 
 extension LayerStack {

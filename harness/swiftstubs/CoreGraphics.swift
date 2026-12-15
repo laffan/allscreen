@@ -119,7 +119,7 @@ public class CGContext {
   public func setMiterLimit(_ l: CGFloat) {}; public func setLineWidth(_ w: CGFloat) {}; public func setLineCap(_ c: CGLineCap) {}; public func setLineJoin(_ j: CGLineJoin) {}
   public func setLineDash(phase: CGFloat, lengths: [CGFloat]) {}
   public func setAlpha(_ a: CGFloat) {}; public func setBlendMode(_ m: CGBlendMode) {}
-  public func setShouldAntialias(_ b: Bool) {}; public func setAllowsAntialiasing(_ b: Bool) {}
+  public func setShouldAntialias(_ b: Bool) {}; public func setAllowsFontSmoothing(_ b: Bool) {}; public func setShouldSmoothFonts(_ b: Bool) {}; public func setAllowsAntialiasing(_ b: Bool) {}
   public func setShadow(offset: CGSize, blur: CGFloat, color: CGColor?) {}
   public func fill(_ r: CGRect) {}; public func fill(_ r: [CGRect]) {}; public func clear(_ r: CGRect) {}
   public func stroke(_ r: CGRect) {}; public func stroke(_ r: CGRect, width: CGFloat) {}

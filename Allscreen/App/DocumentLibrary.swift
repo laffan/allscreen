@@ -184,6 +184,17 @@ final class DocumentLibrary {
         queue.async { try? original.write(to: target, options: .atomic) }
     }
 
+    /// Adds a text layer (see TextLayers) to a project at `slot`, open.
+    /// Its picture is drawn by the caller.
+    func addTextLayer(_ doc: StrokeDocument, text: TextLayer, to stackID: UUID, at slot: LayerSlot) {
+        guard var s = stack(stackID) else { return }
+        s.insert(LayerNode(id: doc.id, name: doc.name, isFolder: false, text: text), at: slot)
+        s.current = doc.id
+        s.modified = Date()
+        save(doc)
+        writeStack(s)
+    }
+
     /// The picture an image layer keeps, read once the writes queued so far
     /// are done; `then` runs on a background queue.
     func readImageOriginal(_ id: UUID, then work: @escaping (Data?) -> Void) {

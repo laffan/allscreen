@@ -39,6 +39,9 @@ struct LayerNode: Codable, Equatable {
     /// An image layer: the picture it keeps and where it sits (see
     /// PictureLayers); nil for a layer painted on.
     var image: ImageLayer? = nil
+    /// A text layer's text and setting (TextLayers): its picture is set
+    /// from them, and it is not painted on.
+    var text: TextLayer? = nil
 }
 
 /// Where a row sits: in a folder (nil: at the top level), at an index of

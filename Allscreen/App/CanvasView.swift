@@ -53,6 +53,10 @@ final class CanvasView: MTKView {
     /// points), whatever the tool, and draws nothing.
     var layerTapMode = false
     var onLayerTap: ((CGPoint) -> Void)?
+    /// The Text tool: a tap goes to `onTextTap` (view points), to set new
+    /// text there or edit the text under it, and draws nothing.
+    var textMode = false
+    var onTextTap: ((CGPoint) -> Void)?
     private var fillStart: CGPoint?
     var onCut: (([CGPoint]) -> Void)?
     /// A stroke has begun on this canvas (the tool as it is now made it).
@@ -123,7 +127,7 @@ final class CanvasView: MTKView {
 
     private func accepts(_ t: UITouch) -> Bool {
         if drawingDisabled { return false }
-        if layerTapMode { return t.type == .pencil || t.type == .direct || t.type == .indirectPointer }
+        if layerTapMode || textMode { return t.type == .pencil || t.type == .direct || t.type == .indirectPointer }
         if stampMode { return false }
         #if targetEnvironment(simulator)
         return true
@@ -197,7 +201,7 @@ final class CanvasView: MTKView {
         if !moveMode && !cutMode, let r = renderer,
            !r.isInsideFrame(viewPoint: t.location(in: self), scale: contentScaleFactor) { return }
         activeTouch = t
-        if fillMode || layerTapMode {
+        if fillMode || layerTapMode || textMode {
             fillStart = t.location(in: self)
             return
         }
@@ -248,7 +252,7 @@ final class CanvasView: MTKView {
             fillStart = nil
             activeTouch = nil
             if hypot(p.x - start.x, p.y - start.y) < 12 {
-                if layerTapMode { onLayerTap?(start) } else { onFill?(start) }
+                if textMode { onTextTap?(start) } else if layerTapMode { onLayerTap?(start) } else { onFill?(start) }
             }
             return
         }
@@ -354,6 +358,8 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
     var onUndo: (() -> Void)?
     /// Three fingers tapped: redo.
     var onRedo: (() -> Void)?
+    /// Edit Text was pressed (a text layer in the frame).
+    var onEditText: (() -> Void)?
 
     private let tray = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
     private let handleArea = UIView()
@@ -370,6 +376,7 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
     private let guideButton = PieceOverlay.iconButton(nil, label: "Create Guide", image: PieceOverlay.dashedGridIcon())
     private let removeButton = PieceOverlay.iconButton("trash", label: "Remove")
     private let placeButton = PieceOverlay.iconButton("checkmark", label: "Place", filled: true)
+    private let editTextButton = PieceOverlay.iconButton("character.cursor.ibeam", label: "Edit Text")
     /// The piece is the guide, taken up to be moved (Edit Guide).
     private var editingGuide = false
     /// The piece is a picture layer being moved, turned or scaled: Cancel
@@ -542,6 +549,7 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         removeButton.addAction(UIAction { [weak self] _ in self?.onRemove?() }, for: .touchUpInside)
         tearButton.addAction(UIAction { [weak self] _ in self?.onTear?() }, for: .touchUpInside)
         fillButton.addAction(UIAction { [weak self] _ in self?.onFill?() }, for: .touchUpInside)
+        editTextButton.addAction(UIAction { [weak self] _ in self?.onEditText?() }, for: .touchUpInside)
         buildTray()
         buildPanel()
     }
@@ -666,13 +674,14 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         handleArea.addSubview(grabber)
         // Remove at the far left and Cancel and Place at the far right,
         // each set off by a divider.
-        for v in [removeButton, leftDivider, copyButton, cutButton, tearButton, fillButton, guideButton,
+        for v in [removeButton, leftDivider, copyButton, cutButton, tearButton, fillButton, guideButton, editTextButton,
                   rightDivider, cancelButton, placeButton] {
             bar.addArrangedSubview(v)
         }
         bar.setCustomSpacing(10, after: removeButton)
         bar.setCustomSpacing(10, after: leftDivider)
         bar.setCustomSpacing(10, after: guideButton)
+        bar.setCustomSpacing(10, after: editTextButton)
         bar.setCustomSpacing(10, after: rightDivider)
         bar.axis = .horizontal
         bar.spacing = 6
@@ -1112,13 +1121,14 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
     /// For the guide taken up to be moved (`guide`), Cancel, Copy and
     /// Fill go; Remove deletes the guide, Guide (filled) holds it again (as
     /// a tap outside the frame does) and Place releases it onto the page.
-    func update(cut: Bool, copied: Bool, tearing: Bool, guide: Bool = false, layer: Bool = false) {
+    func update(cut: Bool, copied: Bool, tearing: Bool, guide: Bool = false, layer: Bool = false, text: Bool = false) {
         editingGuide = guide
         editingLayer = layer
         cancelButton.isHidden = guide
         tearButton.isHidden = layer
         guideButton.isHidden = layer
-        rightDivider.isHidden = layer
+        editTextButton.isHidden = !(layer && text)
+        rightDivider.isHidden = layer && !text
         copyButton.isHidden = !cut || guide
         cutButton.isHidden = !cut || guide
         cutButton.isEnabled = !tearing

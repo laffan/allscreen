@@ -124,8 +124,24 @@ final class CanvasViewController: UIViewController {
     private var fillButton = UIButton()
     /// A Fill is being worked out (the layer read back, the region found).
     private var filling = false
-    /// A brush (not Move, Cut, the stamp or Fill) is in use.
-    private var brushActive: Bool { !moveMode && !cutMode && !stampMode && !fillMode }
+    /// Text: a tap sets new text there, or edits the text layer under it.
+    /// The brush stays selected underneath.
+    private var textMode = false
+    private var textButton = UIButton()
+    /// Text being set (textEditor): the text layer it is (nil: new text,
+    /// a layer once Done) and its text as it was.
+    private var textEdit: (id: UUID?, was: TextLayer?)?
+    /// The text layer whose picture is kept from under the canvas while
+    /// its text is set, until its new picture is drawn.
+    private var textHidden: UUID?
+    private let textEditor = TextEditorOverlay()
+    /// Each picture or text layer's latest picture being drawn
+    /// (redrawLayerPicture): an older one finishing later is not kept.
+    private var pictureRuns: [UUID: Int] = [:]
+    /// Picks font files for the font library (Import Font…).
+    private let fontImporter = FontImporter()
+    /// A brush (not Move, Cut, the stamp, Fill or Text) is in use.
+    private var brushActive: Bool { !moveMode && !cutMode && !stampMode && !fillMode && !textMode }
     /// The current paper, for the pencil and ink presets to lie on.
     // The sidebar runs on a rail of its own from the top bar's bottom edge
     // to the bottom of the screen, slid up and down by its handle (right of
@@ -328,6 +344,18 @@ final class CanvasViewController: UIViewController {
         cv.onCut = { [weak self] outline in self?.cut(outline) }
         cv.onFill = { [weak self] p in self?.fill(at: p) }
         cv.onLayerTap = { [weak self] _ in self?.beginLayerTransform() }
+        cv.onTextTap = { [weak self] p in self?.textTap(at: p) }
+        pieceOverlay.onEditText = { [weak self] in self?.editTextFromFrame() }
+        textEditor.frame = cv.bounds
+        textEditor.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        textEditor.mapping = { [weak self] c in
+            guard let r = self?.renderer, let cv = self?.canvasView else { return .zero }
+            return r.viewPoint(fromCanvasPoint: c, scale: cv.contentScaleFactor)
+        }
+        textEditor.onDone = { [weak self] t in self?.finishText(t) }
+        textEditor.onCancel = { [weak self] in self?.cancelText() }
+        textEditor.onOptions = { [weak self] b in self?.showTextOptions(from: b) }
+        FontLibrary.shared.registerAll()
         cv.onStroke = { [weak self] in self?.strokeStarted() }
         pieceOverlay.renderer = r
         r.onPieceDone = { [weak self] in self?.pieceEnded() }
@@ -355,11 +383,13 @@ final class CanvasViewController: UIViewController {
                 self?.guideOverlay.refresh()
                 self?.updateViewControls()
                 self?.updateStampSide()
+                self?.textEditor.refresh()
             } else {
                 DispatchQueue.main.async {
                     self?.guideOverlay.refresh()
                     self?.updateViewControls()
                     self?.updateStampSide()
+                    self?.textEditor.refresh()
                 }
             }
         }
@@ -386,6 +416,7 @@ final class CanvasViewController: UIViewController {
         cv.addSubview(rulerOverlay)
         cv.addSubview(stampOverlay)
         cv.addSubview(pieceOverlay)
+        cv.addSubview(textEditor)
         // Images dragged in from another app float to be placed.
         cv.addInteraction(UIDropInteraction(delegate: self))
 
@@ -671,7 +702,10 @@ final class CanvasViewController: UIViewController {
                              attributes: UIPasteboard.general.hasImages && editsEnabled ? [] : .disabled) { [weak self] _ in
             self?.placeImage()
         }
-        var items: [UIMenuElement] = [paste, exportMenu, clear]
+        let fonts = UIAction(title: "Import Font…", image: UIImage(systemName: "textformat")) { [weak self] _ in
+            self?.askImportFont()
+        }
+        var items: [UIMenuElement] = [paste, fonts, exportMenu, clear]
         // Turned with two fingers: back square in one tap.
         if let r = renderer, r.viewTurn != 0 {
             items.insert(UIAction(title: "Straighten Page", image: UIImage(systemName: "rotate.left")) { [weak self] _ in
@@ -749,6 +783,12 @@ final class CanvasViewController: UIViewController {
         fillB.addAction(UIAction { [weak self] _ in self?.selectFill() }, for: .touchUpInside)
         fillButton = fillB
         sidebarButtons["fill"] = fillB
+        // Text: tap the canvas to set text, or text to edit it.
+        let textB = makeArtButton(label: "Text")
+        textB.accessibilityHint = "Then tap the canvas to set text there, or tap text to edit it"
+        textB.addAction(UIAction { [weak self] _ in self?.selectText() }, for: .touchUpInside)
+        textButton = textB
+        sidebarButtons["text"] = textB
         // Icons only; the name is the button's accessibility label.
         for kind in Self.toolOrder {
             // A picture of the tool, at its size, its tip in its colour.
@@ -767,7 +807,7 @@ final class CanvasViewController: UIViewController {
         if !order.isEmpty, !order.contains("ruler") {
             order.insert("ruler", at: order.firstIndex(of: "cut").map { $0 + 1 } ?? order.count)
         }
-        let defaults = ["cut", "ruler"] + Self.toolOrder.map { Self.sidebarID($0) } + ["fill", "stamp"]
+        let defaults = ["cut", "ruler"] + Self.toolOrder.map { Self.sidebarID($0) } + ["fill", "text", "stamp"]
         for id in defaults where !order.contains(id) { order.append(id) }
         for id in Array(NSOrderedSet(array: order)) as? [String] ?? defaults {
             if let b = sidebarButtons[id] { toolColumn.addArrangedSubview(b) }
@@ -1128,6 +1168,7 @@ final class CanvasViewController: UIViewController {
         items.append((rulerButton, rulerOverlay.kind.artName, nil, false, rulerOverlay.isShown, 1, nil))
         items.append((stampButton, "tool-stamp", nil, false, stampMode, 1, nil))
         items.append((fillButton, "tool-fill", nil, false, fillMode, 1, nil))
+        items.append((textButton, "tool-text", nil, false, textMode, 1, nil))
         for (b, name, color, flipped, on, scale, look) in items {
             let c = color.map { "\(Int(($0.x * 63).rounded())),\(Int(($0.y * 63).rounded())),\(Int(($0.z * 63).rounded()))" } ?? "-"
             let key = "\(name) \(c) \(flipped) \(on) \(Int((scale * 100).rounded())) \(look?.key ?? "-")"
@@ -1856,21 +1897,23 @@ final class CanvasViewController: UIViewController {
     }
 
     /// A piece still floating is placed before the tool changes.
-    private func setMode(move: Bool, cut: Bool, stamp: Bool = false, fill: Bool = false) {
+    private func setMode(move: Bool, cut: Bool, stamp: Bool = false, fill: Bool = false, text: Bool = false) {
         finishPlacing(apply: true)
         moveMode = move
         cutMode = cut
         stampMode = stamp
         fillMode = fill
+        textMode = text
         canvasView?.moveMode = move
         canvasView?.cutMode = cut
         canvasView?.fillMode = fill
+        canvasView?.textMode = text
         // The stamp takes the Pencil: it moves and prints the stamp.
         canvasView?.stampMode = stamp
         stampOverlay.setActive(stamp && openPictureLayer == nil)
         // With the move or cut tool one finger drags or cuts, so only two
         // slide the page.
-        panGesture?.minimumNumberOfTouches = move || cut || fill ? 2 : 1
+        panGesture?.minimumNumberOfTouches = move || cut || fill || text ? 2 : 1
     }
 
     // MARK: - Pieces (the scissors, pasted and dropped images)
@@ -1965,6 +2008,16 @@ final class CanvasViewController: UIViewController {
     /// background; `done` runs on the main queue (nil if it can't be read).
     private func readInk(_ id: UUID, done: @escaping (CGImage?) -> Void) {
         if let c = inkCache, c.id == id { done(c.ink); return }
+        if let t = library.stack(ofLayer: id)?.node(id)?.text {
+            DispatchQueue.global(qos: .userInitiated).async {
+                let ink = TextLayers.ink(t)
+                DispatchQueue.main.async { [weak self] in
+                    if let ink = ink { self?.inkCache = (id, ink) }
+                    done(ink)
+                }
+            }
+            return
+        }
         guard let node = library.stack(ofLayer: id)?.node(id), node.image != nil else { done(nil); return }
         library.readImageOriginal(id) { data in
             let ink = data.flatMap { PictureLayers.ink(original: $0) }
@@ -2017,32 +2070,280 @@ final class CanvasViewController: UIViewController {
             applyLayers { [weak self] in self?.dropPendingLayerPiece() }
             return
         }
-        s.update(lt.id) { $0.placement = placement }
+        let w = s.width, h = s.height
+        let make: () -> Data?
+        if let t = node.text {
+            // Text is set again at the size the frame left it.
+            let placed = TextLayers.placed(t, at: placement)
+            s.update(lt.id) { $0.text = placed }
+            if inkCache?.id == lt.id { inkCache = nil }
+            make = { TextLayers.picture(placed, width: w, height: h) }
+        } else {
+            s.update(lt.id) { $0.placement = placement }
+            let ink = lt.ink, size = lt.size
+            make = { PictureLayers.picture(ink: ink, size: size, at: placement, width: w, height: h) }
+        }
         s.modified = Date()
         library.writeStack(s)
-        let w = s.width, h = s.height
+        redrawLayerPicture(lt.id, make) { [weak self] _ in
+            guard let self = self else { return }
+            let waiting = self.layerPicturePending == lt.id
+            if waiting { self.layerPicturePending = nil }
+            self.applyLayers(thenThumbnail: true) { [weak self] in
+                if waiting { self?.dropPendingLayerPiece() }
+            }
+        }
+    }
+
+    /// Draws a picture or text layer's picture in the background and keeps
+    /// it, unless another has been started for the layer since (or the
+    /// layer has gone). `done` runs on the main queue (true: kept).
+    private func redrawLayerPicture(_ id: UUID, _ make: @escaping () -> Data?, done: @escaping (Bool) -> Void) {
+        let run = (pictureRuns[id] ?? 0) + 1
+        pictureRuns[id] = run
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let png = PictureLayers.picture(ink: lt.ink, size: lt.size, at: placement, width: w, height: h)
+            let png = make()
             DispatchQueue.main.async {
-                guard let self = self else { return }
-                let finish = { [weak self] in
-                    guard let self = self else { return }
-                    let waiting = self.layerPicturePending == lt.id
-                    if waiting { self.layerPicturePending = nil }
-                    self.applyLayers(thenThumbnail: true) { [weak self] in
-                        if waiting { self?.dropPendingLayerPiece() }
-                    }
-                }
-                guard let png = png else {
-                    self.showMessage("Can't Place Image", "Its picture could not be drawn.")
-                    finish()
+                guard let self = self, self.pictureRuns[id] == run, let png = png,
+                      self.library.stack(ofLayer: id) != nil else {
+                    done(false)
                     return
                 }
-                self.library.saveLayerPicture(lt.id, png: png, of: Date()) { [weak self] in
+                self.library.saveLayerPicture(id, png: png, of: Date()) { [weak self] in
                     self?.layersPanel?.forgetThumbnails()
-                    finish()
+                    done(true)
                 }
             }
+        }
+    }
+
+    // MARK: - Text
+
+    private func selectText() {
+        setMode(move: false, cut: false, text: true)
+        placeTray()
+        updateToolPalette()
+    }
+
+    /// A tap with Text: on a text layer's text, that text is edited (its
+    /// layer opened first); elsewhere on the page, new text is set there.
+    private func textTap(at viewPoint: CGPoint) {
+        guard let r = renderer, let cv = canvasView, editsEnabled, canvasShowing, !placing, !opening,
+              presentedViewController == nil, !textEditor.isEditing, textEdit == nil,
+              let s = currentStack else { return }
+        let c = r.canvasPoint(fromViewPoint: viewPoint, scale: cv.contentScaleFactor)
+        if let id = textLayer(at: c, in: s) {
+            if id == r.latestDocument.id {
+                editText(id)
+            } else {
+                afterOpen = { [weak self] in self?.editText(id) }
+                openDocument(id)
+            }
+            return
+        }
+        guard r.isInsideFrame(viewPoint: viewPoint, scale: cv.contentScaleFactor) else { return }
+        newText(at: c)
+    }
+
+    /// The topmost shown text layer whose text's box holds `c` (canvas pixels).
+    private func textLayer(at c: SIMD2<Float>, in s: LayerStack) -> UUID? {
+        for id in s.layerIDs where s.isShown(id) {
+            guard let t = s.node(id)?.text else { continue }
+            let d = c - t.placement.middle
+            let co = cos(-t.placement.rotation), si = sin(-t.placement.rotation)
+            let q = SIMD2<Float>(co * d.x - si * d.y, si * d.x + co * d.y) / max(t.placement.scale, 0.001)
+            let half = t.boxSize / 2 + SIMD2<Float>(repeating: t.size * 0.15)
+            if abs(q.x) <= half.x && abs(q.y) <= half.y { return id }
+        }
+        return nil
+    }
+
+    /// The setting new text starts with: the one last used.
+    private struct TextStyle: Codable {
+        var font: String
+        var points: Float
+        var lineHeight: Float
+        var alignment: Int
+        var tracking: Float
+    }
+    private static let textStyleKey = "AllscreenTextStyle"
+
+    private func saveTextStyle(_ t: TextLayer, dpi: Float) {
+        let style = TextStyle(font: t.font, points: TextLayers.points(t.size, dpi: dpi), lineHeight: t.lineHeight,
+                              alignment: t.alignment, tracking: t.tracking)
+        if let data = try? JSONEncoder().encode(style) { UserDefaults.standard.set(data, forKey: Self.textStyleKey) }
+    }
+
+    /// New text at `c` (canvas pixels): typed in the open layer's group's
+    /// colour, its first line starting there (or centred on it, or ending
+    /// there, as it aligns). It becomes a layer of its own once Done.
+    private func newText(at c: SIMD2<Float>) {
+        guard let r = renderer, let s = currentStack else { return }
+        let style = UserDefaults.standard.data(forKey: Self.textStyleKey)
+            .flatMap { try? JSONDecoder().decode(TextStyle.self, from: $0) }
+            ?? TextStyle(font: TextLayers.defaultFont, points: 48, lineHeight: 1.2, alignment: 0, tracking: 0)
+        var t = TextLayer(text: "", font: style.font, size: TextLayers.pixels(points: style.points, dpi: s.resolution),
+                          lineHeight: style.lineHeight, alignment: style.alignment, tracking: style.tracking,
+                          placement: LayerPlacement(center: c, scale: 1, rotation: 0))
+        let box = TextLayers.measure(t)
+        t.box = [box.x, box.y]
+        let ax: Float = t.alignment == 1 ? 0 : t.alignment == 2 ? -1 : 1
+        let line = t.size * t.lineHeight
+        t.placement = LayerPlacement(center: c + SIMD2<Float>(ax * box.x / 2, box.y / 2 - line / 2), scale: 1, rotation: 0)
+        textEdit = (nil, nil)
+        textEditor.begin(t, color: groupColor(of: r.latestDocument.id, in: s))
+    }
+
+    private func groupColor(of id: UUID, in s: LayerStack) -> UIColor {
+        let c = s.inkColor(of: id)
+        return UIColor(red: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1)
+    }
+
+    /// Sets the open text layer's text again where it sits; its picture
+    /// stays out from under the canvas meanwhile.
+    private func editText(_ id: UUID) {
+        guard let r = renderer, r.latestDocument.id == id, !placing, !textEditor.isEditing, textEdit == nil,
+              let s = currentStack, let t = s.node(id)?.text else { return }
+        textEdit = (id, t)
+        textHidden = id
+        applyLayers()
+        textEditor.begin(t, color: groupColor(of: id, in: s))
+    }
+
+    /// Edit Text in the frame: the text layer is put down where it was
+    /// left, then its text is set.
+    private func editTextFromFrame() {
+        guard let lt = layerTransform else { return }
+        finishPlacing(apply: true)
+        if let r = renderer, r.pieceIsLayer {
+            layerPicturePending = nil
+            r.cancelPiece()
+        }
+        editText(lt.id)
+    }
+
+    /// A text layer's name from its text: its first line.
+    private static func textLayerName(_ text: String) -> String {
+        let line = text.split(whereSeparator: { $0.isNewline }).first
+            .map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
+        guard !line.isEmpty else { return "Text" }
+        return line.count > 28 ? String(line.prefix(28)) + "…" : line
+    }
+
+    /// Done: new text becomes a layer of its own over the open one (in its
+    /// group); edited text is set again; text left empty goes (with its
+    /// layer). The text stays on screen until its picture is under it.
+    private func finishText(_ t: TextLayer) {
+        guard let edit = textEdit, let r = renderer, let s = currentStack else {
+            textEdit = nil
+            textHidden = nil
+            textEditor.end()
+            return
+        }
+        textEdit = nil
+        saveTextStyle(t, dpi: s.resolution)
+        let empty = t.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if let id = edit.id {
+            if empty {
+                textHidden = nil
+                textEditor.end()
+                deleteLayerRow(id, of: s)
+                return
+            }
+            guard t != edit.was, var changed = library.stack(ofLayer: id), changed.node(id) != nil else {
+                showText(id)
+                return
+            }
+            changed.update(id) { n in
+                n.text = t
+                if n.name == Self.textLayerName(edit.was?.text ?? "") { n.name = Self.textLayerName(t.text) }
+            }
+            changed.modified = Date()
+            library.writeStack(changed)
+            if inkCache?.id == id { inkCache = nil }
+            refreshLayersButton()
+            drawText(id, t, width: s.width, height: s.height)
+            return
+        }
+        guard !empty, !opening else {
+            textEditor.end()
+            return
+        }
+        // A layer of its own over the open one.
+        autosave(force: true)
+        let open = r.latestDocument
+        let size = open.size, scale = open.scale
+        refreshLayerPicture { [weak self] in
+            guard let self = self, let r = self.renderer, !self.opening, let s = self.currentStack else {
+                self?.textEditor.end()
+                return
+            }
+            let below = s.slot(of: r.latestDocument.id) ?? LayerSlot(folder: s.groups.first?.id, index: 0)
+            let doc = r.newDocument(scale: scale, name: Self.textLayerName(t.text), size: size)
+            self.library.addTextLayer(doc, text: t, to: s.id, at: below)
+            self.savedAt[doc.id] = doc.modified
+            self.textHidden = doc.id
+            self.afterLoad()
+            self.drawText(doc.id, t, width: s.width, height: s.height)
+        }
+    }
+
+    private func drawText(_ id: UUID, _ t: TextLayer, width: Int, height: Int) {
+        redrawLayerPicture(id, { TextLayers.picture(t, width: width, height: height) }) { [weak self] _ in
+            self?.showText(id)
+        }
+    }
+
+    /// The text layer's picture shows under the canvas again; the text
+    /// set over it goes once it does.
+    private func showText(_ id: UUID) {
+        // (Unless its text is being set again already.)
+        if textHidden == id, textEdit?.id != id { textHidden = nil }
+        applyLayers(thenThumbnail: true) { [weak self] in
+            guard let self = self, !self.textEditor.isEditing, self.textHidden == nil else { return }
+            self.textEditor.end()
+        }
+    }
+
+    /// Cancel: new text goes; edited text stays as it was.
+    private func cancelText() {
+        let edit = textEdit
+        textEdit = nil
+        textEditor.end()
+        if let id = edit?.id, textHidden == id {
+            textHidden = nil
+            applyLayers()
+        }
+    }
+
+    /// Text Options for the text being set, in a popover from `source`.
+    private func showTextOptions(from source: UIView) {
+        guard presentedViewController == nil, let t = textEditor.text, let s = currentStack else { return }
+        let options = TextOptionsViewController(text: t, dpi: s.resolution, units: s.printUnits)
+        options.onChange = { [weak self] t in self?.textEditor.apply(t) }
+        let nav = UINavigationController(rootViewController: options)
+        nav.modalPresentationStyle = .popover
+        nav.preferredContentSize = CGSize(width: 360, height: 470)
+        nav.popoverPresentationController?.sourceView = source
+        nav.popoverPresentationController?.sourceRect = source.bounds
+        present(nav, animated: true)
+    }
+
+    /// Import Font…: font files into the app's font library.
+    private func askImportFont() {
+        guard presentedViewController == nil else { return }
+        fontImporter.present(from: self) { [weak self] added, failed in
+            self?.reportFonts(added: added, failed: failed)
+        }
+    }
+
+    /// Says which fonts came in (by family) and which files could not be read.
+    private func reportFonts(added: [String], failed: [String]) {
+        let families = Array(Set(added.compactMap { UIFont(name: $0, size: 12)?.familyName })).sorted()
+        if !failed.isEmpty {
+            showMessage("Can't Import Font", "\(failed.joined(separator: ", ")) could not be read as a font.")
+        } else if !families.isEmpty {
+            showMessage("Font Added", "\(families.joined(separator: ", ")) can be chosen in Text Options, in every project.")
         }
     }
 
@@ -2077,8 +2378,9 @@ final class CanvasViewController: UIViewController {
         updateCanvasGestures()
         guideOverlay.closePanel()
         pieceOverlay.reset()
+        let text = layerTransform.flatMap { currentStack?.node($0.id)?.isTextLayer } ?? false
         pieceOverlay.update(cut: r.pieceIsCut, copied: r.pieceIsCopied, tearing: false, guide: r.pieceIsGuide,
-                            layer: r.pieceIsLayer)
+                            layer: r.pieceIsLayer, text: r.pieceIsLayer && text)
         pieceOverlay.isHidden = false
         pieceOverlay.refresh()
     }
@@ -2161,6 +2463,8 @@ final class CanvasViewController: UIViewController {
     /// Places the floating piece (`apply`) or drops it. The guide, taken up
     /// to be moved, is held as the guide again either way.
     private func finishPlacing(apply: Bool) {
+        // Text being set is Done first.
+        if textEditor.isEditing { textEditor.done() }
         if layerTransform != nil {
             if apply { commitLayerTransform() } else { cancelLayerTransform() }
             return
@@ -2342,11 +2646,12 @@ final class CanvasViewController: UIViewController {
     /// The brush palette fills the current tool's button.
     private func updateToolPalette() {
         let buttons: [(ToolKind?, UIButton)] = paletteButtons.map { ($0.key, $0.value) } +
-            [(nil, moveButton), (nil, cutButton), (nil, stampButton), (nil, fillButton)]
+            [(nil, moveButton), (nil, cutButton), (nil, stampButton), (nil, fillButton), (nil, textButton)]
         rulerButton.accessibilityTraits = rulerOverlay.isShown ? [.button, .selected] : .button
         for (kind, b) in buttons {
             let on = b === moveButton ? moveMode : b === cutButton ? cutMode : b === stampButton ? stampMode
                 : b === fillButton ? fillMode
+                : b === textButton ? textMode
                 : (brushActive && kind == currentTool)
             b.accessibilityTraits = on ? [.button, .selected] : .button
             if b === moveButton {
@@ -3077,7 +3382,7 @@ final class CanvasViewController: UIViewController {
         // An open picture layer is not drawn live: its picture goes under
         // the (empty) canvas, unless it floats in the frame.
         let ownPicture = s.node(doc.id)?.isPictureLayer == true && layerTransform?.id != doc.id
-            && layerPicturePending != doc.id
+            && layerPicturePending != doc.id && textHidden != doc.id
         let below = order[..<(ownPicture ? min(at + 1, order.count) : at)].filter { $0.shown }
         let above = order[min(at + 1, order.count)...].filter { $0.shown }
         let opacity = openShown.map { $0.shown ? $0.opacity : 0 } ?? 0
@@ -3529,6 +3834,7 @@ extension CanvasViewController: UIPencilInteractionDelegate {
 extension CanvasViewController: UIDropInteractionDelegate {
     func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
         session.canLoadObjects(ofClass: UIImage.self)
+            || session.hasItemsConforming(toTypeIdentifiers: FontLibrary.types.map { $0.identifier })
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
@@ -3536,6 +3842,30 @@ extension CanvasViewController: UIDropInteractionDelegate {
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
+        // Font files go into the font library.
+        let fontTypes = FontLibrary.types.map { $0.identifier }
+        let fonts = session.items.compactMap { item -> (NSItemProvider, String)? in
+            let p = item.itemProvider
+            guard let type = p.registeredTypeIdentifiers.first(where: { t in
+                fontTypes.contains(t) || (UTType(t)?.conforms(to: .font) ?? false)
+            }) else { return nil }
+            return (p, type)
+        }
+        if !fonts.isEmpty {
+            var added: [String] = [], failed: [String] = [], left = fonts.count
+            for (p, type) in fonts {
+                let name = (p.suggestedName ?? "Font") + "." + (UTType(type)?.preferredFilenameExtension ?? "otf")
+                _ = p.loadDataRepresentation(forTypeIdentifier: type) { data, _ in
+                    DispatchQueue.main.async {
+                        let names = data.map { FontLibrary.shared.importFont(data: $0, name: name) } ?? []
+                        if names.isEmpty { failed.append(name) } else { added += names }
+                        left -= 1
+                        if left == 0 { self.reportFonts(added: added, failed: failed) }
+                    }
+                }
+            }
+            return
+        }
         let point = session.location(in: interaction.view ?? view)
         // Delivered on the main queue.
         _ = session.loadObjects(ofClass: UIImage.self) { [weak self] items in

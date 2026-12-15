@@ -50,6 +50,7 @@ extension NSString {
 extension AttributeContainer { public var font: UIFont? { get { nil } set {} }; public var foregroundColor: UIColor? { get { nil } set {} } }
 public class NSTextContainer: NSObject { public var lineFragmentPadding: CGFloat = 5; public var size: CGSize = .zero; public var widthTracksTextView = true
   public var heightTracksTextView = false; public var maximumNumberOfLines = 0; public var lineBreakMode: NSLineBreakMode = .byWordWrapping }
+public class NSTextStorage: NSMutableAttributedString {}
 public class NSLayoutManager: NSObject { public func usedRect(for c: NSTextContainer) -> CGRect { .zero }; public func ensureLayout(for c: NSTextContainer) {} }
 
 // MARK: Colour, font, image
@@ -83,7 +84,11 @@ open class UIColor: NSObject {
 open class UIFontDescriptor: NSObject { public struct SymbolicTraits: OptionSet { public let rawValue: UInt32; public init(rawValue: UInt32) { self.rawValue = rawValue }
     public static let traitBold = SymbolicTraits(rawValue: 2); public static let traitItalic = SymbolicTraits(rawValue: 1) }
   public struct AttributeName: Hashable { public let rawValue: String; public init(rawValue: String) { self.rawValue = rawValue }
-    public static let family = AttributeName(rawValue: "NSFontFamilyAttribute"); public static let name = AttributeName(rawValue: "NSFontNameAttribute") }
+    public static let family = AttributeName(rawValue: "NSFontFamilyAttribute"); public static let name = AttributeName(rawValue: "NSFontNameAttribute")
+    public static let traits = AttributeName(rawValue: "NSCTFontTraitsAttribute") }
+  public struct TraitKey: Hashable { public let rawValue: String; public init(rawValue: String) { self.rawValue = rawValue }
+    public static let weight = TraitKey(rawValue: "NSCTFontWeightTrait"); public static let width = TraitKey(rawValue: "NSCTFontProportionTrait") }
+  public func object(forKey k: AttributeName) -> Any? { nil }
   public enum SystemDesign { case `default`, rounded, serif, monospaced }
   public init(fontAttributes: [AttributeName: Any]) {}; public var symbolicTraits: SymbolicTraits { [] }; public var postscriptName: String { "" }
   public func withSymbolicTraits(_ t: SymbolicTraits) -> UIFontDescriptor? { self }; public func withDesign(_ d: SystemDesign) -> UIFontDescriptor? { self }
@@ -155,6 +160,8 @@ public class UIGraphicsImageRenderer: NSObject {
   public func pngData(actions: (UIGraphicsImageRendererContext) -> Void) -> Data { Data() }
   public func jpegData(withCompressionQuality q: CGFloat, actions: (UIGraphicsImageRendererContext) -> Void) -> Data { Data() } }
 public func UIGraphicsGetCurrentContext() -> CGContext? { nil }
+public func UIGraphicsPushContext(_ c: CGContext) {}
+public func UIGraphicsPopContext() {}
 public func UIRectFill(_ r: CGRect) {}; public func UIRectFrame(_ r: CGRect) {}
 public struct UIRectCorner: OptionSet { public let rawValue: UInt; public init(rawValue: UInt) { self.rawValue = rawValue }
   public static let topLeft = UIRectCorner(rawValue: 1); public static let topRight = UIRectCorner(rawValue: 2); public static let bottomLeft = UIRectCorner(rawValue: 4)
@@ -571,6 +578,7 @@ open class UITextView: UIScrollView {
   open var textAlignment: NSTextAlignment = .natural; open var isEditable = true; open var isSelectable = true
   open var selectedRange = NSRange(location: 0, length: 0); open var typingAttributes: [NSAttributedString.Key: Any] = [:]; open var textContainerInset: UIEdgeInsets = .zero
   open var textContainer: NSTextContainer { NSTextContainer() }; open var layoutManager: NSLayoutManager { NSLayoutManager() }
+  open var textStorage: NSTextStorage { NSTextStorage(string: "") }
   open var keyboardType: UIKeyboardType = .default; open var returnKeyType: UIReturnKeyType = .default; open var autocapitalizationType: UITextAutocapitalizationType = .sentences
   open var autocorrectionType: UITextAutocorrectionType = .default; open var spellCheckingType: UITextSpellCheckingType = .default
   open var smartDashesType: UITextSmartDashesType = .default; open var smartQuotesType: UITextSmartQuotesType = .default; open var allowsEditingTextAttributes = false
@@ -596,7 +604,7 @@ open class UISegmentedControl: UIControl {
   open func setWidth(_ w: CGFloat, forSegmentAt i: Int) {}; open func setTitleTextAttributes(_ a: [NSAttributedString.Key: Any]?, for s: State) {} }
 open class UISwitch: UIControl { open var isOn = false; open var onTintColor: UIColor?; open var thumbTintColor: UIColor?; open func setOn(_ on: Bool, animated: Bool) {} }
 open class UIColorWell: UIControl { open var supportsAlpha = true; open var title: String?; open var selectedColor: UIColor? }
-open class UIStepper: UIControl { open var value: Double = 0; open var minimumValue: Double = 0; open var maximumValue: Double = 100; open var stepValue: Double = 1 }
+open class UIStepper: UIControl { open var autorepeat = true; open var wraps = false; open var value: Double = 0; open var minimumValue: Double = 0; open var maximumValue: Double = 100; open var stepValue: Double = 1 }
 open class UIProgressView: UIView {
   public enum Style: Int { case `default`, bar }
   public convenience init(progressViewStyle: Style) { self.init(frame: .zero) }
@@ -909,6 +917,17 @@ open class UITableView: UIScrollView {
   open func indexPathForRow(at p: CGPoint) -> IndexPath? { nil }; open func rectForRow(at p: IndexPath) -> CGRect { .zero }
   open func numberOfRows(inSection s: Int) -> Int { 0 }; open var numberOfSections: Int { 1 }
   open func scrollToRow(at p: IndexPath, at pos: ScrollPosition, animated: Bool) {} }
+open class UITableViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
+  public init(style: UITableView.Style) { super.init(nibName: nil, bundle: nil) }
+  public required init?(coder: NSCoder) { super.init(coder: coder) }
+  open var tableView: UITableView! = UITableView(frame: .zero, style: .plain)
+  open func numberOfSections(in t: UITableView) -> Int { 1 }
+  open func tableView(_ t: UITableView, numberOfRowsInSection s: Int) -> Int { 0 }
+  open func tableView(_ t: UITableView, cellForRowAt p: IndexPath) -> UITableViewCell { UITableViewCell() }
+  open func tableView(_ t: UITableView, titleForHeaderInSection s: Int) -> String? { nil }
+  open func tableView(_ t: UITableView, titleForFooterInSection s: Int) -> String? { nil }
+  open func tableView(_ t: UITableView, didSelectRowAt p: IndexPath) {}
+  open func tableView(_ t: UITableView, trailingSwipeActionsConfigurationForRowAt p: IndexPath) -> UISwipeActionsConfiguration? { nil } }
 public protocol UICollectionViewDataSource: AnyObject {}
 public protocol UICollectionViewDelegate: UIScrollViewDelegate {}
 public protocol UICollectionViewDelegateFlowLayout: UICollectionViewDelegate {}
