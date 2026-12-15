@@ -1,4 +1,4 @@
-import UIKit
+@_exported import UIKit
 public protocol View {}
 public protocol Scene {}
 public protocol App { associatedtype Body: Scene; var body: Body { get }; init() }
@@ -10,7 +10,8 @@ public enum Visibility { case automatic, visible, hidden }
 extension View {
   public func ignoresSafeArea() -> ModifiedView { ModifiedView() }
   public func statusBarHidden(_ hidden: Bool = true) -> ModifiedView { ModifiedView() }
-  public func persistentSystemOverlays(_ v: Visibility) -> ModifiedView { ModifiedView() } }
+  public func persistentSystemOverlays(_ v: Visibility) -> ModifiedView { ModifiedView() }
+  public func onOpenURL(perform action: @escaping (URL) -> Void) -> ModifiedView { ModifiedView() } }
 public struct UIViewControllerRepresentableContext<R> {}
 public protocol UIViewControllerRepresentable: View { associatedtype UIViewControllerType: UIViewController
   typealias Context = UIViewControllerRepresentableContext<Self>

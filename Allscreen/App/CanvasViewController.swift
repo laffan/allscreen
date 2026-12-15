@@ -2359,9 +2359,6 @@ final class CanvasViewController: UIViewController {
         if animated { UIView.animate(withDuration: 0.2) { b.view.alpha = 1 } }
     }
 
-    /// The canvas is up (not the projects grid).
-    private var canvasShowing: Bool { browser.map { $0.view.isHidden } ?? true }
-
     private func hideBrowser() {
         guard let b = browser else { return }
         guard !b.view.isHidden else { b.endLoading(); return }

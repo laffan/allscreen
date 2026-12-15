@@ -3,7 +3,7 @@ import Foundation
 public struct MTLSize { public var width, height, depth: Int; public init(width: Int, height: Int, depth: Int) { self.width = width; self.height = height; self.depth = depth } }
 public struct MTLOrigin { public var x, y, z: Int; public init(x: Int = 0, y: Int = 0, z: Int = 0) { self.x = x; self.y = y; self.z = z } }
 public struct MTLClearColor { public init(red: Double, green: Double, blue: Double, alpha: Double) {} }
-public enum MTLPixelFormat: UInt { case invalid, rgba16Float, rgba32Float, r32Float, rgba8Unorm, bgra8Unorm }
+public enum MTLPixelFormat: UInt { case invalid, a8Unorm, r8Unorm, r8Uint, r16Unorm, r16Float, r16Uint, rg8Unorm, rg16Float, r32Float, r32Uint, rg16Unorm, rgba8Unorm, rgba8Unorm_srgb, bgra8Unorm, bgra8Unorm_srgb, rgb10a2Unorm, rg11b10Float, rg32Float, rgba16Unorm, rgba16Float, rgba32Float, depth32Float }
 public enum MTLStorageMode: UInt { case shared, managed, `private`, memoryless }
 public enum MTLReadWriteTextureTier: UInt { case tierNone, tier1, tier2 }
 public enum MTLPrimitiveType: UInt { case point, line, lineStrip, triangle, triangleStrip }
@@ -12,8 +12,19 @@ public struct MTLTextureUsage: OptionSet { public let rawValue: UInt; public ini
 public struct MTLResourceOptions: OptionSet { public let rawValue: UInt; public init(rawValue: UInt) { self.rawValue = rawValue }
   public static let storageModeShared = MTLResourceOptions(rawValue: 64); public static let storageModePrivate = MTLResourceOptions(rawValue: 32) }
 public protocol MTLResource: AnyObject {}
-public protocol MTLTexture: MTLResource { var pixelFormat: MTLPixelFormat { get }; var width: Int { get }; var height: Int { get } }
-public protocol MTLBuffer: MTLResource { func contents() -> UnsafeMutableRawPointer; var length: Int { get } }
+public struct MTLRegion { public var origin: MTLOrigin; public var size: MTLSize; public init() { origin = MTLOrigin(); size = MTLSize(width: 0, height: 0, depth: 0) }
+  public init(origin: MTLOrigin, size: MTLSize) { self.origin = origin; self.size = size } }
+public func MTLRegionMake2D(_ x: Int, _ y: Int, _ w: Int, _ h: Int) -> MTLRegion { MTLRegion() }
+public func MTLRegionMake3D(_ x: Int, _ y: Int, _ z: Int, _ w: Int, _ h: Int, _ d: Int) -> MTLRegion { MTLRegion() }
+public enum MTLTextureType: UInt { case type1D, type1DArray, type2D, type2DArray, type2DMultisample, typeCube, typeCubeArray, type3D }
+public protocol MTLTexture: MTLResource { var pixelFormat: MTLPixelFormat { get }; var width: Int { get }; var height: Int { get }; var depth: Int { get }
+  var textureType: MTLTextureType { get }; var usage: MTLTextureUsage { get }; var storageMode: MTLStorageMode { get }; var label: String? { get set }
+  var allocatedSize: Int { get }; var mipmapLevelCount: Int { get }
+  func getBytes(_ bytes: UnsafeMutableRawPointer, bytesPerRow: Int, from region: MTLRegion, mipmapLevel: Int)
+  func getBytes(_ bytes: UnsafeMutableRawPointer, bytesPerRow: Int, bytesPerImage: Int, from region: MTLRegion, mipmapLevel: Int, slice: Int)
+  func replace(region: MTLRegion, mipmapLevel: Int, withBytes bytes: UnsafeRawPointer, bytesPerRow: Int)
+  func replace(region: MTLRegion, mipmapLevel: Int, slice: Int, withBytes bytes: UnsafeRawPointer, bytesPerRow: Int, bytesPerImage: Int) }
+public protocol MTLBuffer: MTLResource { func contents() -> UnsafeMutableRawPointer; var length: Int { get }; var label: String? { get set } }
 public protocol MTLFunction: AnyObject {}
 public protocol MTLLibrary: AnyObject { func makeFunction(name: String) -> MTLFunction? }
 public protocol MTLComputePipelineState: AnyObject { var maxTotalThreadsPerThreadgroup: Int { get }; var threadExecutionWidth: Int { get } }
@@ -43,7 +54,12 @@ public protocol MTLRenderCommandEncoder: MTLCommandEncoder {
   func setFragmentTexture(_ texture: MTLTexture?, index: Int)
   func drawPrimitives(type primitiveType: MTLPrimitiveType, vertexStart: Int, vertexCount: Int)
 }
-public class MTLRenderPassDescriptor {}
+public enum MTLLoadAction: UInt { case dontCare, load, clear }
+public enum MTLStoreAction: UInt { case dontCare, store, multisampleResolve, storeAndMultisampleResolve, unknown, customSampleDepthStore }
+public class MTLRenderPassColorAttachmentDescriptor { public var texture: MTLTexture?; public var loadAction: MTLLoadAction = .dontCare
+  public var storeAction: MTLStoreAction = .dontCare; public var clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1); public var level = 0; public var slice = 0 }
+public class MTLRenderPassColorAttachmentDescriptorArray { public subscript(i: Int) -> MTLRenderPassColorAttachmentDescriptor! { get { nil } set {} } }
+public class MTLRenderPassDescriptor { public init() {}; public var colorAttachments = MTLRenderPassColorAttachmentDescriptorArray() }
 public protocol MTLCommandBuffer: AnyObject {
   var gpuStartTime: Double { get }; var gpuEndTime: Double { get }
   func addCompletedHandler(_ block: @escaping MTLCommandBufferHandler)
@@ -71,6 +87,9 @@ public protocol MTLDevice: AnyObject {
   func makeRenderPipelineState(descriptor: MTLRenderPipelineDescriptor) throws -> MTLRenderPipelineState
   func makeTexture(descriptor: MTLTextureDescriptor) -> MTLTexture?
   func makeBuffer(length: Int, options: MTLResourceOptions) -> MTLBuffer?
+  func makeBuffer(bytes pointer: UnsafeRawPointer, length: Int, options: MTLResourceOptions) -> MTLBuffer?
+  var maxBufferLength: Int { get }; var recommendedMaxWorkingSetSize: UInt64 { get }; var hasUnifiedMemory: Bool { get }
+  var maxThreadsPerThreadgroup: MTLSize { get }
   func makeLibrary(URL: URL) throws -> MTLLibrary
   var name: String { get }
   var readWriteTextureSupport: MTLReadWriteTextureTier { get }

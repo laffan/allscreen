@@ -204,7 +204,7 @@ final class ProjectBrowserViewController: UIViewController, UICollectionViewData
 
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
-        coordinator.animate(alongsideTransition: { [weak self] _ in self?.grid.collectionViewLayout.invalidateLayout() })
+        coordinator.animate(alongsideTransition: { [weak self] _ in self?.grid.collectionViewLayout.invalidateLayout() }, completion: nil)
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {

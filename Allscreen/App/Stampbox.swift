@@ -1187,6 +1187,24 @@ final class StampPad: UIView {
 
     /// A path's subpaths as runs of points, its curves cut into short
     /// straight stretches (each at most about two points long).
+    private static func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat { hypot(b.x - a.x, b.y - a.y) }
+
+    /// The point at t on the quadratic Bezier a-c-b.
+    private static func quadratic(_ a: CGPoint, _ c: CGPoint, _ b: CGPoint, _ t: CGFloat) -> CGPoint {
+        let u = 1 - t
+        let wa = u * u, wc = 2 * u * t, wb = t * t
+        return CGPoint(x: wa * a.x + wc * c.x + wb * b.x, y: wa * a.y + wc * c.y + wb * b.y)
+    }
+
+    /// The point at t on the cubic Bezier a-c1-c2-b.
+    private static func cubic(_ a: CGPoint, _ c1: CGPoint, _ c2: CGPoint, _ b: CGPoint, _ t: CGFloat) -> CGPoint {
+        let u = 1 - t
+        let wa = u * u * u, w1 = 3 * u * u * t, w2 = 3 * u * t * t, wb = t * t * t
+        let x: CGFloat = wa * a.x + w1 * c1.x + w2 * c2.x + wb * b.x
+        let y: CGFloat = wa * a.y + w1 * c1.y + w2 * c2.y + wb * b.y
+        return CGPoint(x: x, y: y)
+    }
+
     static func polylines(_ path: CGPath) -> [[CGPoint]] {
         var runs: [[CGPoint]] = []
         var run: [CGPoint] = []
@@ -1211,22 +1229,12 @@ final class StampPad: UIView {
                 run.append(pts[0])
             case .addQuadCurveToPoint:
                 let c = pts[0], b = pts[1]
-                let n = Int((hypot(c.x - cur.x, c.y - cur.y) + hypot(b.x - c.x, b.y - c.y)) / 2) + 1
-                curve(n) { t in
-                    let u = 1 - t
-                    return CGPoint(x: u * u * cur.x + 2 * u * t * c.x + t * t * b.x,
-                                   y: u * u * cur.y + 2 * u * t * c.y + t * t * b.y)
-                }
+                let n = Int((distance(cur, c) + distance(c, b)) / 2) + 1
+                curve(n) { t in quadratic(cur, c, b, t) }
             case .addCurveToPoint:
                 let c1 = pts[0], c2 = pts[1], b = pts[2]
-                let n = Int((hypot(c1.x - cur.x, c1.y - cur.y) + hypot(c2.x - c1.x, c2.y - c1.y)
-                             + hypot(b.x - c2.x, b.y - c2.y)) / 2) + 1
-                curve(n) { t in
-                    let u = 1 - t
-                    let a = u * u * u, bb = 3 * u * u * t, cc = 3 * u * t * t, d = t * t * t
-                    return CGPoint(x: a * cur.x + bb * c1.x + cc * c2.x + d * b.x,
-                                   y: a * cur.y + bb * c1.y + cc * c2.y + d * b.y)
-                }
+                let n = Int((distance(cur, c1) + distance(c1, c2) + distance(c2, b)) / 2) + 1
+                curve(n) { t in cubic(cur, c1, c2, b, t) }
             case .closeSubpath:
                 run.append(start)
                 flush()

@@ -268,7 +268,7 @@ final class DocumentLibrary {
                                   children: [LayerNode(id: doc.id, name: doc.name, isFolder: false)],
                                   color: ColorGroups.starting[0])]
             }
-            let canvas = plan.canvas.map { [$0.x, $0.y, $0.z] } ?? [1, 1, 1]
+            let canvas: [Float] = plan.canvas.map { [$0.x, $0.y, $0.z] } ?? [1, 1, 1]
             // The grid's thumbnail: every group shown in its colour.
             // As large as the canvas (the picture's size, or less when it
             // was too large).
