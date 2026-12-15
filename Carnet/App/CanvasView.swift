@@ -1,0 +1,2505 @@
+// CanvasView.swift
+//
+// The Metal view that receives Apple Pencil input. Finger touches are
+// ignored for drawing (palm rejection for free) but drag with the move tool
+// and draw the scissors' outline, as does a mouse; in the Simulator,
+// mouse/finger input is accepted so the app can be clicked through.
+//
+// PieceOverlay, below, is the frame and handles around a cut-out or pasted
+// piece while it is moved, turned and scaled into place. GuideOverlay is
+// the menu button that rides a guide's corner, and its menu. RulerBand
+// is the ruler's strip (the guides themselves are in Guides.swift).
+
+import MetalKit
+import UIKit
+
+final class CanvasView: MTKView {
+
+    weak var renderer: Renderer?
+    private var activeTouch: UITouch?
+    /// Touchdown samples held back while Apple Pencil still reports a
+    /// placeholder force for them (see feed(_:)).
+    private var heldSamples: [StylusSample] = []
+    private var strokeStarted = false
+
+    /// True while the Pencil is down on the canvas (a move-tool touch that
+    /// has not moved yet does not count; see Renderer.isMoving).
+    var isDrawing: Bool { activeTouch != nil && moveStart == nil }
+
+    /// The Pencil marks nothing here (the scratch paper, while the move,
+    /// cut or stamp tool is in use).
+    var drawingDisabled = false
+    /// Laid out (its size may have changed).
+    var onLayout: (() -> Void)?
+
+    /// The move tool: the Pencil, one finger or a mouse drags the marks
+    /// across the paper instead of drawing.
+    var moveMode = false
+    /// Where a move-tool drag started (view points), until it ends.
+    private var moveStart: CGPoint?
+
+    /// The scissors: the Pencil, one finger or a mouse draws a closed
+    /// outline; `onCut` gets it (view points) when the touch lifts.
+    var cutMode = false { didSet { if !cutMode { clearLasso() } } }
+    /// The stamp: the Pencil moves and prints the stamp (StampOverlay),
+    /// and draws nothing here.
+    var stampMode = false
+    var onCut: (([CGPoint]) -> Void)?
+    /// A stroke has begun on this canvas (the tool as it is now made it).
+    var onStroke: (() -> Void)?
+    private var lasso: [CGPoint]?
+    /// The ruler: given where a stroke starts (view points), the edge it
+    /// runs along, as a function putting each point on it; nil for none.
+    var strokeSnap: ((CGPoint) -> ((CGPoint) -> CGPoint)?)?
+    private var snapToEdge: ((CGPoint) -> CGPoint)?
+    private let lassoLayer = CAShapeLayer()
+    private let lassoShade = CAShapeLayer()
+
+    override init(frame: CGRect, device: MTLDevice?) {
+        super.init(frame: frame, device: device)
+        isMultipleTouchEnabled = true
+        colorPixelFormat = .bgra8Unorm
+        framebufferOnly = true
+        preferredFramesPerSecond = 120
+        enableSetNeedsDisplay = false
+        isPaused = false
+        autoResizeDrawable = true
+        clearColor = MTLClearColor(red: 0.17, green: 0.17, blue: 0.18, alpha: 1)
+        // The outline being drawn: white dashes over a dark line, so it
+        // shows on any marks.
+        lassoShade.strokeColor = UIColor(white: 0, alpha: 0.45).cgColor
+        lassoShade.fillColor = UIColor(white: 1, alpha: 0.08).cgColor
+        lassoShade.lineWidth = 3
+        lassoShade.lineJoin = .round
+        lassoLayer.strokeColor = UIColor.white.cgColor
+        lassoLayer.fillColor = nil
+        lassoLayer.lineWidth = 1.5
+        lassoLayer.lineDashPattern = [6, 4]
+        lassoLayer.lineJoin = .round
+        layer.addSublayer(lassoShade)
+        layer.addSublayer(lassoLayer)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        onLayout?()
+    }
+
+    /// Takes the scissors' outline off the screen.
+    func clearLasso() {
+        lasso = nil
+        lassoLayer.path = nil
+        lassoShade.path = nil
+    }
+
+    private func addLassoPoint(_ p: CGPoint) {
+        guard var pts = lasso else { return }
+        if let last = pts.last, hypot(p.x - last.x, p.y - last.y) < 1 { return }
+        pts.append(p)
+        lasso = pts
+        let path = CGMutablePath()
+        path.addLines(between: pts)
+        path.closeSubpath()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        lassoLayer.path = path
+        lassoShade.path = path
+        CATransaction.commit()
+    }
+
+    required init(coder: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
+    private func accepts(_ t: UITouch) -> Bool {
+        if stampMode || drawingDisabled { return false }
+        #if targetEnvironment(simulator)
+        return true
+        #else
+        // The move tool also takes a finger, or a mouse or trackpad click
+        // (an indirect pointer, as the app supports indirect input).
+        return t.type == .pencil || ((moveMode || cutMode) && (t.type == .direct || t.type == .indirectPointer))
+        #endif
+    }
+
+    private func sample(_ t: UITouch) -> StylusSample {
+        let raw = t.preciseLocation(in: self)
+        let p = snapToEdge?(raw) ?? raw
+        let canvas = renderer?.canvasPoint(fromViewPoint: p, scale: contentScaleFactor) ?? SIMD2<Float>(0, 0)
+        var force: Float = 0.35
+        if t.maximumPossibleForce > 0 && (t.type == .pencil || t.force > 0) {
+            force = Float(t.force / t.maximumPossibleForce)
+        }
+        var altitude = Float.pi / 2
+        var azimuth = SIMD2<Float>(0.7071, 0.7071)
+        if t.type == .pencil {
+            altitude = Float(t.altitudeAngle)
+            let v = t.azimuthUnitVector(in: self)
+            azimuth = SIMD2<Float>(Float(v.dx), Float(v.dy))
+            // On the page, which may be turned on screen.
+            if let r = renderer { azimuth = r.canvasDirection(fromViewVector: azimuth) }
+        }
+        return StylusSample(position: canvas, force: force, altitude: altitude,
+                            azimuth: azimuth, timestamp: t.timestamp)
+    }
+
+    /// Apple Pencil's first samples in a stroke carry an estimated force
+    /// (often a flat placeholder near a third of maximum) until the real
+    /// value arrives a few samples later. Starting the stroke on that guess
+    /// lays a heavy first dab, so the start is held until a measured force
+    /// comes in and the held samples take that force.
+    private func forceIsEstimated(_ t: UITouch) -> Bool {
+        t.type == .pencil && t.estimatedPropertiesExpectingUpdates.contains(.force)
+    }
+
+    private func feed(_ t: UITouch) {
+        let s = sample(t)
+        if strokeStarted {
+            renderer?.strokeMoved(s)
+            return
+        }
+        heldSamples.append(s)
+        // Never hold more than about 40 ms of input at 240 Hz.
+        if !forceIsEstimated(t) || heldSamples.count >= 10 {
+            startHeldStroke(force: forceIsEstimated(t) ? nil : s.force)
+        }
+    }
+
+    private func startHeldStroke(force: Float?) {
+        guard !strokeStarted, !heldSamples.isEmpty else { return }
+        var held = heldSamples
+        heldSamples.removeAll()
+        if let f = force {
+            for i in held.indices { held[i].force = f }
+        }
+        strokeStarted = true
+        renderer?.strokeBegan(held[0])
+        onStroke?()
+        for s in held.dropFirst() { renderer?.strokeMoved(s) }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard activeTouch == nil, let t = touches.first(where: { accepts($0) }) else { return }
+        // Off the page (slid or zoomed past it) there is no paper to mark.
+        if !moveMode && !cutMode, let r = renderer,
+           !r.isInsideFrame(viewPoint: t.location(in: self), scale: contentScaleFactor) { return }
+        activeTouch = t
+        if moveMode {
+            // The preview starts once the touch actually moves.
+            moveStart = t.location(in: self)
+            return
+        }
+        if cutMode {
+            lasso = []
+            addLassoPoint(t.location(in: self))
+            return
+        }
+        strokeStarted = false
+        heldSamples.removeAll()
+        snapToEdge = strokeSnap?(t.preciseLocation(in: self))
+        let all = event?.coalescedTouches(for: t) ?? [t]
+        for touch in all { feed(touch) }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = activeTouch, touches.contains(t) else { return }
+        if let start = moveStart {
+            let p = t.location(in: self)
+            let shift = CGPoint(x: p.x - start.x, y: p.y - start.y)
+            if renderer?.isMoving != true {
+                guard hypot(shift.x, shift.y) >= 3 else { return }
+                renderer?.beginMove()
+            }
+            renderer?.updateMove(viewTranslation: shift, scale: contentScaleFactor)
+            return
+        }
+        if lasso != nil {
+            for touch in event?.coalescedTouches(for: t) ?? [t] { addLassoPoint(touch.location(in: self)) }
+            return
+        }
+        // Apple Pencil reports at 240 Hz; UIKit batches the extra samples
+        // into coalesced touches delivered with each 120 Hz event.
+        let all = event?.coalescedTouches(for: t) ?? [t]
+        for touch in all { feed(touch) }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = activeTouch, touches.contains(t) else { return }
+        if let start = moveStart {
+            let p = t.location(in: self)
+            if renderer?.isMoving == true {
+                renderer?.endMove(viewTranslation: CGPoint(x: p.x - start.x, y: p.y - start.y),
+                                  scale: contentScaleFactor)
+            }
+            moveStart = nil
+            activeTouch = nil
+            return
+        }
+        if lasso != nil {
+            addLassoPoint(t.location(in: self))
+            activeTouch = nil
+            let pts = lasso ?? []
+            let xs = pts.map(\.x), ys = pts.map(\.y)
+            // A tap or a line encloses nothing.
+            if pts.count >= 3, let x0 = xs.min(), let x1 = xs.max(), let y0 = ys.min(), let y1 = ys.max(),
+               x1 - x0 >= 4, y1 - y0 >= 4 {
+                onCut?(pts)
+            } else {
+                clearLasso()
+            }
+            return
+        }
+        let all = event?.coalescedTouches(for: t) ?? [t]
+        for touch in all.dropLast() { feed(touch) }
+        let last = sample(t)
+        // A stroke still held here began and ended within the estimate.
+        if !strokeStarted { startHeldStroke(force: forceIsEstimated(t) ? nil : last.force) }
+        renderer?.strokeEnded(last)
+        activeTouch = nil
+        snapToEdge = nil
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = activeTouch, touches.contains(t) else { return }
+        if moveStart != nil {
+            renderer?.cancelMove()
+            moveStart = nil
+            activeTouch = nil
+            return
+        }
+        if lasso != nil {
+            clearLasso()
+            activeTouch = nil
+            return
+        }
+        if strokeStarted { renderer?.strokeEnded(nil) }
+        heldSamples.removeAll()
+        strokeStarted = false
+        activeTouch = nil
+        snapToEdge = nil
+    }
+}
+
+/// The frame around a piece being placed (marks cut out with the scissors,
+/// or a pasted image), over the canvas view. Drag inside it, or anywhere
+/// outside it off its handles, to move it; drag a corner to scale it, drag
+/// the knob above it to turn it, or pinch and twist with two fingers. The
+/// bar in the middle of each side crops: drag it in to cut that side away,
+/// or out past the piece for room round it (the copies spread); cut marks outside the crop stay where they
+/// were when the piece is placed. Off each corner, past the scale handle,
+/// stands a repeat handle: drag it out to lay copies of the piece in a
+/// grid that way (back in to take them away). Each copy has a blue dot in
+/// its middle: drag it to reshape the grid. In Skew (the panel over the
+/// tools) the whole grid leans and spreads so that copy goes where it is
+/// dragged; in Distort each dragged copy stays where it is put and the
+/// grid bends smoothly between them, the piece and the corner copies
+/// holding still unless dragged. Once placed, the copies are marks like
+/// any others. A two-finger tap undoes the latest change to the piece.
+///
+/// The tools sit in a tray at the bottom, as icons: Cancel, Copy, Cut,
+/// Tear, Hue, Tint, Guide, Remove and Place. Its handle (tap it, or drag it
+/// down and up) puts the tray away and brings it back. Hue and Tint open
+/// a panel over the tray with their sliders; Tear puts the frame's
+/// handles away while the Pencil or a finger tears the piece, until it is
+/// pressed again. A tap outside the piece, or Place, puts it down;
+/// Cancel drops it (cut marks go back where they were).
+final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
+    weak var renderer: Renderer?
+    var onPlace: (() -> Void)?
+    var onCancel: (() -> Void)?
+    var onCopy: (() -> Void)?
+    /// Cut was pressed: the cut marks go to the clipboard and off the page.
+    var onCut: (() -> Void)?
+    var onRemove: (() -> Void)?
+    /// Tear was pressed (to start or to finish tearing).
+    var onTear: (() -> Void)?
+    /// Create Guide (or, for a guide being moved, Done) was pressed, or,
+    /// for a guide, the canvas outside the frame was tapped.
+    var onGuide: (() -> Void)?
+    /// Two fingers tapped: undo.
+    var onUndo: (() -> Void)?
+    /// Three fingers tapped: redo.
+    var onRedo: (() -> Void)?
+
+    private let tray = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+    private let handleArea = UIView()
+    private let grabber = UIView()
+    private let bar = UIStackView()
+    private var trayHidden = false
+    private static let handleHeight: CGFloat = 22
+
+    private let cancelButton = PieceOverlay.iconButton("xmark", label: "Cancel")
+    private let copyButton = PieceOverlay.iconButton("doc.on.doc", label: "Copy")
+    private let cutButton = PieceOverlay.iconButton("scissors", label: "Cut")
+    private let tearButton = PieceOverlay.iconButton(nil, label: "Tear", image: PieceOverlay.curledTearIcon())
+    private let hueButton = PieceOverlay.iconButton("paintpalette", label: "Hue")
+    private let tintButton = PieceOverlay.iconButton("drop.halffull", label: "Tint")
+    private let guideButton = PieceOverlay.iconButton(nil, label: "Create Guide", image: PieceOverlay.dashedGridIcon())
+    private let removeButton = PieceOverlay.iconButton("trash", label: "Remove")
+    private let placeButton = PieceOverlay.iconButton("checkmark", label: "Place", filled: true)
+    /// The piece is the guide, taken up to be moved (Edit Guide).
+    private var editingGuide = false
+    /// Faint lines between Remove and the tools, and between the tools and
+    /// Cancel and Place.
+    private let leftDivider = PieceOverlay.divider()
+    private let rightDivider = PieceOverlay.divider()
+
+    /// Over the tray: the sliders of Tear, Hue or Tint, or the grid of
+    /// copies' Transform, Skew and Distort, one at a time.
+    private enum Panel { case tear, hue, tint, grid }
+    private var panelKind: Panel?
+    /// Hue or Tint was pressed: its panel shows until pressed again.
+    private var chosenPanel: Panel?
+    private let panel = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+    /// The panel's width: the Hue, Tint and Tear pages', and the copies'
+    /// (their row of controls is wider).
+    private var panelWidth: NSLayoutConstraint?
+    private static let pagePanelWidth: CGFloat = 470
+    private static let gridPanelWidth: CGFloat = 900
+    private var panelPages: [Panel: UIView] = [:]
+    private let sizeSlider = UISlider()
+    private let scaleSlider = UISlider()
+    private let sizeValue = UILabel()
+    private let scaleValue = UILabel()
+    private let hueSlider = UISlider()
+    private let hueValue = UILabel()
+    private let tintHueSlider = UISlider()
+    private let tintAmountSlider = UISlider()
+    private let tintSwatch = UIView()
+    private let tintValue = UILabel()
+    /// Transform, Skew or Distort, for dragging the copies' dots.
+    private let modeControl = UISegmentedControl(items: ["Transform", "Skew", "Distort"])
+    private static let modes: [PieceGrid.Mode] = [.transform, .skew, .distort]
+    private let copiesLabel = UILabel()
+    private let straightenButton = PieceOverlay.resetButton("Straighten") {}
+    /// Each copy turned at random, sized at random up or down by Scale's
+    /// amount (the scrub beside it), and tinted with one of the tints
+    /// chosen on the wheel (the palette circle beside Tint): toggles under
+    /// Randomize instances.
+    private let rotateToggle = PieceOverlay.toggleButton("Rotate", symbol: "arrow.triangle.2.circlepath")
+    private let scaleToggle = PieceOverlay.toggleButton("Scale", symbol: "arrow.up.left.and.arrow.down.right")
+    private let scaleAmountControl = ScrubControl(title: "Scale amount")
+    private let tintToggle = PieceOverlay.toggleButton("Tint", symbol: "paintpalette")
+    private let tintsButton = UIButton(type: .custom)
+    private weak var tintPicker: TintPickerController?
+
+    /// The tear tool is on: touches tear the piece instead of moving it.
+    private(set) var tearing = false
+    private var tearTouch: UITouch?
+    private var gestures: [UIGestureRecognizer] = []
+
+    private let frameLayer = CAShapeLayer()
+    private let frameShade = CAShapeLayer()
+    private let gridLayer = CAShapeLayer()
+    private let handleLayer = CAShapeLayer()
+    private let repeatLayer = CAShapeLayer()
+    /// Lines between the copies' middles, and the blue dot of the copy
+    /// hovered over (or being dragged).
+    private let meshLayer = CAShapeLayer()
+    private let dotLayer = CAShapeLayer()
+    /// Red rings round the copies dragged in Distort, and the X on one
+    /// hovered over (a tap there lets it go back to the grid).
+    private let pinLayer = CAShapeLayer()
+    /// Where the Pencil or pointer hovers (view points), if it does.
+    private var hoverPoint: CGPoint?
+    /// The piece's corners in view points (clockwise from its top left),
+    /// the grid of copies' outer corners (the same with no copies), and
+    /// the outline round all the copies.
+    private var corners: [CGPoint] = []
+    private var outer: [CGPoint] = []
+    private var outline: CGPath?
+    private var copies: [Renderer.PieceCopyOnScreen] = []
+    /// The copies' dots (not the piece's own), in view points.
+    private var dots: [(column: Int, row: Int, at: CGPoint)] = []
+    private var knob: CGPoint?
+    private var repeatHandles: [CGPoint] = []
+    /// The crop handles, at the middle of each side (top, right, bottom,
+    /// left), in view points.
+    private var cropHandles: [CGPoint] = []
+    private enum Grab { case move, scale, turn, repeats(corner: Int), copy(column: Int, row: Int), crop(side: Int) }
+    private var startCrop: SIMD4<Float>?
+    private var grab: Grab?
+    private var grabStart = CGPoint.zero
+    private var startPose: Renderer.PiecePose?
+    private var startGrid: PieceGrid?
+    /// A dragged copy's offset off the grid when the drag began (Distort).
+    private var startOffset = SIMD2<Float>(0, 0)
+    private var twoFingerStart: (pose: Renderer.PiecePose, centroid: CGPoint)?
+    private let pinch = UIPinchGestureRecognizer()
+    private let twist = UIRotationGestureRecognizer()
+    private let undoTap = UITapGestureRecognizer()
+    private let redoTap = UITapGestureRecognizer()
+    private static let knobDistance: CGFloat = 32
+    private static let grabRadius: CGFloat = 28
+    /// How far a repeat handle stands off its corner (view points).
+    private static let repeatDistance: CGFloat = 30
+    /// New copies' spacing, as a share of the piece's width and height.
+    private static let usualGap = SIMD2<Float>(0.1, 0.1)
+    /// A copy's dot: its radius, and how near a touch takes it (view points).
+    private static let dotRadius: CGFloat = 6
+    private static let dotReach: CGFloat = 20
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        frameShade.strokeColor = UIColor(white: 0, alpha: 0.45).cgColor
+        frameShade.fillColor = nil
+        frameShade.lineWidth = 3
+        frameLayer.strokeColor = UIColor.white.cgColor
+        frameLayer.fillColor = nil
+        frameLayer.lineWidth = 1.5
+        gridLayer.strokeColor = UIColor.white.withAlphaComponent(0.85).cgColor
+        gridLayer.fillColor = nil
+        gridLayer.lineWidth = 1
+        gridLayer.lineDashPattern = [5, 4]
+        gridLayer.shadowColor = UIColor.black.cgColor
+        gridLayer.shadowOpacity = 0.5
+        gridLayer.shadowRadius = 1
+        gridLayer.shadowOffset = .zero
+        handleLayer.fillColor = UIColor.white.cgColor
+        handleLayer.strokeColor = UIColor.tintColor.cgColor
+        handleLayer.lineWidth = 2
+        repeatLayer.fillColor = UIColor.white.cgColor
+        repeatLayer.strokeColor = UIColor.tintColor.cgColor
+        repeatLayer.lineWidth = 1.5
+        meshLayer.strokeColor = UIColor.systemBlue.withAlphaComponent(0.55).cgColor
+        meshLayer.fillColor = nil
+        meshLayer.lineWidth = 1
+        dotLayer.fillColor = UIColor.systemBlue.cgColor
+        dotLayer.strokeColor = UIColor.white.cgColor
+        dotLayer.lineWidth = 1.5
+        dotLayer.shadowColor = UIColor.black.cgColor
+        dotLayer.shadowOpacity = 0.35
+        dotLayer.shadowRadius = 1.5
+        dotLayer.shadowOffset = .zero
+        pinLayer.strokeColor = UIColor.systemRed.cgColor
+        pinLayer.fillColor = nil
+        pinLayer.lineWidth = 2
+        pinLayer.lineCap = .round
+        pinLayer.shadowColor = UIColor.black.cgColor
+        pinLayer.shadowOpacity = 0.35
+        pinLayer.shadowRadius = 1.5
+        pinLayer.shadowOffset = .zero
+        for l in [frameShade, frameLayer, gridLayer, meshLayer, handleLayer, repeatLayer, dotLayer, pinLayer] {
+            layer.addSublayer(l)
+        }
+        // The Pencil or a pointer hovering shows the copy's dot under it.
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:)))
+        addGestureRecognizer(hover)
+
+        let drag = UIPanGestureRecognizer(target: self, action: #selector(dragged(_:)))
+        drag.maximumNumberOfTouches = 1
+        pinch.addTarget(self, action: #selector(twoFingers(_:)))
+        twist.addTarget(self, action: #selector(twoFingers(_:)))
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+        undoTap.addTarget(self, action: #selector(twoFingerTapped))
+        undoTap.numberOfTouchesRequired = 2
+        undoTap.require(toFail: pinch)
+        undoTap.require(toFail: twist)
+        redoTap.addTarget(self, action: #selector(threeFingerTapped))
+        redoTap.numberOfTouchesRequired = 3
+        redoTap.require(toFail: pinch)
+        redoTap.require(toFail: twist)
+        let touchTypes = [UITouch.TouchType.direct, .pencil, .indirectPointer].map { NSNumber(value: $0.rawValue) }
+        for g in [drag, pinch, twist, tap, undoTap, redoTap] as [UIGestureRecognizer] {
+            g.delegate = self
+            g.allowedTouchTypes = touchTypes
+            addGestureRecognizer(g)
+        }
+        undoTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        redoTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        gestures = [drag, pinch, twist, tap, undoTap, redoTap]
+
+        cancelButton.addAction(UIAction { [weak self] _ in self?.onCancel?() }, for: .touchUpInside)
+        guideButton.addAction(UIAction { [weak self] _ in self?.onGuide?() }, for: .touchUpInside)
+        placeButton.addAction(UIAction { [weak self] _ in self?.onPlace?() }, for: .touchUpInside)
+        copyButton.addAction(UIAction { [weak self] _ in self?.onCopy?() }, for: .touchUpInside)
+        cutButton.addAction(UIAction { [weak self] _ in self?.onCut?() }, for: .touchUpInside)
+        removeButton.addAction(UIAction { [weak self] _ in self?.onRemove?() }, for: .touchUpInside)
+        tearButton.addAction(UIAction { [weak self] _ in self?.onTear?() }, for: .touchUpInside)
+        hueButton.addAction(UIAction { [weak self] _ in self?.choosePanel(.hue) }, for: .touchUpInside)
+        tintButton.addAction(UIAction { [weak self] _ in self?.choosePanel(.tint) }, for: .touchUpInside)
+        buildTray()
+        buildPanel()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
+    private var viewScale: CGFloat { (superview ?? self).contentScaleFactor }
+
+    // MARK: The tray
+
+    private static func iconButton(_ symbol: String?, label: String, image: UIImage? = nil,
+                                   filled: Bool = false) -> UIButton {
+        var c = filled ? UIButton.Configuration.filled() : UIButton.Configuration.plain()
+        c.image = image ?? symbol.flatMap {
+            UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium))
+        }
+        c.cornerStyle = .capsule
+        c.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10)
+        let b = UIButton(configuration: c)
+        b.accessibilityLabel = label
+        b.toolTip = label
+        b.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        b.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        return b
+    }
+
+    /// The custom icons' canvas: drawn about 19 points across, as large
+    /// as the symbols beside them (17 point, medium).
+    private static let iconSize = CGSize(width: 24, height: 24)
+
+    /// Tear's icon: a sheet whose top edge is torn, its torn corner
+    /// curling forward.
+    private static func curledTearIcon() -> UIImage {
+        // Drawn on a 22-point layout, then enlarged about its middle to
+        // fill the icon canvas.
+        let grow = CGAffineTransform(translationX: 12, y: 12).scaledBy(x: 1.35, y: 1.35)
+            .translatedBy(x: -11, y: -12.2)
+        let image = UIGraphicsImageRenderer(size: iconSize).image { _ in
+            UIColor.black.setStroke()
+            // The sheet: straight sides and bottom, a jagged top that
+            // stops short of the right side, where the corner curls.
+            let sheet = UIBezierPath()
+            sheet.move(to: CGPoint(x: 13.5, y: 6.2))
+            let teeth: [CGPoint] = [CGPoint(x: 11.6, y: 8.4), CGPoint(x: 9.7, y: 5.6), CGPoint(x: 7.8, y: 8.2),
+                                    CGPoint(x: 5.9, y: 5.4), CGPoint(x: 4, y: 7.6)]
+            for t in teeth { sheet.addLine(to: t) }
+            sheet.addLine(to: CGPoint(x: 4, y: 19))
+            sheet.addLine(to: CGPoint(x: 18, y: 19))
+            sheet.addLine(to: CGPoint(x: 18, y: 11))
+            sheet.apply(grow)
+            sheet.lineWidth = 1.8
+            sheet.lineJoinStyle = .round
+            sheet.lineCapStyle = .round
+            sheet.stroke()
+            // The curl: the torn corner rolled over towards the viewer.
+            let curl = UIBezierPath()
+            curl.move(to: CGPoint(x: 13.5, y: 6.2))
+            curl.addCurve(to: CGPoint(x: 18, y: 11), controlPoint1: CGPoint(x: 13.2, y: 10.4),
+                          controlPoint2: CGPoint(x: 15.4, y: 11.6))
+            curl.addCurve(to: CGPoint(x: 13.5, y: 6.2), controlPoint1: CGPoint(x: 18.4, y: 8.2),
+                          controlPoint2: CGPoint(x: 16.6, y: 5.4))
+            curl.apply(grow)
+            curl.lineWidth = 1.6
+            curl.lineJoinStyle = .round
+            curl.stroke()
+        }
+        return image.withRenderingMode(.alwaysTemplate)
+    }
+
+    /// Create Guide's icon: a square grid drawn in dashes.
+    private static func dashedGridIcon() -> UIImage {
+        let image = UIGraphicsImageRenderer(size: iconSize).image { _ in
+            UIColor.black.setStroke()
+            let lo: CGFloat = 2.5, hi: CGFloat = 21.5, step = (hi - lo) / 3
+            let grid = UIBezierPath()
+            for i in 0...3 {
+                let v = lo + step * CGFloat(i)
+                grid.move(to: CGPoint(x: v, y: lo)); grid.addLine(to: CGPoint(x: v, y: hi))
+                grid.move(to: CGPoint(x: lo, y: v)); grid.addLine(to: CGPoint(x: hi, y: v))
+            }
+            grid.lineWidth = 1.6
+            grid.lineCapStyle = .butt
+            // Two dashes to a cell's side, one centred on each crossing.
+            let dash = step / 2 * 0.72
+            grid.setLineDash([dash, step / 2 - dash], count: 2, phase: dash / 2)
+            grid.stroke()
+        }
+        return image.withRenderingMode(.alwaysTemplate)
+    }
+
+    private static func divider() -> UIView {
+        let v = UIView()
+        v.backgroundColor = .separator
+        v.isAccessibilityElement = false
+        v.widthAnchor.constraint(equalToConstant: 1).isActive = true
+        v.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        return v
+    }
+
+    /// A tool button lit (its panel open, or tearing) or not. A plain
+    /// button's background must be clear, not nil: nil fills it with the
+    /// tint colour, hiding a tint-coloured icon.
+    private static func setLit(_ b: UIButton, _ lit: Bool) {
+        b.configuration?.baseForegroundColor = lit ? .white : .tintColor
+        b.configuration?.background.backgroundColor = lit ? .tintColor : .clear
+    }
+
+    private func buildTray() {
+        tray.layer.cornerRadius = 20
+        tray.clipsToBounds = true
+        tray.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(tray)
+        handleArea.translatesAutoresizingMaskIntoConstraints = false
+        handleArea.accessibilityLabel = "Hide tools"
+        handleArea.isAccessibilityElement = true
+        handleArea.accessibilityTraits = .button
+        grabber.backgroundColor = .tertiaryLabel
+        grabber.layer.cornerRadius = 2.5
+        grabber.translatesAutoresizingMaskIntoConstraints = false
+        handleArea.addSubview(grabber)
+        // Remove at the far left and Cancel and Place at the far right,
+        // each set off by a divider.
+        for v in [removeButton, leftDivider, copyButton, cutButton, tearButton, hueButton, tintButton, guideButton,
+                  rightDivider, cancelButton, placeButton] {
+            bar.addArrangedSubview(v)
+        }
+        bar.setCustomSpacing(10, after: removeButton)
+        bar.setCustomSpacing(10, after: leftDivider)
+        bar.setCustomSpacing(10, after: guideButton)
+        bar.setCustomSpacing(10, after: rightDivider)
+        bar.axis = .horizontal
+        bar.spacing = 6
+        bar.alignment = .center
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        tray.contentView.addSubview(handleArea)
+        tray.contentView.addSubview(bar)
+        NSLayoutConstraint.activate([
+            tray.centerXAnchor.constraint(equalTo: centerXAnchor),
+            tray.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -16),
+            handleArea.topAnchor.constraint(equalTo: tray.contentView.topAnchor),
+            handleArea.leadingAnchor.constraint(equalTo: tray.contentView.leadingAnchor),
+            handleArea.trailingAnchor.constraint(equalTo: tray.contentView.trailingAnchor),
+            handleArea.heightAnchor.constraint(equalToConstant: Self.handleHeight),
+            grabber.centerXAnchor.constraint(equalTo: handleArea.centerXAnchor),
+            grabber.centerYAnchor.constraint(equalTo: handleArea.centerYAnchor, constant: 2),
+            grabber.widthAnchor.constraint(equalToConstant: 36),
+            grabber.heightAnchor.constraint(equalToConstant: 5),
+            bar.topAnchor.constraint(equalTo: handleArea.bottomAnchor),
+            bar.leadingAnchor.constraint(equalTo: tray.contentView.leadingAnchor, constant: 10),
+            bar.trailingAnchor.constraint(equalTo: tray.contentView.trailingAnchor, constant: -10),
+            bar.bottomAnchor.constraint(equalTo: tray.contentView.bottomAnchor, constant: -8),
+        ])
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTapped))
+        let pull = UIPanGestureRecognizer(target: self, action: #selector(handlePulled(_:)))
+        handleArea.addGestureRecognizer(tap)
+        handleArea.addGestureRecognizer(pull)
+    }
+
+    @objc private func handleTapped() {
+        setTrayHidden(!trayHidden, animated: true)
+    }
+
+    /// Drag the handle down to put the tray away, up to bring it back.
+    @objc private func handlePulled(_ g: UIPanGestureRecognizer) {
+        let down = trayHeightBelowHandle
+        switch g.state {
+        case .changed:
+            let base: CGFloat = trayHidden ? down : 0
+            let y = min(max(base + g.translation(in: self).y, 0), down)
+            tray.transform = CGAffineTransform(translationX: 0, y: y)
+            panel.alpha = 1 - y / max(down, 1)
+        case .ended, .cancelled:
+            let base: CGFloat = trayHidden ? down : 0
+            let y = base + g.translation(in: self).y + g.velocity(in: self).y * 0.15
+            setTrayHidden(y > down / 2, animated: true)
+        default:
+            break
+        }
+    }
+
+    private var trayHeightBelowHandle: CGFloat { max(tray.bounds.height - Self.handleHeight, 0) }
+
+    private func setTrayHidden(_ hidden: Bool, animated: Bool) {
+        trayHidden = hidden
+        handleArea.accessibilityLabel = hidden ? "Show tools" : "Hide tools"
+        let apply = {
+            self.tray.transform = hidden ? CGAffineTransform(translationX: 0, y: self.trayHeightBelowHandle) : .identity
+            self.panel.alpha = hidden ? 0 : 1
+        }
+        if animated {
+            UIView.animate(withDuration: 0.25, delay: 0, options: [.beginFromCurrentState, .curveEaseOut],
+                           animations: apply)
+        } else {
+            apply()
+        }
+        panel.isUserInteractionEnabled = !hidden
+    }
+
+    // MARK: The panel over the tray
+
+    private func buildPanel() {
+        panel.layer.cornerRadius = 14
+        panel.clipsToBounds = true
+        panel.isHidden = true
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(panel)
+
+        // Tear: Size, how wide the tear is at a medium press (4 to 60
+        // points); Scale, how large its wander and fibres are (a quarter to
+        // four times the usual, evenly by ratio). Each pull keeps the scale
+        // it began with.
+        sizeSlider.minimumValue = 4
+        sizeSlider.maximumValue = 60
+        sizeSlider.value = renderer?.tearSize ?? 12
+        scaleSlider.minimumValue = -2
+        scaleSlider.maximumValue = 2
+        scaleSlider.value = log2(renderer?.tearScale ?? 1)
+        sizeSlider.accessibilityLabel = "Tear size"
+        scaleSlider.accessibilityLabel = "Tear scale"
+        sizeSlider.addAction(UIAction { [weak self] _ in self?.tearSlid() }, for: .valueChanged)
+        scaleSlider.addAction(UIAction { [weak self] _ in self?.tearSlid() }, for: .valueChanged)
+        let tearTitle = UILabel()
+        tearTitle.text = "Tear"
+        tearTitle.font = .preferredFont(forTextStyle: .headline)
+        tearTitle.textAlignment = .center
+        panelPages[.tear] = Self.column([tearTitle,
+                                         Self.side([Self.cell("Size", sizeSlider, sizeValue),
+                                                    Self.cell("Scale", scaleSlider, scaleValue)])])
+        showTearValues()
+
+        // Hue: half a turn round the wheel either way.
+        hueSlider.minimumValue = -0.5
+        hueSlider.maximumValue = 0.5
+        hueSlider.accessibilityLabel = "Hue shift"
+        let rainbow = Self.rainbow(width: 240)
+        hueSlider.setMinimumTrackImage(rainbow, for: .normal)
+        hueSlider.setMaximumTrackImage(rainbow, for: .normal)
+        hueSlider.addAction(UIAction { [weak self] _ in self?.styleSlid() }, for: .valueChanged)
+        panelPages[.hue] = Self.column([Self.row("Hue", hueSlider, hueValue),
+                                        Self.resetButton("No Shift") { [weak self] in self?.reset(.hue) }])
+
+        // Tint: a colour off the strip, and how far it goes.
+        tintHueSlider.minimumValue = 0
+        tintHueSlider.maximumValue = 1
+        tintHueSlider.accessibilityLabel = "Tint colour"
+        tintHueSlider.setMinimumTrackImage(rainbow, for: .normal)
+        tintHueSlider.setMaximumTrackImage(rainbow, for: .normal)
+        tintAmountSlider.minimumValue = 0
+        tintAmountSlider.maximumValue = 1
+        tintAmountSlider.accessibilityLabel = "Tint strength"
+        for s in [tintHueSlider, tintAmountSlider] {
+            s.addAction(UIAction { [weak self] _ in self?.styleSlid() }, for: .valueChanged)
+        }
+        tintSwatch.layer.cornerRadius = 9
+        tintSwatch.layer.borderWidth = 1
+        tintSwatch.layer.borderColor = UIColor.separator.cgColor
+        tintSwatch.widthAnchor.constraint(equalToConstant: 18).isActive = true
+        tintSwatch.heightAnchor.constraint(equalToConstant: 18).isActive = true
+        panelPages[.tint] = Self.column([Self.side([Self.cell("Colour", tintHueSlider, tintSwatch),
+                                                    Self.cell("Strength", tintAmountSlider, tintValue)]),
+                                         Self.resetButton("No Tint") { [weak self] in self?.reset(.tint) }])
+
+        // The grid of copies, in sections, each named over its buttons.
+        // Transform grid: Transform, Skew or Distort for dragging their
+        // dots and Straighten (the grid square again), how many there are
+        // under them. Randomize instances: Rotate, Scale with its amount
+        // (slide up or down on it) and Tint with its tints (the palette
+        // circle opens the wheel). Then No Copies.
+        modeControl.selectedSegmentIndex = 0
+        modeControl.accessibilityLabel = "Reshape copies"
+        modeControl.addAction(UIAction { [weak self] _ in self?.modeChosen() }, for: .valueChanged)
+        straightenButton.addAction(UIAction { [weak self] _ in self?.straighten() }, for: .touchUpInside)
+        rotateToggle.accessibilityHint = "Turns each copy at random."
+        scaleToggle.accessibilityHint = "Makes each copy larger or smaller at random, by up to the amount beside it."
+        tintToggle.accessibilityHint = "Tints each copy with one of the tints chosen beside it, at random."
+        for t in [rotateToggle, scaleToggle, tintToggle] {
+            t.addAction(UIAction { [weak self] _ in self?.jitterToggled() }, for: .primaryActionTriggered)
+        }
+        scaleAmountControl.showsTitle = false
+        scaleAmountControl.travel = 180
+        scaleAmountControl.step = 0.05 / PieceGrid.maxScaleAmount
+        scaleAmountControl.format = { String(format: "%.0f%%", Double($0 * PieceGrid.maxScaleAmount * 100)) }
+        scaleAmountControl.layer.borderWidth = 1
+        scaleAmountControl.layer.borderColor = UIColor.separator.cgColor
+        scaleAmountControl.accessibilityHint = "How much larger or smaller Scale makes a copy at most. Touch and slide up or down to change."
+        scaleAmountControl.addAction(UIAction { [weak self] _ in self?.renderer?.notePieceEdit() }, for: .touchDown)
+        scaleAmountControl.addAction(UIAction { [weak self] _ in self?.scaleAmountSlid() }, for: .valueChanged)
+        NSLayoutConstraint.activate([
+            scaleAmountControl.widthAnchor.constraint(equalToConstant: 50),
+            scaleAmountControl.heightAnchor.constraint(equalToConstant: 30),
+        ])
+        tintsButton.accessibilityLabel = "Tints"
+        tintsButton.accessibilityHint = "Opens the wheel to choose the tints the copies take."
+        tintsButton.setImage(Self.tintsImage([]), for: .normal)
+        tintsButton.addAction(UIAction { [weak self] _ in self?.chooseTints() }, for: .touchUpInside)
+        NSLayoutConstraint.activate([
+            tintsButton.widthAnchor.constraint(equalToConstant: 30),
+            tintsButton.heightAnchor.constraint(equalToConstant: 30),
+        ])
+        copiesLabel.font = .preferredFont(forTextStyle: .footnote)
+        copiesLabel.textColor = .secondaryLabel
+        let gridButtons = Self.buttonRow([modeControl, straightenButton], spacing: 10)
+        let scaleGroup = Self.buttonRow([scaleToggle, scaleAmountControl], spacing: 4)
+        let tintGroup = Self.buttonRow([tintToggle, tintsButton], spacing: 4)
+        let randomButtons = Self.buttonRow([rotateToggle, scaleGroup, tintGroup], spacing: 12)
+        let noCopies = Self.resetButton("No Copies") { [weak self] in self?.reset(.grid) }
+        noCopies.setContentCompressionResistancePriority(UILayoutPriority(998), for: .horizontal)
+        let copiesRow = UIStackView(arrangedSubviews: [
+            Self.section("Transform grid", gridButtons, below: copiesLabel),
+            Self.sectionDivider(),
+            Self.section("Randomize instances", randomButtons, below: nil),
+            UIView(),
+            Self.section(nil, noCopies, below: nil),
+        ])
+        copiesRow.alignment = .top
+        copiesRow.spacing = 16
+        panelPages[.grid] = Self.column([copiesRow])
+
+        // Each slider's change can be undone: the piece is noted as a drag starts.
+        for s in [hueSlider, tintHueSlider, tintAmountSlider] {
+            s.addAction(UIAction { [weak self] _ in self?.renderer?.notePieceEdit() }, for: .touchDown)
+        }
+        for page in panelPages.values {
+            page.translatesAutoresizingMaskIntoConstraints = false
+            page.isHidden = true
+            panel.contentView.addSubview(page)
+            NSLayoutConstraint.activate([
+                page.leadingAnchor.constraint(equalTo: panel.contentView.leadingAnchor, constant: 14),
+                page.trailingAnchor.constraint(equalTo: panel.contentView.trailingAnchor, constant: -14),
+                page.topAnchor.constraint(equalTo: panel.contentView.topAnchor, constant: 10),
+                page.bottomAnchor.constraint(equalTo: panel.contentView.bottomAnchor, constant: -10),
+            ])
+        }
+        // As wide as the page showing wants (see showPanel); wider still if
+        // its controls need it.
+        let width = panel.widthAnchor.constraint(equalToConstant: Self.pagePanelWidth)
+        width.priority = UILayoutPriority(999)
+        panelWidth = width
+        NSLayoutConstraint.activate([
+            width,
+            panel.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -24),
+            panel.bottomAnchor.constraint(equalTo: tray.topAnchor, constant: -10),
+            panel.centerXAnchor.constraint(equalTo: tray.centerXAnchor),
+        ])
+    }
+
+    /// Buttons side by side that keep their whole width in the copies'
+    /// wider panel (see showPanel): spacers between sections give way.
+    /// Below the panel's width, so the row, hidden, never widens the other
+    /// pages.
+    private static func buttonRow(_ views: [UIView], spacing: CGFloat) -> UIStackView {
+        let row = UIStackView(arrangedSubviews: views)
+        row.alignment = .center
+        row.spacing = spacing
+        for v in views { v.setContentCompressionResistancePriority(UILayoutPriority(998), for: .horizontal) }
+        return row
+    }
+
+    /// One of the copies' sections: its name over its buttons, and a note
+    /// under them (the grid's size). With no name, a blank line keeps its
+    /// buttons in line with the others'.
+    private static func section(_ name: String?, _ buttons: UIView, below: UIView?) -> UIStackView {
+        let label = UILabel()
+        label.text = name ?? " "
+        label.font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .caption1).pointSize, weight: .semibold)
+        label.textColor = .secondaryLabel
+        label.isAccessibilityElement = name != nil
+        label.accessibilityTraits = .header
+        var views: [UIView] = [label, buttons]
+        if let b = below { views.append(b) }
+        let s = UIStackView(arrangedSubviews: views)
+        s.axis = .vertical
+        s.alignment = .leading
+        s.spacing = 6
+        return s
+    }
+
+    /// A thin upright line between sections.
+    private static func sectionDivider() -> UIView {
+        let line = UIView()
+        line.backgroundColor = .separator
+        NSLayoutConstraint.activate([
+            line.widthAnchor.constraint(equalToConstant: 1),
+            line.heightAnchor.constraint(equalToConstant: 62),
+        ])
+        return line
+    }
+
+    /// The palette circle beside Tint: the tints chosen, a slice each, or
+    /// a faint wheel when there are none.
+    static func tintsImage(_ tints: [SIMD3<Float>], side: CGFloat = 26) -> UIImage {
+        let size = CGSize(width: side, height: side)
+        let image = UIGraphicsImageRenderer(size: size).image { ctx in
+            drawTints(tints, side: side, in: ctx.cgContext)
+        }
+        return image.withRenderingMode(.alwaysOriginal)
+    }
+
+    private static func drawTints(_ tints: [SIMD3<Float>], side: CGFloat, in g: CGContext) {
+        let c = CGPoint(x: side / 2, y: side / 2)
+        let r: CGFloat = side / 2 - 1
+        var slices: [UIColor] = []
+        if tints.isEmpty {
+            for i in 0..<24 {
+                let h = PaperPresets.hueColor(CGFloat(i) / 24)
+                slices.append(UIColor(red: h[0], green: h[1], blue: h[2], alpha: 0.55))
+            }
+        } else {
+            for t in tints {
+                slices.append(UIColor(red: CGFloat(t.x), green: CGFloat(t.y), blue: CGFloat(t.z), alpha: 1))
+            }
+        }
+        let turn: CGFloat = 2 * CGFloat.pi / CGFloat(slices.count)
+        let top: CGFloat = -CGFloat.pi / 2
+        for (i, color) in slices.enumerated() {
+            let a0: CGFloat = top + turn * CGFloat(i)
+            g.move(to: c)
+            g.addArc(center: c, radius: r, startAngle: a0, endAngle: a0 + turn, clockwise: false)
+            g.closePath()
+            color.setFill()
+            g.fillPath()
+        }
+        if tints.isEmpty {
+            let inner: CGFloat = r * 0.45
+            UIColor.systemBackground.setFill()
+            g.fillEllipse(in: CGRect(x: c.x - inner, y: c.y - inner, width: 2 * inner, height: 2 * inner))
+        }
+        UIColor.separator.setStroke()
+        g.setLineWidth(1)
+        g.strokeEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
+    }
+
+    private static func row(_ name: String, _ slider: UISlider, _ value: UILabel?) -> UIStackView {
+        let label = UILabel()
+        label.text = name
+        label.font = .preferredFont(forTextStyle: .subheadline)
+        label.widthAnchor.constraint(equalToConstant: 66).isActive = true
+        var views: [UIView] = [label, slider]
+        if let v = value {
+            v.font = .monospacedDigitSystemFont(ofSize: 15, weight: .regular)
+            v.textAlignment = .right
+            v.widthAnchor.constraint(equalToConstant: 52).isActive = true
+            views.append(v)
+        }
+        let row = UIStackView(arrangedSubviews: views)
+        row.spacing = 10
+        row.alignment = .center
+        return row
+    }
+
+    /// One of two or more sliders laid side by side: its name and value
+    /// (or swatch) above it.
+    private static func cell(_ name: String, _ slider: UISlider, _ value: UIView?) -> UIStackView {
+        let label = UILabel()
+        label.text = name
+        label.font = .preferredFont(forTextStyle: .subheadline)
+        var top: [UIView] = [label, UIView()]
+        if let v = value {
+            if let l = v as? UILabel {
+                l.font = .monospacedDigitSystemFont(ofSize: 15, weight: .regular)
+                l.textAlignment = .right
+            }
+            top.append(v)
+        }
+        let heading = UIStackView(arrangedSubviews: top)
+        heading.alignment = .center
+        let c = UIStackView(arrangedSubviews: [heading, slider])
+        c.axis = .vertical
+        c.spacing = 2
+        return c
+    }
+
+    private static func side(_ cells: [UIView]) -> UIStackView {
+        let s = UIStackView(arrangedSubviews: cells)
+        s.axis = .horizontal
+        s.distribution = .fillEqually
+        s.spacing = 18
+        return s
+    }
+
+    private static func column(_ rows: [UIView]) -> UIStackView {
+        let c = UIStackView(arrangedSubviews: rows)
+        c.axis = .vertical
+        c.spacing = 6
+        return c
+    }
+
+    /// A button that stays on or off: tinted while on.
+    private static func toggleButton(_ title: String, symbol: String) -> UIButton {
+        var c = UIButton.Configuration.gray()
+        c.title = title
+        c.image = UIImage(systemName: symbol)
+        c.imagePadding = 4
+        c.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 12, weight: .medium)
+        c.cornerStyle = .capsule
+        c.buttonSize = .small
+        c.titleLineBreakMode = .byClipping
+        let b = UIButton(configuration: c)
+        b.changesSelectionAsPrimaryAction = true
+        b.configurationUpdateHandler = { button in
+            var c = button.configuration
+            c?.baseBackgroundColor = button.isSelected ? .tintColor : nil
+            c?.baseForegroundColor = button.isSelected ? .white : nil
+            button.configuration = c
+        }
+        b.titleLabel?.numberOfLines = 1
+        return b
+    }
+
+    private static func resetButton(_ title: String, action: @escaping () -> Void) -> UIButton {
+        var c = UIButton.Configuration.gray()
+        c.title = title
+        c.cornerStyle = .capsule
+        c.buttonSize = .small
+        // One line, never wrapped.
+        c.titleLineBreakMode = .byClipping
+        let b = UIButton(configuration: c, primaryAction: UIAction { _ in action() })
+        b.titleLabel?.numberOfLines = 1
+        return b
+    }
+
+    private static func rainbow(width: CGFloat) -> UIImage {
+        let size = CGSize(width: width, height: 6)
+        let image = UIGraphicsImageRenderer(size: size).image { ctx in
+            let n = 48
+            for i in 0..<n {
+                let c = PaperPresets.hueColor(CGFloat(i) / CGFloat(n))
+                UIColor(red: c[0], green: c[1], blue: c[2], alpha: 1).setFill()
+                ctx.fill(CGRect(x: width * CGFloat(i) / CGFloat(n), y: 0, width: width / CGFloat(n) + 1, height: 6))
+            }
+        }
+        return image.resizableImage(withCapInsets: .zero, resizingMode: .stretch)
+    }
+
+    /// Hue or Tint pressed: its panel opens, or closes if it was open.
+    private func choosePanel(_ p: Panel) {
+        chosenPanel = chosenPanel == p ? nil : p
+        if trayHidden { setTrayHidden(false, animated: true) }
+        showPanel()
+    }
+
+    /// The panel that shows: the tear's while tearing, else Hue's or
+    /// Tint's when chosen, else Transform, Skew and Distort while there are copies.
+    private func showPanel() {
+        var kind: Panel?
+        if tearing {
+            kind = .tear
+        } else if editingGuide {
+            kind = nil
+        } else if let c = chosenPanel {
+            kind = c
+        } else if renderer?.pieceStyle?.grid != nil {
+            kind = .grid
+        }
+        panelKind = kind
+        panelWidth?.constant = kind == .grid ? Self.gridPanelWidth : Self.pagePanelWidth
+        for (k, page) in panelPages { page.isHidden = k != kind }
+        panel.isHidden = kind == nil
+        if kind != .grid { closeTints() }
+        showStyle()
+        Self.setLit(hueButton, kind == .hue)
+        Self.setLit(tintButton, kind == .tint)
+        Self.setLit(tearButton, tearing)
+    }
+
+    private func tearSlid() {
+        renderer?.tearSize = sizeSlider.value.rounded()
+        renderer?.tearScale = exp2(scaleSlider.value)
+        showTearValues()
+    }
+
+    private func showTearValues() {
+        sizeValue.text = "\(Int(sizeSlider.value.rounded())) pt"
+        scaleValue.text = String(format: "%.2g×", Double(exp2(scaleSlider.value)))
+    }
+
+    /// The sliders of the panel showing set the piece's colour.
+    private func styleSlid() {
+        guard let r = renderer, var style = r.pieceStyle else { return }
+        switch panelKind {
+        case .hue:
+            // Snaps to no shift near the middle.
+            var h = hueSlider.value
+            if abs(h) < 0.01 { h = 0 }
+            style.hue = h
+        case .tint:
+            let c = PaperPresets.hueColor(CGFloat(tintHueSlider.value))
+            style.tint = SIMD4<Float>(Float(c[0]), Float(c[1]), Float(c[2]), tintAmountSlider.value)
+        default:
+            return
+        }
+        r.setPieceStyle(style)
+        showStyle()
+        refresh()
+    }
+
+    /// No Shift, No Tint, No Copies.
+    private func reset(_ kind: Panel) {
+        guard let r = renderer, var style = r.pieceStyle else { return }
+        r.notePieceEdit()
+        switch kind {
+        case .hue: style.hue = 0
+        case .tint: style.tint = PieceStyle().tint
+        case .grid: style.grid = nil
+        case .tear: return
+        }
+        r.setPieceStyle(style)
+        showPanel()
+        refresh()
+    }
+
+    /// Transform, Skew or Distort chosen. Leaving Distort, the whole grid
+    /// leans through the first copy dragged there (the others go back on
+    /// the grid); Distort starts from the grid as it leans.
+    private func modeChosen() {
+        guard let r = renderer, var style = r.pieceStyle, var g = style.grid else { return }
+        let i = modeControl.selectedSegmentIndex
+        let mode = Self.modes.indices.contains(i) ? Self.modes[i] : .transform
+        guard mode != g.mode else { return }
+        r.notePieceEdit()
+        if mode == .distort {
+            g.mode = .distort
+        } else {
+            g = g.skewedFromFirstPin(size: SIMD2<Float>(1, 1))
+            g.mode = mode
+        }
+        style.grid = g
+        r.setPieceStyle(style)
+        showPanel()
+        refresh()
+    }
+
+    /// Rotate, Scale or Tint turned on or off: the copies turned, sized or
+    /// tinted at random (each keeps its turn, size and tint while the grid
+    /// changes). The first time one goes on, the grid gets its seed. Tint
+    /// with no tints takes the last ones chosen, or opens the wheel.
+    private func jitterToggled() {
+        guard let r = renderer, var style = r.pieceStyle, var g = style.grid else { return }
+        r.notePieceEdit()
+        g.rotates = rotateToggle.isSelected
+        g.scales = scaleToggle.isSelected
+        g.tinting = tintToggle.isSelected
+        var pick = false
+        if g.tinting && g.tints.isEmpty {
+            g.tints = Self.rememberedTints
+            pick = g.tints.isEmpty
+        }
+        Self.seed(&g)
+        style.grid = g
+        r.setPieceStyle(style)
+        showPanel()
+        refresh()
+        if pick { chooseTints() }
+    }
+
+    /// The grid's seed, the first time its copies are turned, sized or
+    /// tinted.
+    private static func seed(_ g: inout PieceGrid) {
+        if (g.rotates || g.scales || g.tinting) && g.seed == 0 { g.seed = UInt32.random(in: 1..<PieceGrid.seedLimit) }
+    }
+
+    /// Scale's amount slid: Scale goes on with it.
+    private func scaleAmountSlid() {
+        guard let r = renderer, var style = r.pieceStyle, var g = style.grid else { return }
+        g.scaleAmount = (scaleAmountControl.value * PieceGrid.maxScaleAmount * 100).rounded() / 100
+        g.scales = true
+        Self.seed(&g)
+        style.grid = g
+        r.setPieceStyle(style)
+        showStyle()
+        refresh()
+    }
+
+    /// The palette circle: the wheel of tints opens over it.
+    private func chooseTints() {
+        guard tintPicker == nil, let g = renderer?.pieceStyle?.grid, let host = hostController else { return }
+        let picker = TintPickerController(tints: g.tints)
+        picker.onChange = { [weak self] tints in self?.tintsChosen(tints) }
+        picker.modalPresentationStyle = .popover
+        if let pop = picker.popoverPresentationController {
+            pop.sourceView = tintsButton
+            pop.sourceRect = tintsButton.bounds
+            pop.permittedArrowDirections = [.down, .up]
+            pop.delegate = self
+        }
+        tintPicker = picker
+        host.present(picker, animated: true)
+    }
+
+    /// A tint added or taken away on the wheel: Tint goes on with one.
+    private func tintsChosen(_ tints: [SIMD3<Float>]) {
+        guard let r = renderer, var style = r.pieceStyle, var g = style.grid else { return }
+        r.notePieceEdit()
+        g.tints = Array(tints.prefix(PieceGrid.maxTints))
+        if !g.tints.isEmpty { g.tinting = true }
+        Self.seed(&g)
+        Self.rememberedTints = g.tints
+        style.grid = g
+        r.setPieceStyle(style)
+        showStyle()
+        refresh()
+    }
+
+    /// The wheel away, if it is open.
+    private func closeTints() {
+        if let picker = tintPicker, picker.presentingViewController != nil, !picker.isBeingDismissed {
+            picker.dismiss(animated: true)
+        }
+        tintPicker = nil
+    }
+
+    // Placed or cancelled: the wheel goes with the piece.
+    override var isHidden: Bool {
+        didSet { if isHidden { closeTints() } }
+    }
+
+    /// The tints last chosen, for the next piece's Tint.
+    private static let tintsKey = "RepeatTints"
+    private static var rememberedTints: [SIMD3<Float>] {
+        get {
+            let list = UserDefaults.standard.array(forKey: tintsKey) as? [[Double]] ?? []
+            return list.compactMap { $0.count == 3 ? SIMD3<Float>(Float($0[0]), Float($0[1]), Float($0[2])) : nil }
+        }
+        set {
+            UserDefaults.standard.set(newValue.map { [Double($0.x), Double($0.y), Double($0.z)] }, forKey: tintsKey)
+        }
+    }
+
+    /// The view controller the overlay is in, to open the wheel from.
+    private var hostController: UIViewController? {
+        var r: UIResponder? = self
+        while let n = r {
+            if let vc = n as? UIViewController { return vc.presentedViewController == nil ? vc : nil }
+            r = n.next
+        }
+        return nil
+    }
+
+    /// Straighten: the copies back on a square grid, as first laid.
+    private func straighten() {
+        guard let r = renderer, var style = r.pieceStyle, var g = style.grid, g.isShaped else { return }
+        r.notePieceEdit()
+        g.skewX = .zero
+        g.skewY = .zero
+        g.pins = []
+        style.grid = g
+        r.setPieceStyle(style)
+        showPanel()
+        refresh()
+    }
+
+    /// The sliders and labels as the piece's colour and repeats stand.
+    private func showStyle() {
+        guard let style = renderer?.pieceStyle else { return }
+        hueSlider.value = style.hue
+        hueValue.text = "\(Int((style.hue * 360).rounded()))°"
+        tintAmountSlider.value = style.tint.w
+        tintValue.text = "\(Int((style.tint.w * 100).rounded()))%"
+        if style.tint.w > 0 {
+            tintSwatch.backgroundColor = UIColor(red: CGFloat(style.tint.x), green: CGFloat(style.tint.y),
+                                                 blue: CGFloat(style.tint.z), alpha: 1)
+        } else {
+            tintSwatch.backgroundColor = .clear
+        }
+        if let g = style.grid {
+            modeControl.selectedSegmentIndex = Self.modes.firstIndex(of: g.mode) ?? 0
+            copiesLabel.text = "\(g.columns.count) × \(g.rows.count) grid"
+            copiesLabel.accessibilityLabel = "\(g.columns.count) columns by \(g.rows.count) rows"
+            straightenButton.isEnabled = g.isShaped
+            rotateToggle.isSelected = g.rotates
+            scaleToggle.isSelected = g.scales
+            if !scaleAmountControl.isTracking {
+                scaleAmountControl.value = g.clampedScaleAmount / PieceGrid.maxScaleAmount
+            }
+            scaleAmountControl.alpha = g.scales ? 1 : 0.55
+            tintToggle.isSelected = g.tinting
+            tintsButton.setImage(Self.tintsImage(g.tints), for: .normal)
+            tintsButton.accessibilityValue = g.tints.isEmpty ? "None" : "\(g.tints.count)"
+            tintPicker?.show(g.tints)
+        }
+        hueButton.accessibilityValue = style.hue == 0 ? nil : hueValue.text
+        tintButton.accessibilityValue = style.tint.w == 0 ? nil : tintValue.text
+    }
+
+    // MARK: State from the controller
+
+    /// Copy and Remove show for cut marks, not a pasted image; Copy is used
+    /// once (after it, the frame holds the copy). While tearing, Copy,
+    /// Remove, Guide and Place wait.
+    ///
+    /// For the guide taken up to be moved (`guide`), Cancel, Copy, Hue and
+    /// Tint go; Remove deletes the guide, Guide (filled) holds it again (as
+    /// a tap outside the frame does) and Place releases it onto the page.
+    func update(cut: Bool, copied: Bool, tearing: Bool, guide: Bool = false) {
+        editingGuide = guide
+        cancelButton.isHidden = guide
+        copyButton.isHidden = !cut || guide
+        cutButton.isHidden = !cut || guide
+        cutButton.isEnabled = !tearing
+        removeButton.isHidden = !cut && !guide
+        leftDivider.isHidden = removeButton.isHidden
+        hueButton.isHidden = guide
+        tintButton.isHidden = guide
+        copyButton.isEnabled = !copied && !tearing
+        removeButton.isEnabled = !tearing
+        guideButton.isEnabled = !tearing
+        placeButton.isEnabled = !tearing
+        hueButton.isEnabled = !tearing
+        tintButton.isEnabled = !tearing
+        copyButton.accessibilityLabel = copied ? "Copied" : "Copy"
+        copyButton.configuration?.image = UIImage(systemName: copied ? "doc.on.doc.fill" : "doc.on.doc",
+                                                  withConfiguration: UIImage.SymbolConfiguration(pointSize: 17,
+                                                                                                 weight: .medium))
+        removeButton.accessibilityLabel = guide ? "Delete Guide" : "Remove"
+        removeButton.toolTip = removeButton.accessibilityLabel
+        removeButton.configuration?.baseForegroundColor = .systemRed
+        guideButton.accessibilityLabel = guide ? "Done" : "Create Guide"
+        guideButton.toolTip = guideButton.accessibilityLabel
+        placeButton.accessibilityLabel = guide ? "Release Guide" : "Place"
+        placeButton.toolTip = placeButton.accessibilityLabel
+        tearButton.accessibilityLabel = tearing ? "Finish Tearing" : "Tear"
+        tearButton.toolTip = tearButton.accessibilityLabel
+        if guide { chosenPanel = nil }
+        if tearing != self.tearing {
+            self.tearing = tearing
+            if !tearing { endTear() }
+            for g in gestures { g.isEnabled = !tearing }
+            if tearing {
+                // The renderer's values (kept while the app runs).
+                sizeSlider.value = renderer?.tearSize ?? sizeSlider.value
+                scaleSlider.value = log2(renderer?.tearScale ?? 1)
+                showTearValues()
+            }
+        }
+        showPanel()
+        refresh()
+    }
+
+    /// A new piece floats: the tray comes out with nothing chosen.
+    func reset() {
+        chosenPanel = nil
+        setTrayHidden(false, animated: false)
+        showPanel()
+    }
+
+    // MARK: Tearing
+
+    // Touches stop here: none reach the canvas view to draw or cut. While
+    // tearing, one touch at a time (the Pencil or a finger) tears.
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard tearing, tearTouch == nil, let t = touches.first(where: { t in
+            !(t.view is UIControl) && t.view?.isDescendant(of: panel) != true &&
+                t.view?.isDescendant(of: tray) != true
+        }) else { return }
+        tearTouch = t
+        tear(t, event: event)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = tearTouch, touches.contains(t) else { return }
+        tear(t, event: event)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = tearTouch, touches.contains(t) else { return }
+        tear(t, event: event)
+        endTear()
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = tearTouch, touches.contains(t) else { return }
+        endTear()
+    }
+
+    private func tear(_ t: UITouch, event: UIEvent?) {
+        for touch in event?.coalescedTouches(for: t) ?? [t] {
+            // The Pencil's force; a finger tears at a medium press.
+            var force: Float = 0.5
+            if touch.type == .pencil, touch.maximumPossibleForce > 0 {
+                force = Float(touch.force / touch.maximumPossibleForce)
+            }
+            renderer?.tearMoved(toViewPoint: touch.preciseLocation(in: self), force: force,
+                                time: touch.timestamp, scale: viewScale)
+        }
+    }
+
+    private func endTear() {
+        guard tearTouch != nil else { return }
+        tearTouch = nil
+        renderer?.tearEnded()
+    }
+
+    // MARK: The frame
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if trayHidden { tray.transform = CGAffineTransform(translationX: 0, y: trayHeightBelowHandle) }
+        refresh()
+    }
+
+    /// Redraws the frame where the piece now sits.
+    func refresh() {
+        corners = renderer?.pieceCorners(scale: viewScale) ?? []
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        guard corners.count == 4 else {
+            knob = nil
+            cropHandles = []
+            outer = []
+            outline = nil
+            copies = []
+            dots = []
+            repeatHandles = []
+            for l in [frameLayer, frameShade, gridLayer, handleLayer, repeatLayer, meshLayer, dotLayer, pinLayer] { l.path = nil }
+            return
+        }
+        copies = renderer?.pieceCopies(scale: viewScale) ?? []
+        outer = gridCorners()
+        outline = copiesOutline()
+        // The knob stands off the middle of the top edge, away from the centre.
+        let mid = CGPoint(x: (corners[0].x + corners[1].x) / 2, y: (corners[0].y + corners[1].y) / 2)
+        let c = center(of: corners)
+        var n = CGPoint(x: mid.x - c.x, y: mid.y - c.y)
+        let len = hypot(n.x, n.y)
+        n = len > 0.01 ? CGPoint(x: n.x / len, y: n.y / len) : CGPoint(x: 0, y: -1)
+        let k = CGPoint(x: mid.x + n.x * Self.knobDistance, y: mid.y + n.y * Self.knobDistance)
+        knob = k
+        let frame = CGMutablePath()
+        frame.addLines(between: corners)
+        frame.closeSubpath()
+        frame.move(to: mid)
+        frame.addLine(to: k)
+        frameLayer.path = frame
+        frameShade.path = frame
+        // The copies' outer edge, dashed.
+        gridLayer.path = copies.count > 1 ? outline : nil
+        // While tearing, the frame alone, dashed, and no handles.
+        if tearing {
+            let torn = CGMutablePath()
+            torn.addLines(between: corners)
+            torn.closeSubpath()
+            frameLayer.path = torn
+            frameShade.path = torn
+            frameLayer.lineDashPattern = [6, 4]
+            handleLayer.path = nil
+            repeatLayer.path = nil
+            meshLayer.path = nil
+            dotLayer.path = nil
+            pinLayer.path = nil
+            repeatHandles = []
+            cropHandles = []
+            dots = []
+            return
+        }
+        frameLayer.lineDashPattern = nil
+        let handles = CGMutablePath()
+        for p in corners { handles.addEllipse(in: CGRect(x: p.x - 6, y: p.y - 6, width: 12, height: 12)) }
+        handles.addEllipse(in: CGRect(x: k.x - 7, y: k.y - 7, width: 14, height: 14))
+        // The crop handles: a short bar along the middle of each side.
+        cropHandles = []
+        if renderer?.pieceCanCrop == true {
+            for i in 0..<4 {
+                let a = corners[i], b = corners[(i + 1) % 4]
+                let m = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+                let len = hypot(b.x - a.x, b.y - a.y)
+                guard len > 1 else { continue }
+                let u = CGPoint(x: (b.x - a.x) / len, y: (b.y - a.y) / len)
+                let half = min(10, len / 4)
+                let bar = CGMutablePath()
+                bar.addRoundedRect(in: CGRect(x: -half, y: -3, width: 2 * half, height: 6), cornerWidth: 3, cornerHeight: 3,
+                                   transform: CGAffineTransform(a: u.x, b: u.y, c: -u.y, d: u.x, tx: m.x, ty: m.y))
+                handles.addPath(bar)
+                cropHandles.append(m)
+            }
+            if cropHandles.count != 4 { cropHandles = [] }
+        }
+        handleLayer.path = handles
+        // The repeat handles: off the copies' outer corners, away from the
+        // middle (the guide being moved has none, nor copies).
+        guard !editingGuide else {
+            repeatHandles = []
+            repeatLayer.path = nil
+            meshLayer.path = nil
+            dotLayer.path = nil
+            pinLayer.path = nil
+            dots = []
+            return
+        }
+        let oc = center(of: outer)
+        repeatHandles = outer.map { p in
+            var d = CGPoint(x: p.x - oc.x, y: p.y - oc.y)
+            let l = hypot(d.x, d.y)
+            d = l > 0.01 ? CGPoint(x: d.x / l, y: d.y / l) : CGPoint(x: 0, y: -1)
+            return CGPoint(x: p.x + d.x * Self.repeatDistance, y: p.y + d.y * Self.repeatDistance)
+        }
+        // Each drawn as a small square holding a 2 x 2 grid.
+        let r = CGMutablePath()
+        for p in repeatHandles {
+            let box = CGRect(x: p.x - 8, y: p.y - 8, width: 16, height: 16)
+            r.addRoundedRect(in: box, cornerWidth: 3, cornerHeight: 3)
+            r.move(to: CGPoint(x: box.midX, y: box.minY + 3))
+            r.addLine(to: CGPoint(x: box.midX, y: box.maxY - 3))
+            r.move(to: CGPoint(x: box.minX + 3, y: box.midY))
+            r.addLine(to: CGPoint(x: box.maxX - 3, y: box.midY))
+        }
+        repeatLayer.path = r
+        drawDots()
+    }
+
+    /// Thin lines joining each copy's middle to its neighbours across and
+    /// down (the grid as it is shaped); the blue dot of the copy hovered
+    /// over or being dragged (the dots are there to grab all the same);
+    /// and a red ring round each copy dragged in Distort, with an X while
+    /// it is hovered over. The piece's own middle has no dot: dragging
+    /// inside it moves everything.
+    private func drawDots() {
+        guard copies.count > 1, let g = renderer?.pieceStyle?.grid else {
+            dots = []
+            meshLayer.path = nil
+            dotLayer.path = nil
+            pinLayer.path = nil
+            return
+        }
+        var at: [Int: CGPoint] = [:]
+        let cols = g.columns.count
+        func key(_ i: Int, _ j: Int) -> Int { (j - g.rows.lowerBound) * cols + (i - g.columns.lowerBound) }
+        for k in copies { at[key(k.column, k.row)] = k.centre }
+        let mesh = CGMutablePath()
+        for k in copies {
+            if g.columns.contains(k.column + 1), let e = at[key(k.column + 1, k.row)] {
+                mesh.move(to: k.centre)
+                mesh.addLine(to: e)
+            }
+            if g.rows.contains(k.row + 1), let e = at[key(k.column, k.row + 1)] {
+                mesh.move(to: k.centre)
+                mesh.addLine(to: e)
+            }
+        }
+        meshLayer.path = mesh
+        dots = copies.filter { $0.column != 0 || $0.row != 0 }.map { ($0.column, $0.row, $0.centre) }
+        let pinned = Set(g.livePins.map { key($0.column, $0.row) })
+        // The copy being dragged, and the one hovered over: its dot if
+        // the hover is near one, else the copy it is over.
+        var dragging: Int?
+        if case .copy(let i, let j)? = grab { dragging = key(i, j) }
+        var hoverDot: Int?, hoverCopy: Int?
+        if let h = hoverPoint {
+            if let d = dot(near: h) { hoverDot = key(d.column, d.row) }
+            hoverCopy = hoverDot ?? copies.first(where: { k in
+                (k.column != 0 || k.row != 0) && k.corners.count == 4 && Self.quad(k.corners).contains(h)
+            }).map { key($0.column, $0.row) }
+        }
+        let d = CGMutablePath(), rings = CGMutablePath()
+        let r = Self.dotRadius
+        for dot in dots {
+            let k = key(dot.column, dot.row)
+            let ring = CGRect(x: dot.at.x - r - 3, y: dot.at.y - r - 3, width: 2 * r + 6, height: 2 * r + 6)
+            if pinned.contains(k) {
+                rings.addEllipse(in: ring)
+                if k == hoverDot, k != dragging {
+                    // An X: a tap lets this copy go back.
+                    let x = r * 0.75
+                    rings.move(to: CGPoint(x: dot.at.x - x, y: dot.at.y - x))
+                    rings.addLine(to: CGPoint(x: dot.at.x + x, y: dot.at.y + x))
+                    rings.move(to: CGPoint(x: dot.at.x + x, y: dot.at.y - x))
+                    rings.addLine(to: CGPoint(x: dot.at.x - x, y: dot.at.y + x))
+                    continue
+                }
+            }
+            if k == hoverCopy || k == dragging {
+                d.addEllipse(in: CGRect(x: dot.at.x - r, y: dot.at.y - r, width: 2 * r, height: 2 * r))
+            }
+        }
+        dotLayer.path = d
+        pinLayer.path = rings
+    }
+
+    private static func quad(_ pts: [CGPoint]) -> CGPath {
+        let path = CGMutablePath()
+        path.addLines(between: pts)
+        path.closeSubpath()
+        return path
+    }
+
+    /// The copy's dot nearest `p`, if it is within reach.
+    private func dot(near p: CGPoint) -> (column: Int, row: Int, at: CGPoint)? {
+        guard let d = dots.min(by: { hypot(p.x - $0.at.x, p.y - $0.at.y) < hypot(p.x - $1.at.x, p.y - $1.at.y) }),
+              hypot(p.x - d.at.x, p.y - d.at.y) <= Self.dotReach else { return nil }
+        return d
+    }
+
+    @objc private func hovered(_ g: UIHoverGestureRecognizer) {
+        switch g.state {
+        case .began, .changed: hoverPoint = g.location(in: self)
+        default: hoverPoint = nil
+        }
+        refresh()
+    }
+
+    /// A copy dragged in Distort, let go: it goes back where the grid
+    /// puts it (a step Undo takes back).
+    private func unpin(column i: Int, row j: Int) -> Bool {
+        guard let r = renderer, var style = r.pieceStyle, var g = style.grid, g.mode == .distort,
+              let k = g.pins.firstIndex(where: { $0.column == i && $0.row == j }) else { return false }
+        r.notePieceEdit()
+        g.pins.remove(at: k)
+        style.grid = g
+        r.setPieceStyle(style)
+        refresh()
+        return true
+    }
+
+    /// The piece's axes on screen: a step across and down its width and height.
+    private var axes: (x: CGPoint, y: CGPoint)? {
+        guard corners.count == 4 else { return nil }
+        return (CGPoint(x: corners[1].x - corners[0].x, y: corners[1].y - corners[0].y),
+                CGPoint(x: corners[3].x - corners[0].x, y: corners[3].y - corners[0].y))
+    }
+
+    private func copy(_ i: Int, _ j: Int) -> Renderer.PieceCopyOnScreen? {
+        copies.first { $0.column == i && $0.row == j }
+    }
+
+    /// The grid of copies' outer corners on screen: the corner copies'
+    /// own outer corners (the piece's corners with no copies).
+    private func gridCorners() -> [CGPoint] {
+        guard copies.count > 1, let g = renderer?.pieceStyle?.grid,
+              let tl = copy(g.columns.lowerBound, g.rows.lowerBound), let tr = copy(g.columns.upperBound, g.rows.lowerBound),
+              let br = copy(g.columns.upperBound, g.rows.upperBound), let bl = copy(g.columns.lowerBound, g.rows.upperBound)
+        else { return corners }
+        return [tl.corners[0], tr.corners[1], br.corners[2], bl.corners[3]]
+    }
+
+    /// The outline round the copies: along the outer edges of the copies
+    /// on the grid's edge, clockwise from the top left.
+    private func copiesOutline() -> CGPath? {
+        let path = CGMutablePath()
+        guard copies.count > 1, let g = renderer?.pieceStyle?.grid else {
+            guard corners.count == 4 else { return nil }
+            path.addLines(between: corners)
+            path.closeSubpath()
+            return path
+        }
+        var pts: [CGPoint] = []
+        for i in g.columns { if let k = copy(i, g.rows.lowerBound) { pts += [k.corners[0], k.corners[1]] } }
+        for j in g.rows { if let k = copy(g.columns.upperBound, j) { pts += [k.corners[1], k.corners[2]] } }
+        for i in g.columns.reversed() { if let k = copy(i, g.rows.upperBound) { pts += [k.corners[2], k.corners[3]] } }
+        for j in g.rows.reversed() { if let k = copy(g.columns.lowerBound, j) { pts += [k.corners[3], k.corners[0]] } }
+        guard pts.count >= 3 else { return nil }
+        path.addLines(between: pts)
+        path.closeSubpath()
+        return path
+    }
+
+    private func center(of pts: [CGPoint]) -> CGPoint {
+        CGPoint(x: pts.map(\.x).reduce(0, +) / CGFloat(pts.count), y: pts.map(\.y).reduce(0, +) / CGFloat(pts.count))
+    }
+
+    /// Inside the piece, one of its copies, or the outline round them.
+    private func isInside(_ p: CGPoint) -> Bool {
+        if outline?.contains(p) == true { return true }
+        for k in copies where k.corners.count == 4 {
+            let path = CGMutablePath()
+            path.addLines(between: k.corners)
+            path.closeSubpath()
+            if path.contains(p) { return true }
+        }
+        return false
+    }
+
+    private func grabKind(at p: CGPoint) -> Grab? {
+        // The nearest of the knob, the corners and the crop handles.
+        var best: (Grab, CGFloat)?
+        func consider(_ g: Grab, _ q: CGPoint, _ reach: CGFloat) {
+            let d = hypot(p.x - q.x, p.y - q.y)
+            if d <= reach, d < (best?.1 ?? .greatestFiniteMagnitude) { best = (g, d) }
+        }
+        if let k = knob { consider(.turn, k, Self.grabRadius) }
+        for q in corners { consider(.scale, q, Self.grabRadius) }
+        for (i, q) in cropHandles.enumerated() { consider(.crop(side: i), q, 22) }
+        if let b = best { return b.0 }
+        if let i = repeatHandles.indices.min(by: { a, b in
+            hypot(p.x - repeatHandles[a].x, p.y - repeatHandles[a].y) <
+                hypot(p.x - repeatHandles[b].x, p.y - repeatHandles[b].y)
+        }), hypot(p.x - repeatHandles[i].x, p.y - repeatHandles[i].y) <= 24 {
+            return .repeats(corner: i)
+        }
+        if let d = dot(near: p) { return .copy(column: d.column, row: d.row) }
+        return isInside(p) ? .move : nil
+    }
+
+    private func canvasPoint(_ p: CGPoint) -> SIMD2<Float> {
+        renderer?.canvasPoint(fromViewPoint: p, scale: viewScale) ?? SIMD2<Float>(0, 0)
+    }
+
+    @objc private func dragged(_ g: UIPanGestureRecognizer) {
+        guard let r = renderer else { return }
+        let p = g.location(in: self)
+        switch g.state {
+        case .began:
+            // Where the touch went down, not where the drag was recognised.
+            let t = g.translation(in: self)
+            grabStart = CGPoint(x: p.x - t.x, y: p.y - t.y)
+            // Anywhere off the handles moves it, outside it too (a small
+            // piece is hard to take hold of between its handles). A tap
+            // outside still places it (see tapped).
+            grab = grabKind(at: grabStart) ?? .move
+            startPose = r.piecePose
+            startGrid = r.pieceStyle?.grid
+            startCrop = r.pieceFrame
+            if case .copy(let i, let j)? = grab { startOffset = r.pieceCopyOffset(column: i, row: j) }
+            if grab != nil { r.notePieceEdit() }
+        case .changed:
+            guard let kind = grab, let start = startPose else { return }
+            var pose = start
+            // Scaled and turned about the frame's middle (the crop's).
+            let pivot = boxCenter(start)
+            let c = r.viewPoint(fromCanvasPoint: pivot, scale: viewScale)
+            switch kind {
+            case .move:
+                pose.center = start.center + canvasPoint(p) - canvasPoint(grabStart)
+            case .scale:
+                let d0 = max(hypot(grabStart.x - c.x, grabStart.y - c.y), 1)
+                pose.scale = start.scale * Float(hypot(p.x - c.x, p.y - c.y) / d0)
+                pose = posed(pose, boxAt: pivot)
+            case .turn:
+                let a0 = atan2(grabStart.y - c.y, grabStart.x - c.x), a1 = atan2(p.y - c.y, p.x - c.x)
+                pose.rotation = start.rotation + Float(a1 - a0)
+                pose = posed(pose, boxAt: pivot)
+            case .crop(let side):
+                dragCrop(side: side, by: CGPoint(x: p.x - grabStart.x, y: p.y - grabStart.y))
+                return
+            case .repeats(let corner):
+                dragRepeats(corner: corner, by: CGPoint(x: p.x - grabStart.x, y: p.y - grabStart.y))
+                return
+            case .copy(let i, let j):
+                dragCopy(column: i, row: j, by: CGPoint(x: p.x - grabStart.x, y: p.y - grabStart.y))
+                return
+            }
+            r.setPiecePose(pose)
+            refresh()
+        default:
+            let wasCopy: Bool
+            if case .copy? = grab { wasCopy = true } else { wasCopy = false }
+            grab = nil
+            startPose = nil
+            startGrid = nil
+            startCrop = nil
+            if wasCopy { refresh() }
+        }
+    }
+
+    /// A crop handle dragged by `d` (view points): that side of the crop
+    /// moves in or out (no further out than the piece goes), the piece
+    /// staying where it is. With copies, they close up or spread to the
+    /// new size.
+    private func dragCrop(side: Int, by d: CGPoint) {
+        guard let r = renderer, let start = startCrop, let full = r.pieceFullSize,
+              let move = r.pieceLocal(fromViewMove: d, at: grabStart, scale: viewScale) else { return }
+        var c = start
+        let least: Float = 8
+        // In to crop it, out past it (up to twice its size each way) for
+        // room round it.
+        let far = full * 2
+        switch side {
+        case 0: c.y = min(max(start.y + move.y, -far.y), c.w - least)
+        case 1: c.z = max(min(start.z + move.x, full.x + far.x), c.x + least)
+        case 2: c.w = max(min(start.w + move.y, full.y + far.y), c.y + least)
+        default: c.x = min(max(start.x + move.x, -far.x), c.z - least)
+        }
+        if r.setPieceCrop(c) { refresh() }
+    }
+
+    /// Where the frame's middle (the crop's) lands at `pose` (canvas pixels).
+    private func boxCenter(_ pose: Renderer.PiecePose) -> SIMD2<Float> {
+        let b = renderer?.pieceBoxShift ?? .zero
+        let c = cos(pose.rotation) * pose.scale, s = sin(pose.rotation) * pose.scale
+        return pose.center + SIMD2<Float>(c * b.x - s * b.y, s * b.x + c * b.y)
+    }
+
+    /// `pose` moved so the frame's middle lands at `m`.
+    private func posed(_ pose: Renderer.PiecePose, boxAt m: SIMD2<Float>) -> Renderer.PiecePose {
+        var out = pose
+        out.center = m - (boxCenter(pose) - pose.center)
+        return out
+    }
+
+    /// A copy's dot dragged by `d` (view points). Transform: the grid's
+    /// spacing across and down grows or shrinks so that copy follows the
+    /// touch as near as it can, the grid staying as it leans. Skew: the whole grid
+    /// leans and spreads so that copy follows the touch, the piece staying
+    /// put. Distort: the copy follows the touch and stays where it is
+    /// left, and the grid bends smoothly between it, the other dragged
+    /// copies, the piece and the corner copies.
+    private func dragCopy(column i: Int, row j: Int, by d: CGPoint) {
+        guard let r = renderer, var style = r.pieceStyle, var g = startGrid,
+              let share = r.pieceShare(fromViewMove: d, at: grabStart, scale: viewScale) else { return }
+        switch g.mode {
+        case .transform:
+            g.stretch(column: i, row: j, by: share)
+        case .skew:
+            g.lean(column: i, row: j, by: share)
+        case .distort:
+            let offset = startOffset + share
+            if let k = g.pins.firstIndex(where: { $0.column == i && $0.row == j }) {
+                g.pins[k].offset = offset
+            } else {
+                g.pins.append(PieceGrid.Pin(column: i, row: j, offset: offset))
+            }
+        }
+        style.grid = g
+        r.setPieceStyle(style)
+        refresh()
+    }
+
+    /// A repeat handle dragged by `d` (view points): copies are added
+    /// (or taken away) that way, one for each step of the grid the handle
+    /// has gone, across and down (along the grid as it leans).
+    private func dragRepeats(corner: Int, by d: CGPoint) {
+        guard let r = renderer, var style = r.pieceStyle, let a = axes else { return }
+        let start = startGrid ?? PieceGrid(columns: 0...0, rows: 0...0, gap: Self.usualGap)
+        // The grid's steps on screen: across (one column) and down (one row).
+        let st = start.steps(size: SIMD2<Float>(1, 1))
+        let across = CGPoint(x: a.x.x * CGFloat(st.x.x) + a.y.x * CGFloat(st.x.y),
+                             y: a.x.y * CGFloat(st.x.x) + a.y.y * CGFloat(st.x.y))
+        let downStep = CGPoint(x: a.x.x * CGFloat(st.y.x) + a.y.x * CGFloat(st.y.y),
+                               y: a.x.y * CGFloat(st.y.x) + a.y.y * CGFloat(st.y.y))
+        let det = across.x * downStep.y - across.y * downStep.x
+        guard abs(det) > 1 else { return }
+        // The move in steps across and down.
+        let along = (d.x * downStep.y - d.y * downStep.x) / det
+        let down = (across.x * d.y - across.y * d.x) / det
+        // Top left, top right, bottom right, bottom left: which way each grows.
+        let right = corner == 1 || corner == 2, below = corner == 2 || corner == 3
+        var grid = start
+        let nx = Int(along.rounded()), ny = Int(down.rounded())
+        if right {
+            grid.columns = start.columns.lowerBound...max(start.columns.upperBound + nx, 0)
+        } else {
+            grid.columns = min(start.columns.lowerBound + nx, 0)...start.columns.upperBound
+        }
+        if below {
+            grid.rows = start.rows.lowerBound...max(start.rows.upperBound + ny, 0)
+        } else {
+            grid.rows = min(start.rows.lowerBound + ny, 0)...start.rows.upperBound
+        }
+        guard grid.count <= PieceGrid.maxCopies else { return }
+        // Copies taken away take their pins with them.
+        grid.pins = grid.pins.filter { grid.columns.contains($0.column) && grid.rows.contains($0.row) }
+        let next: PieceGrid? = grid.count > 1 ? grid : nil
+        guard next != style.grid else { return }
+        style.grid = next
+        r.setPieceStyle(style)
+        showPanel()
+        refresh()
+    }
+
+    @objc private func twoFingers(_ g: UIGestureRecognizer) {
+        guard let r = renderer else { return }
+        let active: (UIGestureRecognizer) -> Bool = { $0.state == .began || $0.state == .changed }
+        guard active(pinch) || active(twist) else {
+            twoFingerStart = nil
+            return
+        }
+        let centroid = g.location(in: self)
+        if twoFingerStart == nil, let pose = r.piecePose {
+            twoFingerStart = (pose, centroid)
+            r.notePieceEdit()
+            // Each gesture counts from here.
+            pinch.scale = 1
+            twist.rotation = 0
+        }
+        guard let start = twoFingerStart else { return }
+        var pose = start.pose
+        pose.scale = start.pose.scale * Float(pinch.scale)
+        pose.rotation = start.pose.rotation + Float(twist.rotation)
+        // About the frame's middle (the crop's), carried with the fingers.
+        pose = posed(pose, boxAt: boxCenter(start.pose) + canvasPoint(centroid) - canvasPoint(start.centroid))
+        r.setPiecePose(pose)
+        refresh()
+    }
+
+    @objc private func tapped(_ g: UITapGestureRecognizer) {
+        let p = g.location(in: self)
+        let kind = grabKind(at: p)
+        // A tap on a copy dragged in Distort (its red ring) lets it go.
+        if case .copy(let i, let j)? = kind { _ = unpin(column: i, row: j); return }
+        if kind == nil { if editingGuide { onGuide?() } else { onPlace?() } }
+    }
+
+    @objc private func twoFingerTapped() {
+        onUndo?()
+    }
+
+    @objc private func threeFingerTapped() {
+        onRedo?()
+    }
+
+    /// After Undo: the frame, panel and sliders as the piece now stands.
+    func pieceChanged() {
+        showPanel()
+        refresh()
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        (g === pinch && other === twist) || (g === twist && other === pinch)
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        // The tray and panel take their own touches.
+        if let v = touch.view, v.isDescendant(of: tray) || v.isDescendant(of: panel) { return false }
+        return !(touch.view is UIControl) && !(touch.view?.superview is UIControl)
+    }
+}
+
+// The wheel opens as a popover on iPad and phone alike.
+extension PieceOverlay: UIPopoverPresentationControllerDelegate {
+    func adaptivePresentationStyle(for controller: UIPresentationController,
+                                   traitCollection: UITraitCollection) -> UIModalPresentationStyle {
+        .none
+    }
+}
+
+/// The tints the copies pick from (Tint, in the copies' panel): a wheel,
+/// its name and how to use it over it, and Clear.
+final class TintPickerController: UIViewController {
+    var onChange: (([SIMD3<Float>]) -> Void)?
+    private let wheel = TintWheel()
+    private let clearButton = UIButton(configuration: .gray())
+    private var tints: [SIMD3<Float>]
+
+    init(tints: [SIMD3<Float>]) {
+        self.tints = tints
+        super.init(nibName: nil, bundle: nil)
+        preferredContentSize = CGSize(width: 400, height: 462)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        let title = UILabel()
+        title.text = "Tints"
+        title.font = .preferredFont(forTextStyle: .headline)
+        let note = UILabel()
+        note.text = "Tap to add a tint. Tap a dot to take it away."
+        note.font = .preferredFont(forTextStyle: .footnote)
+        note.textColor = .secondaryLabel
+        note.adjustsFontSizeToFitWidth = true
+        note.minimumScaleFactor = 0.8
+        var c = UIButton.Configuration.gray()
+        c.title = "Clear"
+        c.cornerStyle = .capsule
+        c.buttonSize = .small
+        clearButton.configuration = c
+        clearButton.addAction(UIAction { [weak self] _ in self?.changed([]) }, for: .touchUpInside)
+        let words = UIStackView(arrangedSubviews: [title, note])
+        words.axis = .vertical
+        words.spacing = 1
+        let top = UIStackView(arrangedSubviews: [words, clearButton])
+        top.alignment = .center
+        top.spacing = 10
+        top.translatesAutoresizingMaskIntoConstraints = false
+        wheel.translatesAutoresizingMaskIntoConstraints = false
+        wheel.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.changed(self.wheel.tints)
+        }, for: .valueChanged)
+        view.addSubview(top)
+        view.addSubview(wheel)
+        let guide = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            top.topAnchor.constraint(equalTo: guide.topAnchor, constant: 12),
+            top.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
+            top.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
+            wheel.topAnchor.constraint(equalTo: top.bottomAnchor, constant: 6),
+            wheel.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+            wheel.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
+            wheel.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
+            wheel.heightAnchor.constraint(equalTo: wheel.widthAnchor).withPriority(.defaultHigh),
+        ])
+        show(tints)
+    }
+
+    /// The tints as the piece now has them (an Undo may change them).
+    func show(_ tints: [SIMD3<Float>]) {
+        self.tints = tints
+        guard isViewLoaded else { return }
+        wheel.tints = tints
+        clearButton.isEnabled = !tints.isEmpty
+    }
+
+    private func changed(_ tints: [SIMD3<Float>]) {
+        show(tints)
+        onChange?(tints)
+    }
+}
+
+private extension NSLayoutConstraint {
+    func withPriority(_ p: UILayoutPriority) -> NSLayoutConstraint {
+        priority = p
+        return self
+    }
+}
+
+/// A wheel of colours: hue round it (red at the top, then yellow, green,
+/// blue clockwise) and strength out from its white middle. A tap adds the
+/// colour there as a dot; a tap on a dot takes it away. Sends
+/// .valueChanged with `tints` changed (sRGB, in the order added).
+final class TintWheel: UIControl {
+    var tints: [SIMD3<Float>] = [] {
+        didSet { setNeedsLayout() }
+    }
+    var maxTints = PieceGrid.maxTints
+    private let disc = UIImageView()
+    private var dots: [UIView] = []
+    private static let dotSide: CGFloat = 26
+    private var discSide: CGFloat = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        disc.isUserInteractionEnabled = false
+        addSubview(disc)
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped(_:))))
+        isAccessibilityElement = true
+        accessibilityLabel = "Tint wheel"
+        accessibilityHint = "Tap to add a tint; tap a dot to take it away."
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// The wheel's middle and its radius (view points), inset so a dot at
+    /// its edge shows whole.
+    private var middle: CGPoint { CGPoint(x: bounds.midX, y: bounds.midY) }
+    private var radius: CGFloat { max(min(bounds.width, bounds.height) / 2 - Self.dotSide / 2 - 4, 1) }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let r = radius
+        disc.frame = CGRect(x: middle.x - r, y: middle.y - r, width: 2 * r, height: 2 * r)
+        if discSide != 2 * r {
+            discSide = 2 * r
+            disc.image = Self.wheelImage(side: 2 * r, scale: traitCollection.displayScale)
+        }
+        while dots.count < tints.count {
+            let d = UIView()
+            d.isUserInteractionEnabled = false
+            d.layer.cornerRadius = Self.dotSide / 2
+            d.layer.borderWidth = 3
+            d.layer.borderColor = UIColor.white.cgColor
+            d.layer.shadowOpacity = 0.45
+            d.layer.shadowRadius = 2.5
+            d.layer.shadowOffset = .zero
+            addSubview(d)
+            dots.append(d)
+        }
+        while dots.count > tints.count { dots.removeLast().removeFromSuperview() }
+        for (d, t) in zip(dots, tints) {
+            let p = point(of: t)
+            d.frame = CGRect(x: p.x - Self.dotSide / 2, y: p.y - Self.dotSide / 2, width: Self.dotSide, height: Self.dotSide)
+            d.backgroundColor = UIColor(red: CGFloat(t.x), green: CGFloat(t.y), blue: CGFloat(t.z), alpha: 1)
+        }
+        accessibilityValue = tints.isEmpty ? "No tints" : "\(tints.count) tint\(tints.count == 1 ? "" : "s")"
+    }
+
+    /// The colour at a hue (turns from the top, clockwise) and strength.
+    static func color(hue: CGFloat, strength: CGFloat) -> SIMD3<Float> {
+        let c = PaperPresets.hueColor(hue)
+        let s = min(max(strength, 0), 1)
+        return SIMD3<Float>(Float(1 - s + s * c[0]), Float(1 - s + s * c[1]), Float(1 - s + s * c[2]))
+    }
+
+    /// Where a colour lies on the wheel: by its hue and saturation.
+    private func point(of t: SIMD3<Float>) -> CGPoint {
+        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(red: CGFloat(t.x), green: CGFloat(t.y), blue: CGFloat(t.z), alpha: 1)
+            .getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+        let angle = 2 * CGFloat.pi * h
+        return CGPoint(x: middle.x + sin(angle) * s * radius, y: middle.y - cos(angle) * s * radius)
+    }
+
+    @objc private func tapped(_ g: UITapGestureRecognizer) {
+        let p = g.location(in: self)
+        // On a dot: that tint goes.
+        var nearest: (Int, CGFloat)?
+        for (i, t) in tints.enumerated() {
+            let q = point(of: t)
+            let d = hypot(p.x - q.x, p.y - q.y)
+            if d <= Self.dotSide * 0.75, d < (nearest?.1 ?? .infinity) { nearest = (i, d) }
+        }
+        if let (i, _) = nearest {
+            tints.remove(at: i)
+            UISelectionFeedbackGenerator().selectionChanged()
+            sendActions(for: .valueChanged)
+            return
+        }
+        let dx = p.x - middle.x, dy = p.y - middle.y
+        let r = hypot(dx, dy)
+        guard r <= radius + Self.dotSide / 2 else { return }
+        guard tints.count < maxTints else {
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            return
+        }
+        var hue = atan2(dx, -dy) / (2 * .pi)
+        if hue < 0 { hue += 1 }
+        tints.append(Self.color(hue: hue, strength: r / radius))
+        UISelectionFeedbackGenerator().selectionChanged()
+        sendActions(for: .valueChanged)
+    }
+
+    /// The wheel's picture, `side` points across.
+    private static func wheelImage(side: CGFloat, scale: CGFloat) -> UIImage? {
+        let n = max(Int((side * scale).rounded()), 1)
+        var px = [UInt8](repeating: 0, count: n * n * 4)
+        let half = CGFloat(n) / 2
+        for y in 0..<n {
+            for x in 0..<n {
+                let dx = CGFloat(x) + 0.5 - half, dy = CGFloat(y) + 0.5 - half
+                let r = hypot(dx, dy)
+                // Smooth at its rim.
+                let cover = min(max(half - r + 0.5, 0), 1)
+                if cover <= 0 { continue }
+                var hue = atan2(dx, -dy) / (2 * .pi)
+                if hue < 0 { hue += 1 }
+                let c = color(hue: hue, strength: r / half)
+                let i = (y * n + x) * 4
+                // Premultiplied.
+                px[i] = UInt8((CGFloat(c.x) * cover * 255).rounded())
+                px[i + 1] = UInt8((CGFloat(c.y) * cover * 255).rounded())
+                px[i + 2] = UInt8((CGFloat(c.z) * cover * 255).rounded())
+                px[i + 3] = UInt8((cover * 255).rounded())
+            }
+        }
+        let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let provider = CGDataProvider(data: Data(px) as CFData),
+              let cg = CGImage(width: n, height: n, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: n * 4,
+                               space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                               provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        else { return nil }
+        return UIImage(cgImage: cg, scale: scale, orientation: .up)
+    }
+}
+
+/// The guide's menu: a button at the guide's top right corner and, when it
+/// is tapped, a panel with the guide's tint (none, or a hue), its opacity,
+/// Edit Guide and Release Guide. Everywhere else, touches go through to the
+/// canvas, which is drawn on as usual under the guide.
+final class GuideOverlay: UIView {
+    weak var renderer: Renderer?
+    var onEdit: (() -> Void)?
+    var onRelease: (() -> Void)?
+
+    private let menuButton = UIButton(type: .system)
+    private let panel = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+    private let noTint = UIButton(type: .system)
+    private let hues = HueStrip()
+    private let opacity = UISlider()
+    private let opacityValue = UILabel()
+    private var corners: [CGPoint] = []
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        var menu = UIButton.Configuration.filled()
+        menu.image = UIImage(systemName: "line.3.horizontal")
+        menu.cornerStyle = .capsule
+        menuButton.configuration = menu
+        menuButton.accessibilityLabel = "Guide"
+        menuButton.frame = CGRect(x: 0, y: 0, width: 36, height: 36)
+        menuButton.addAction(UIAction { [weak self] _ in self?.togglePanel() }, for: .touchUpInside)
+        addSubview(menuButton)
+        buildPanel()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
+    private func buildPanel() {
+        panel.layer.cornerRadius = 14
+        panel.clipsToBounds = true
+        panel.isHidden = true
+
+        var none = UIButton.Configuration.gray()
+        none.title = "None"
+        none.cornerStyle = .capsule
+        noTint.configuration = none
+        noTint.addAction(UIAction { [weak self] _ in self?.setTint(nil) }, for: .touchUpInside)
+        hues.accessibilityLabel = "Tint"
+        hues.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            self.setTint(self.hues.hue)
+        }, for: .valueChanged)
+        let tintLabel = Self.label("Tint")
+        let tintRow = UIStackView(arrangedSubviews: [tintLabel, noTint, hues])
+        tintRow.spacing = 10
+        tintRow.alignment = .center
+        hues.heightAnchor.constraint(equalToConstant: 28).isActive = true
+
+        opacity.minimumValue = 0.05
+        opacity.maximumValue = 1
+        opacity.accessibilityLabel = "Guide opacity"
+        opacity.addAction(UIAction { [weak self] _ in self?.opacitySlid() }, for: .valueChanged)
+        opacityValue.font = .monospacedDigitSystemFont(ofSize: 15, weight: .regular)
+        opacityValue.textAlignment = .right
+        opacityValue.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        let opacityRow = UIStackView(arrangedSubviews: [Self.label("Opacity"), opacity, opacityValue])
+        opacityRow.spacing = 10
+        opacityRow.alignment = .center
+
+        var edit = UIButton.Configuration.gray()
+        edit.title = "Edit Guide"
+        edit.cornerStyle = .capsule
+        let editButton = UIButton(configuration: edit)
+        editButton.addAction(UIAction { [weak self] _ in self?.closePanel(); self?.onEdit?() }, for: .touchUpInside)
+        var release = UIButton.Configuration.filled()
+        release.title = "Release Guide"
+        release.cornerStyle = .capsule
+        let releaseButton = UIButton(configuration: release)
+        releaseButton.addAction(UIAction { [weak self] _ in self?.closePanel(); self?.onRelease?() },
+                                for: .touchUpInside)
+        let buttons = UIStackView(arrangedSubviews: [editButton, releaseButton])
+        buttons.spacing = 12
+        buttons.distribution = .fillEqually
+
+        let column = UIStackView(arrangedSubviews: [tintRow, opacityRow, buttons])
+        column.axis = .vertical
+        column.spacing = 12
+        column.translatesAutoresizingMaskIntoConstraints = false
+        panel.contentView.addSubview(column)
+        NSLayoutConstraint.activate([
+            column.leadingAnchor.constraint(equalTo: panel.contentView.leadingAnchor, constant: 14),
+            column.trailingAnchor.constraint(equalTo: panel.contentView.trailingAnchor, constant: -14),
+            column.topAnchor.constraint(equalTo: panel.contentView.topAnchor, constant: 12),
+            column.bottomAnchor.constraint(equalTo: panel.contentView.bottomAnchor, constant: -12),
+        ])
+        addSubview(panel)
+    }
+
+    private static func label(_ text: String) -> UILabel {
+        let l = UILabel()
+        l.text = text
+        l.font = .preferredFont(forTextStyle: .subheadline)
+        l.widthAnchor.constraint(equalToConstant: 60).isActive = true
+        return l
+    }
+
+    private func setTint(_ hue: CGFloat?) {
+        if let h = hue {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
+            UIColor(hue: h, saturation: 1, brightness: 1, alpha: 1).getRed(&r, green: &g, blue: &b, alpha: nil)
+            renderer?.guideTint = SIMD3<Float>(Float(r), Float(g), Float(b))
+        } else {
+            renderer?.guideTint = nil
+        }
+        showValues()
+    }
+
+    private func opacitySlid() {
+        renderer?.guideOpacity = opacity.value
+        showValues()
+    }
+
+    private func showValues() {
+        let tinted = renderer?.guideTint != nil
+        hues.showsThumb = tinted
+        noTint.configuration?.baseForegroundColor = tinted ? nil : .white
+        noTint.configuration?.baseBackgroundColor = tinted ? nil : .tintColor
+        opacityValue.text = "\(Int((opacity.value * 100).rounded()))%"
+    }
+
+    private func togglePanel() {
+        if panel.isHidden {
+            opacity.value = renderer?.guideOpacity ?? opacity.value
+            if let t = renderer?.guideTint {
+                var h: CGFloat = 0
+                UIColor(red: CGFloat(t.x), green: CGFloat(t.y), blue: CGFloat(t.z), alpha: 1)
+                    .getHue(&h, saturation: nil, brightness: nil, alpha: nil)
+                hues.hue = h
+            }
+            showValues()
+            panel.isHidden = false
+            layoutPanel()
+        } else {
+            closePanel()
+        }
+    }
+
+    func closePanel() {
+        panel.isHidden = true
+    }
+
+    // Only the button and the open panel take touches; a touch anywhere
+    // else closes the panel and goes on to the canvas.
+    override func point(inside p: CGPoint, with event: UIEvent?) -> Bool {
+        guard !isHidden else { return false }
+        if !menuButton.isHidden, menuButton.frame.insetBy(dx: -6, dy: -6).contains(p) { return true }
+        if !panel.isHidden {
+            if panel.frame.contains(p) { return true }
+            DispatchQueue.main.async { [weak self] in self?.closePanel() }
+        }
+        return false
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        refresh()
+    }
+
+    /// Moves the button (and the panel with it) to where the guide now sits
+    /// on screen; hides them when there is no guide.
+    func refresh() {
+        corners = renderer?.guideCorners(scale: (superview ?? self).contentScaleFactor) ?? []
+        guard corners.count == 4 else {
+            menuButton.isHidden = true
+            closePanel()
+            return
+        }
+        menuButton.isHidden = false
+        // Off the top right corner, away from the centre, kept on screen.
+        let c = CGPoint(x: corners.map(\.x).reduce(0, +) / 4, y: corners.map(\.y).reduce(0, +) / 4)
+        let k = corners[1]
+        var n = CGPoint(x: k.x - c.x, y: k.y - c.y)
+        let len = hypot(n.x, n.y)
+        n = len > 0.01 ? CGPoint(x: n.x / len, y: n.y / len) : CGPoint(x: 0.7, y: -0.7)
+        let half = menuButton.bounds.width / 2
+        let area = bounds.inset(by: safeAreaInsets).insetBy(dx: half + 8, dy: half + 8)
+        var at = CGPoint(x: k.x + n.x * 26, y: k.y + n.y * 26)
+        if area.width > 0, area.height > 0 {
+            at.x = min(max(at.x, area.minX), area.maxX)
+            at.y = min(max(at.y, area.minY), area.maxY)
+        }
+        menuButton.center = at
+        if !panel.isHidden { layoutPanel() }
+    }
+
+    /// The panel hangs below the button (above it near the bottom), inside
+    /// the screen.
+    private func layoutPanel() {
+        let size = panel.systemLayoutSizeFitting(CGSize(width: 340, height: UIView.layoutFittingCompressedSize.height),
+                                                 withHorizontalFittingPriority: .required,
+                                                 verticalFittingPriority: .fittingSizeLevel)
+        let area = bounds.inset(by: safeAreaInsets).insetBy(dx: 12, dy: 12)
+        let b = menuButton.frame
+        var origin = CGPoint(x: b.maxX - size.width, y: b.maxY + 8)
+        if origin.y + size.height > area.maxY { origin.y = b.minY - 8 - size.height }
+        origin.x = min(max(origin.x, area.minX), max(area.minX, area.maxX - size.width))
+        origin.y = min(max(origin.y, area.minY), max(area.minY, area.maxY - size.height))
+        panel.frame = CGRect(origin: origin, size: size)
+    }
+}
+
+/// A strip of every hue, left to right; dragging along it picks one.
+final class HueStrip: UIControl {
+    var hue: CGFloat = 0 { didSet { setNeedsLayout() } }
+    var showsThumb = false { didSet { thumb.isHidden = !showsThumb } }
+    private let strip = CAGradientLayer()
+    private let thumb = CALayer()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        strip.startPoint = CGPoint(x: 0, y: 0.5)
+        strip.endPoint = CGPoint(x: 1, y: 0.5)
+        strip.colors = (0...6).map { UIColor(hue: CGFloat($0) / 6, saturation: 1, brightness: 1, alpha: 1).cgColor }
+        strip.cornerRadius = 6
+        layer.addSublayer(strip)
+        thumb.borderColor = UIColor.white.cgColor
+        thumb.borderWidth = 3
+        thumb.shadowOpacity = 0.4
+        thumb.shadowRadius = 2
+        thumb.shadowOffset = .zero
+        thumb.isHidden = true
+        layer.addSublayer(thumb)
+        widthAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        strip.frame = bounds.insetBy(dx: 0, dy: 4)
+        let d = bounds.height
+        thumb.frame = CGRect(x: hue * bounds.width - d / 2, y: 0, width: d, height: d)
+        thumb.cornerRadius = d / 2
+        thumb.backgroundColor = UIColor(hue: hue, saturation: 1, brightness: 1, alpha: 1).cgColor
+        CATransaction.commit()
+    }
+
+    private func pick(_ t: UITouch) {
+        hue = min(max(t.location(in: self).x / max(bounds.width, 1), 0), 0.999)
+        showsThumb = true
+        setNeedsLayout()
+        sendActions(for: .valueChanged)
+    }
+
+    override func beginTracking(_ t: UITouch, with event: UIEvent?) -> Bool {
+        pick(t)
+        return true
+    }
+
+    override func continueTracking(_ t: UITouch, with event: UIEvent?) -> Bool {
+        pick(t)
+        return true
+    }
+}
+
+/// The ruler's strip, drawn lying flat (RulerOverlay turns it): a pale
+/// blue fill, a blue outline, sixteenth-inch ticks along both edges and
+/// the inches numbered down the middle, out both ways from 0.
+final class RulerBand: UIView {
+    static let ink = UIColor(red: 0.16, green: 0.45, blue: 0.85, alpha: 1)
+    static let fill = UIColor(red: 0.62, green: 0.82, blue: 1.0, alpha: 0.32)
+    var pointsPerInch: CGFloat = 132 { didSet { setNeedsDisplay() } }
+    /// Where 0 sits, from the strip's middle along it (points).
+    var zeroOffset: CGFloat = 0 { didSet { if zeroOffset != oldValue { setNeedsDisplay() } } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        backgroundColor = .clear
+        contentMode = .redraw
+        isUserInteractionEnabled = false
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let g = UIGraphicsGetCurrentContext() else { return }
+        let b = bounds
+        g.setFillColor(Self.fill.cgColor)
+        g.fill(b)
+        g.setStrokeColor(Self.ink.cgColor)
+        g.setLineWidth(1)
+        g.stroke(b.insetBy(dx: 0.5, dy: 0.5))
+
+        let zero = b.midX + zeroOffset
+        let step = pointsPerInch / 16
+        let first = Int(((rect.minX - 2 - zero) / step).rounded(.down))
+        let last = Int(((rect.maxX + 2 - zero) / step).rounded(.up))
+        guard last >= first else { return }
+        let ticks = CGMutablePath()
+        for i in first...last {
+            let x = (zero + CGFloat(i) * step).rounded() + 0.25
+            let k = abs(i)
+            let len: CGFloat = k % 16 == 0 ? 24 : k % 8 == 0 ? 17 : k % 4 == 0 ? 12 : k % 2 == 0 ? 8 : 5
+            ticks.move(to: CGPoint(x: x, y: b.minY))
+            ticks.addLine(to: CGPoint(x: x, y: b.minY + len))
+            ticks.move(to: CGPoint(x: x, y: b.maxY))
+            ticks.addLine(to: CGPoint(x: x, y: b.maxY - len))
+        }
+        g.addPath(ticks)
+        g.setLineWidth(0.75)
+        g.strokePath()
+        // 0: a line across the strip.
+        if zero >= rect.minX - 1, zero <= rect.maxX + 1 {
+            g.move(to: CGPoint(x: zero, y: b.minY))
+            g.addLine(to: CGPoint(x: zero, y: b.maxY))
+            g.setLineWidth(1.25)
+            g.strokePath()
+        }
+        let font = UIFont.monospacedDigitSystemFont(ofSize: 15, weight: .medium)
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Self.ink]
+        for i in Int((CGFloat(first) / 16).rounded(.down))...Int((CGFloat(last) / 16).rounded(.up)) {
+            let x = zero + CGFloat(i) * pointsPerInch
+            let text = "\(abs(i))" as NSString
+            let size = text.size(withAttributes: attrs)
+            // Beside its tick (0's number sits right of its line).
+            let at = CGPoint(x: i == 0 ? x + 4 : x - size.width / 2, y: b.midY - size.height / 2)
+            guard at.x + size.width >= rect.minX, at.x <= rect.maxX else { continue }
+            text.draw(at: at, withAttributes: attrs)
+        }
+    }
+}
