@@ -45,7 +45,13 @@ struct LayerCoverage {
                 memcpy(o.baseAddress! + row * w, base + (y0 + row) * stride + x0, w)
             }
         }
-        self.init(x: x + x0, y: y + y0, width: w, height: h, bytes: out)
+        // Fields set here, not by self.init(...): an initializer that
+        // delegates must do so on every path, the early returns included.
+        self.x = x + x0
+        self.y = y + y0
+        self.width = w
+        self.height = h
+        self.bytes = out
     }
 }
 
