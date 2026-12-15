@@ -26,6 +26,8 @@ enum GroupAction {
     /// A group up or down the list.
     case shiftGroup(UUID, up: Bool)
     case delete(UUID)
+    /// A layer drawn onto the drawing layer under it, then gone.
+    case mergeDown(UUID)
 }
 
 final class ColorGroupsViewController: UIViewController, UITableViewDataSource, UITableViewDelegate,
@@ -228,9 +230,12 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
     func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath,
                    point: CGPoint) -> UIContextMenuConfiguration? {
         let l = layers(indexPath.section)[indexPath.row]
+        let mergeable = stack()?.mergeTarget(of: l.id) != nil
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             UIMenu(children: [
                 UIAction(title: "Rename…", image: UIImage(systemName: "pencil")) { _ in self?.rename(l.id, l.name) },
+                UIAction(title: "Merge Down", image: UIImage(systemName: "arrow.down.to.line"),
+                         attributes: mergeable ? [] : .disabled) { _ in self?.confirmMerge(l.id, l.name) },
                 UIAction(title: "Delete Layer", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
                     self?.onAction?(.delete(l.id))
                 },
@@ -315,6 +320,17 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
             let text = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespaces) ?? ""
             guard !text.isEmpty else { return }
             self?.onAction?(.rename(id, text))
+        })
+        present(alert, animated: true)
+    }
+
+    private func confirmMerge(_ id: UUID, _ name: String) {
+        let alert = UIAlertController(title: "Merge “\(name)” Down?",
+                                      message: "It is drawn onto the layer below at the canvas's resolution, and removed.",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Merge", style: .default) { [weak self] _ in
+            self?.onAction?(.mergeDown(id))
         })
         present(alert, animated: true)
     }

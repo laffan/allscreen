@@ -48,6 +48,11 @@ final class CanvasView: MTKView {
     /// barely moves) goes to `onFill` (view points) and draws nothing.
     var fillMode = false
     var onFill: ((CGPoint) -> Void)?
+    /// A picture layer (an image layer) is open: it is not painted on. A
+    /// tap of the Pencil, a finger or a mouse goes to `onLayerTap` (view
+    /// points), whatever the tool, and draws nothing.
+    var layerTapMode = false
+    var onLayerTap: ((CGPoint) -> Void)?
     private var fillStart: CGPoint?
     var onCut: (([CGPoint]) -> Void)?
     /// A stroke has begun on this canvas (the tool as it is now made it).
@@ -117,7 +122,9 @@ final class CanvasView: MTKView {
     }
 
     private func accepts(_ t: UITouch) -> Bool {
-        if stampMode || drawingDisabled { return false }
+        if drawingDisabled { return false }
+        if layerTapMode { return t.type == .pencil || t.type == .direct || t.type == .indirectPointer }
+        if stampMode { return false }
         #if targetEnvironment(simulator)
         return true
         #else
@@ -190,7 +197,7 @@ final class CanvasView: MTKView {
         if !moveMode && !cutMode, let r = renderer,
            !r.isInsideFrame(viewPoint: t.location(in: self), scale: contentScaleFactor) { return }
         activeTouch = t
-        if fillMode {
+        if fillMode || layerTapMode {
             fillStart = t.location(in: self)
             return
         }
@@ -240,7 +247,9 @@ final class CanvasView: MTKView {
             let p = t.location(in: self)
             fillStart = nil
             activeTouch = nil
-            if hypot(p.x - start.x, p.y - start.y) < 12 { onFill?(start) }
+            if hypot(p.x - start.x, p.y - start.y) < 12 {
+                if layerTapMode { onLayerTap?(start) } else { onFill?(start) }
+            }
             return
         }
         if let start = moveStart {
@@ -363,6 +372,9 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
     private let placeButton = PieceOverlay.iconButton("checkmark", label: "Place", filled: true)
     /// The piece is the guide, taken up to be moved (Edit Guide).
     private var editingGuide = false
+    /// The piece is a picture layer being moved, turned or scaled: Cancel
+    /// and Done alone, no crop, copies or tearing.
+    private var editingLayer = false
     /// Faint lines between Remove and the tools, and between the tools and
     /// Cancel and Place.
     private let leftDivider = PieceOverlay.divider()
@@ -968,7 +980,7 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         var kind: Panel?
         if tearing {
             kind = .tear
-        } else if editingGuide {
+        } else if editingGuide || editingLayer {
             kind = nil
         } else if renderer?.pieceStyle?.grid != nil {
             kind = .grid
@@ -1100,9 +1112,13 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
     /// For the guide taken up to be moved (`guide`), Cancel, Copy and
     /// Fill go; Remove deletes the guide, Guide (filled) holds it again (as
     /// a tap outside the frame does) and Place releases it onto the page.
-    func update(cut: Bool, copied: Bool, tearing: Bool, guide: Bool = false) {
+    func update(cut: Bool, copied: Bool, tearing: Bool, guide: Bool = false, layer: Bool = false) {
         editingGuide = guide
+        editingLayer = layer
         cancelButton.isHidden = guide
+        tearButton.isHidden = layer
+        guideButton.isHidden = layer
+        rightDivider.isHidden = layer
         copyButton.isHidden = !cut || guide
         cutButton.isHidden = !cut || guide
         cutButton.isEnabled = !tearing
@@ -1123,7 +1139,7 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         removeButton.configuration?.baseForegroundColor = .systemRed
         guideButton.accessibilityLabel = guide ? "Done" : "Create Guide"
         guideButton.toolTip = guideButton.accessibilityLabel
-        placeButton.accessibilityLabel = guide ? "Release Guide" : "Place"
+        placeButton.accessibilityLabel = guide ? "Release Guide" : layer ? "Done" : "Place"
         placeButton.toolTip = placeButton.accessibilityLabel
         tearButton.accessibilityLabel = tearing ? "Finish Tearing" : "Tear"
         tearButton.toolTip = tearButton.accessibilityLabel
@@ -1282,8 +1298,9 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         }
         handleLayer.path = handles
         // The repeat handles: off the copies' outer corners, away from the
-        // middle (the guide being moved has none, nor copies).
-        guard !editingGuide else {
+        // middle (the guide being moved has none, nor copies; nor has a
+        // picture layer).
+        guard !editingGuide && !editingLayer else {
             repeatHandles = []
             repeatLayer.path = nil
             meshLayer.path = nil

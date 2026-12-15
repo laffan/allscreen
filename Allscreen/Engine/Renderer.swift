@@ -1125,6 +1125,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         var isImage: Bool { if case .image = source { return true } else { return false } }
         /// Held as the guide, or taken from it to be moved (Edit Guide).
         var isGuide = false
+        /// A picture layer (see PictureLayers) floated to be moved, turned
+        /// or scaled: never placed on the canvas (the app keeps where it
+        /// was left), never cropped, torn or repeated.
+        var isLayer = false
         /// A guide made from cut marks: a picture of marks still on the
         /// page, so releasing it only takes it away.
         var guideOfMarks = false
@@ -1465,6 +1469,20 @@ final class Renderer: NSObject, MTKViewDelegate {
                                                                     2 * max(canvasWidth, canvasHeight))),
               let made = makeImagePiece(placed) else { return false }
         let p = made.piece
+        p.pose = fittedPose(size: p.size, atViewPoint: viewPoint, scale: scale)
+        p.pose = clampedPose(p.pose, for: p)
+        p.ready = true
+        piece = p
+        edits.append(.pieceImage(p, image: made.texture))
+        needsPresent = true
+        return true
+    }
+
+    /// Where a picture `size` pixels across first goes: fitted inside what
+    /// shows of the canvas (at most its own size), centred on `viewPoint`
+    /// (view points) when given, else on the middle of what shows. Its
+    /// scale is canvas pixels per pixel of the picture.
+    func fittedPose(size: SIMD2<Float>, atViewPoint viewPoint: CGPoint? = nil, scale: CGFloat = 1) -> PiecePose {
         // The visible part of the canvas, in canvas pixels.
         let m = displayMapping()
         let area = fitArea()
@@ -1472,15 +1490,56 @@ final class Renderer: NSObject, MTKViewDelegate {
         let hi = pointwiseMin((area.origin + area.size - m.offset) / m.scale,
                           SIMD2<Float>(Float(canvasWidth), Float(canvasHeight)))
         let seen = pointwiseMax(hi - lo, SIMD2<Float>(1, 1))
-        let fit = min(seen.x / p.size.x, seen.y / p.size.y) * 0.7
+        let fit = min(seen.x / max(size.x, 1), seen.y / max(size.y, 1)) * 0.7
         let center = viewPoint.map { canvasPoint(fromViewPoint: $0, scale: scale) } ?? (lo + hi) * 0.5
-        p.pose = PiecePose(center: center, scale: min(fit, 1), rotation: 0)
-        p.pose = clampedPose(p.pose, for: p)
+        return PiecePose(center: center, scale: min(fit, 1), rotation: 0)
+    }
+
+    /// Floats a picture layer (see PictureLayers) to be moved, turned and
+    /// scaled: `image` (its ink) shown `size` canvas pixels across, its
+    /// middle at `center`, turned `rotation`. It is never placed: the app
+    /// reads where it was left (layerPiecePlacement) and drops it.
+    @discardableResult
+    func beginLayerPiece(_ image: CGImage, center: SIMD2<Float>, size: SIMD2<Float>, rotation: Float,
+                         maxSide: Int = 4096) -> Bool {
+        guard replay == nil, canvasWidth > 0, piece == nil, moveShift == nil, size.x > 0, size.y > 0 else { return false }
+        if strokes.isActive { strokeEnded(nil) }
+        guard let placed = Renderer.placedImage(image, maxSide: min(maxSide, maxTextureSide)),
+              let made = makeImagePiece(placed) else { return false }
+        let p = made.piece
+        p.isLayer = true
+        p.pose = PiecePose(center: center, scale: size.x / p.size.x, rotation: rotation)
         p.ready = true
         piece = p
         edits.append(.pieceImage(p, image: made.texture))
         needsPresent = true
         return true
+    }
+
+    /// The floating picture layer's place: its middle and size in canvas
+    /// pixels, and its turn (nil when none floats).
+    var layerPiecePlacement: (center: SIMD2<Float>, size: SIMD2<Float>, rotation: Float)? {
+        guard let p = piece, p.ready, p.isLayer else { return nil }
+        return (p.pose.center, p.size * p.pose.scale, p.pose.rotation)
+    }
+
+    /// Merge Down: draws `image` onto the open layer as a pasted picture is
+    /// placed (one step Undo takes back), `size` canvas pixels across, its
+    /// middle at `center`, turned `rotation`. Kept at up to twice the
+    /// canvas's size, so the canvas gets all it can show.
+    @discardableResult
+    func placePicture(_ image: CGImage, center: SIMD2<Float>, size: SIMD2<Float>, rotation: Float) -> Bool {
+        finishPieceIfAny()
+        guard beginLayerPiece(image, center: center, size: size, rotation: rotation,
+                              maxSide: 2 * max(canvasWidth, canvasHeight)), let p = piece else { return false }
+        p.isLayer = false
+        commitPiece()
+        return true
+    }
+
+    /// Drops a floating piece that is not this one's to place.
+    private func finishPieceIfAny() {
+        if piece != nil { cancelPiece() }
     }
 
     /// Where the floating piece sits (nil when none floats).
@@ -1507,7 +1566,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// Recolours or repeats the floating piece (see PieceStyle); shown at
     /// once, applied when it is placed. Not for the guide being moved.
     func setPieceStyle(_ style: PieceStyle) {
-        guard let p = piece, p.ready, !p.isGuide else { return }
+        guard let p = piece, p.ready, !p.isGuide, !p.isLayer else { return }
         var s = style
         s.hue = s.hue.isFinite ? min(max(s.hue, -0.5), 0.5) : 0
         s.tint = s.tint.clamped(lowerBound: SIMD4<Float>(repeating: 0), upperBound: SIMD4<Float>(repeating: 1))
@@ -1641,7 +1700,10 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// what the frame turns and scales about.
     var pieceBoxShift: SIMD2<Float> { piece?.boxShift ?? .zero }
     /// The piece can be cropped (not the guide being moved).
-    var pieceCanCrop: Bool { piece.map { $0.ready && !$0.isGuide } ?? false }
+    var pieceCanCrop: Bool { piece.map { $0.ready && !$0.isGuide && !$0.isLayer } ?? false }
+
+    /// The floating piece is a picture layer being moved (see beginLayerPiece).
+    var pieceIsLayer: Bool { piece?.isLayer ?? false }
 
     /// The floating piece's frame (piece pixels: x0, y0, x1, y1): what the
     /// side handles move.
@@ -1996,7 +2058,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     /// Turns the tear tool on for the floating piece.
     func beginTearing() {
-        guard let p = piece, p.ready, tearing == nil else { return }
+        guard let p = piece, p.ready, !p.isLayer, tearing == nil else { return }
         if p.tear == nil { p.tear = untornTexture(for: p) }
         guard p.tear != nil else { return }
         tearing = TearSession()

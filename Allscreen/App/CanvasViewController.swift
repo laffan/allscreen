@@ -225,6 +225,17 @@ final class CanvasViewController: UIViewController {
     private var zoomGestures: [UIGestureRecognizer] = []
     /// A piece floats over the canvas with its frame shown.
     private var placing = false
+    /// The picture layer floating in the frame to be moved, turned or
+    /// scaled (see PictureLayers): its id, its ink and its own size in
+    /// pixels. Its picture is left out from under the canvas meanwhile.
+    private var layerTransform: (id: UUID, ink: CGImage, size: SIMD2<Float>)?
+    /// A picture layer put down whose picture is being drawn: its piece
+    /// stays up until the new picture is under the canvas.
+    private var layerPicturePending: UUID?
+    /// A picture layer just brought in: Cancel takes it out again.
+    private var newPictureLayer: UUID?
+    /// The last picture layer's ink read (a large picture takes a moment).
+    private var inkCache: (id: UUID, ink: CGImage)?
     /// The canvas's own finger gestures (pan, turn, undo), paused while a
     /// piece is placed.
     private var canvasGestures: [UIGestureRecognizer] = []
@@ -316,6 +327,7 @@ final class CanvasViewController: UIViewController {
         zoomGestures = [pan, twist]
         cv.onCut = { [weak self] outline in self?.cut(outline) }
         cv.onFill = { [weak self] p in self?.fill(at: p) }
+        cv.onLayerTap = { [weak self] _ in self?.beginLayerTransform() }
         cv.onStroke = { [weak self] in self?.strokeStarted() }
         pieceOverlay.renderer = r
         r.onPieceDone = { [weak self] in self?.pieceEnded() }
@@ -651,7 +663,9 @@ final class CanvasViewController: UIViewController {
             ]),
         ])
         let clear = UIAction(title: "Clear Layer", image: UIImage(systemName: "trash"),
-                             attributes: .destructive) { [weak self] _ in self?.clearTapped() }
+                             attributes: openPictureLayer == nil ? .destructive : [.destructive, .disabled]) { [weak self] _ in
+            self?.clearTapped()
+        }
         clear.subtitle = "This can't be undone."
         let paste = UIAction(title: "Paste Image", image: UIImage(systemName: "doc.on.clipboard"),
                              attributes: UIPasteboard.general.hasImages && editsEnabled ? [] : .disabled) { [weak self] _ in
@@ -1853,7 +1867,7 @@ final class CanvasViewController: UIViewController {
         canvasView?.fillMode = fill
         // The stamp takes the Pencil: it moves and prints the stamp.
         canvasView?.stampMode = stamp
-        stampOverlay.setActive(stamp)
+        stampOverlay.setActive(stamp && openPictureLayer == nil)
         // With the move or cut tool one finger drags or cuts, so only two
         // slide the page.
         panGesture?.minimumNumberOfTouches = move || cut || fill ? 2 : 1
@@ -1879,18 +1893,182 @@ final class CanvasViewController: UIViewController {
         }
     }
 
-    /// Floats an image (the clipboard's when nil) to be placed, centred on
-    /// `point` (canvas view points) when given.
+    /// Brings in an image (the clipboard's when nil) as an image layer of
+    /// its own over the open layer, kept at its own resolution (see
+    /// PictureLayers), and floats it to be placed: centred on `point`
+    /// (canvas view points) when given.
     private func placeImage(_ image: UIImage? = nil, at point: CGPoint? = nil) {
         guard let r = renderer, let cv = canvasView, editsEnabled, canvasShowing, presentedViewController == nil,
-              !cv.isDrawing, !r.isRedrawing else { return }
-        guard let picture = image ?? UIPasteboard.general.image, let cg = Self.uprightImage(picture) else { return }
+              !opening, !cv.isDrawing, !r.isRedrawing, currentStack != nil,
+              let picture = image ?? UIPasteboard.general.image else { return }
         finishPlacing(apply: true)
-        guard r.beginImage(cg, atViewPoint: point, scale: cv.contentScaleFactor) else {
-            showMessage("Can't Place Image", "This image could not be read.")
+        let scale = cv.contentScaleFactor
+        showBusy(0, "Importing")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let kept = PictureLayers.original(picture)
+            let ink = kept.flatMap { PictureLayers.ink(original: $0.png) }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.showBusy(nil, "")
+                guard let kept = kept, let ink = ink else {
+                    self.showMessage("Can't Place Image", "This image could not be read.")
+                    return
+                }
+                self.addImageLayer(kept.png, ink: ink, width: kept.width, height: kept.height,
+                                   at: point, scale: scale)
+            }
+        }
+    }
+
+    /// A new image layer of `original` over the open layer (in its
+    /// group), opened and floated in the frame to be placed.
+    private func addImageLayer(_ original: Data, ink: CGImage, width: Int, height: Int, at point: CGPoint?,
+                               scale: CGFloat) {
+        guard let r = renderer, !opening, editsEnabled, let s = currentStack else { return }
+        finishPlacing(apply: true)
+        autosave(force: true)
+        let open = r.latestDocument
+        let size = open.size, docScale = open.scale
+        let name = Self.unusedName("Image", in: s)
+        let pixels = SIMD2<Float>(Float(width), Float(height))
+        let pose = r.fittedPose(size: pixels, atViewPoint: point, scale: scale)
+        refreshLayerPicture { [weak self] in
+            guard let self = self, let r = self.renderer, !self.opening, let s = self.currentStack else { return }
+            let below = s.slot(of: r.latestDocument.id) ?? LayerSlot(folder: s.groups.first?.id, index: 0)
+            let doc = r.newDocument(scale: docScale, name: name, size: size)
+            let layer = ImageLayer(width: width, height: height,
+                                   placement: LayerPlacement(center: pose.center, scale: pose.scale, rotation: 0))
+            self.library.addImageLayer(doc, image: layer, original: original, to: s.id, at: below)
+            self.savedAt[doc.id] = doc.modified
+            self.inkCache = (doc.id, ink)
+            self.newPictureLayer = doc.id
+            self.afterLoad()
+            self.beginLayerTransform()
+        }
+    }
+
+    /// The open layer, if it is a picture layer (not painted on).
+    private var openPictureLayer: LayerNode? {
+        guard let r = renderer, let n = currentStack?.node(r.latestDocument.id), n.isPictureLayer else { return nil }
+        return n
+    }
+
+    /// The canvas takes a tap instead of a stroke while a picture layer is
+    /// open (and the stamp keeps away).
+    private func updateLayerTapMode() {
+        let picture = openPictureLayer != nil
+        canvasView?.layerTapMode = picture
+        stampOverlay.setActive(stampMode && !picture)
+    }
+
+    /// A picture layer's ink (see PictureLayers.ink), read in the
+    /// background; `done` runs on the main queue (nil if it can't be read).
+    private func readInk(_ id: UUID, done: @escaping (CGImage?) -> Void) {
+        if let c = inkCache, c.id == id { done(c.ink); return }
+        guard let node = library.stack(ofLayer: id)?.node(id), node.image != nil else { done(nil); return }
+        library.readImageOriginal(id) { data in
+            let ink = data.flatMap { PictureLayers.ink(original: $0) }
+            DispatchQueue.main.async { [weak self] in
+                if let ink = ink { self?.inkCache = (id, ink) }
+                done(ink)
+            }
+        }
+    }
+
+    /// The open picture layer floats in the frame, to be moved, turned or
+    /// scaled; Done (or a tap off it) puts it down there.
+    private func beginLayerTransform() {
+        guard let r = renderer, let cv = canvasView, editsEnabled, canvasShowing, !placing, !opening,
+              presentedViewController == nil, !cv.isDrawing, !r.isRedrawing, !r.isPlacing,
+              layerTransform == nil, layerPicturePending == nil,
+              let node = openPictureLayer, let place = node.placement, let size = node.pictureSize else { return }
+        let id = node.id
+        readInk(id) { [weak self] ink in
+            guard let self = self, let r = self.renderer, !self.placing, !r.isPlacing, self.layerTransform == nil,
+                  r.latestDocument.id == id, let ink = ink else { return }
+            guard r.beginLayerPiece(ink, center: place.middle, size: size * place.scale,
+                                    rotation: place.rotation) else { return }
+            self.layerTransform = (id, ink, size)
+            self.startPlacing()
+            // Its own picture comes out from under the piece.
+            self.applyLayers()
+        }
+    }
+
+    /// Done: the picture layer stays where it was left. Its picture is
+    /// drawn again from what it keeps (in the background); the piece
+    /// stays up until that is under the canvas.
+    private func commitLayerTransform() {
+        guard let lt = layerTransform, let r = renderer else { return }
+        layerTransform = nil
+        let isNew = newPictureLayer == lt.id
+        newPictureLayer = nil
+        guard let pl = r.layerPiecePlacement, var s = library.stack(ofLayer: lt.id),
+              let node = s.node(lt.id) else {
+            r.cancelPiece()
+            applyLayers()
             return
         }
-        startPlacing()
+        let placement = LayerPlacement(center: pl.center, scale: pl.size.x / max(lt.size.x, 1), rotation: pl.rotation)
+        layerPicturePending = lt.id
+        pieceEnded()
+        guard isNew || node.placement != placement else {
+            layerPicturePending = nil
+            applyLayers { [weak self] in self?.dropPendingLayerPiece() }
+            return
+        }
+        s.update(lt.id) { $0.placement = placement }
+        s.modified = Date()
+        library.writeStack(s)
+        let w = s.width, h = s.height
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let png = PictureLayers.picture(ink: lt.ink, size: lt.size, at: placement, width: w, height: h)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                let finish = { [weak self] in
+                    guard let self = self else { return }
+                    let waiting = self.layerPicturePending == lt.id
+                    if waiting { self.layerPicturePending = nil }
+                    self.applyLayers(thenThumbnail: true) { [weak self] in
+                        if waiting { self?.dropPendingLayerPiece() }
+                    }
+                }
+                guard let png = png else {
+                    self.showMessage("Can't Place Image", "Its picture could not be drawn.")
+                    finish()
+                    return
+                }
+                self.library.saveLayerPicture(lt.id, png: png, of: Date()) { [weak self] in
+                    self?.layersPanel?.forgetThumbnails()
+                    finish()
+                }
+            }
+        }
+    }
+
+    /// The picture layer's piece goes once its picture shows under the
+    /// canvas (unless another has floated since).
+    private func dropPendingLayerPiece() {
+        guard let r = renderer, r.pieceIsLayer, layerTransform == nil, !placing else { return }
+        r.cancelPiece()
+    }
+
+    /// Cancel: the picture layer stays where it was (one just brought in
+    /// goes again).
+    private func cancelLayerTransform() {
+        guard let lt = layerTransform else { return }
+        layerTransform = nil
+        if newPictureLayer == lt.id {
+            newPictureLayer = nil
+            renderer?.cancelPiece()
+            if let s = currentStack { deleteLayerRow(lt.id, of: s) }
+            return
+        }
+        pieceEnded()
+        applyLayers { [weak self] in
+            guard let r = self?.renderer, r.pieceIsLayer, self?.layerTransform == nil else { return }
+            r.cancelPiece()
+        }
     }
 
     private func startPlacing() {
@@ -1899,7 +2077,8 @@ final class CanvasViewController: UIViewController {
         updateCanvasGestures()
         guideOverlay.closePanel()
         pieceOverlay.reset()
-        pieceOverlay.update(cut: r.pieceIsCut, copied: r.pieceIsCopied, tearing: false, guide: r.pieceIsGuide)
+        pieceOverlay.update(cut: r.pieceIsCut, copied: r.pieceIsCopied, tearing: false, guide: r.pieceIsGuide,
+                            layer: r.pieceIsLayer)
         pieceOverlay.isHidden = false
         pieceOverlay.refresh()
     }
@@ -1982,6 +2161,16 @@ final class CanvasViewController: UIViewController {
     /// Places the floating piece (`apply`) or drops it. The guide, taken up
     /// to be moved, is held as the guide again either way.
     private func finishPlacing(apply: Bool) {
+        if layerTransform != nil {
+            if apply { commitLayerTransform() } else { cancelLayerTransform() }
+            return
+        }
+        // A picture layer's piece still up while its picture is drawn: it
+        // goes now (the picture follows). It is never placed on a canvas.
+        if let r = renderer, r.pieceIsLayer {
+            layerPicturePending = nil
+            r.cancelPiece()
+        }
         if let r = renderer, r.isPlacing {
             if r.pieceIsGuide {
                 r.makeGuide { _ in }
@@ -2027,6 +2216,18 @@ final class CanvasViewController: UIViewController {
     /// The piece is down (or dropped): the frame goes and the canvas's
     /// gestures come back.
     private func pieceEnded() {
+        // The renderer dropped a picture layer's piece itself (Undo past
+        // its first move): the layer stays where it was, or, just brought
+        // in, goes again.
+        if let lt = layerTransform, renderer?.pieceIsLayer != true {
+            layerTransform = nil
+            if newPictureLayer == lt.id {
+                newPictureLayer = nil
+                if let s = currentStack { deleteLayerRow(lt.id, of: s) }
+            } else {
+                applyLayers()
+            }
+        }
         guard placing else { return }
         placing = false
         updateCanvasGestures()
@@ -2288,6 +2489,7 @@ final class CanvasViewController: UIViewController {
         updateDryTimeControl()
         updateCanvasInsets()
         refreshLayersButton()
+        updateLayerTapMode()
         applyLayers()
     }
 
@@ -2851,8 +3053,8 @@ final class CanvasViewController: UIViewController {
     /// the project's canvas colour. The other layers' pictures are
     /// flattened in the background; `thenThumbnail` saves the project's
     /// thumbnail once they show.
-    private func applyLayers(thenThumbnail: Bool = false) {
-        guard let r = renderer else { return }
+    private func applyLayers(thenThumbnail: Bool = false, then done: (() -> Void)? = nil) {
+        guard let r = renderer else { done?(); return }
         let doc = r.latestDocument
         layersGeneration += 1
         let generation = layersGeneration
@@ -2860,6 +3062,7 @@ final class CanvasViewController: UIViewController {
             r.setLayers(under: nil, over: nil, width: 0, height: 0)
             r.inkColor = SIMD3<Float>(0, 0, 0)
             r.canvasColor = SIMD3<Float>(1, 1, 1)
+            done?()
             return
         }
         r.inkColor = s.inkColor(of: doc.id)
@@ -2871,7 +3074,11 @@ final class CanvasViewController: UIViewController {
         }
         let openShown = order.first { $0.id == doc.id }
         let at = order.firstIndex { $0.id == doc.id } ?? order.count
-        let below = order[..<at].filter { $0.shown }
+        // An open picture layer is not drawn live: its picture goes under
+        // the (empty) canvas, unless it floats in the frame.
+        let ownPicture = s.node(doc.id)?.isPictureLayer == true && layerTransform?.id != doc.id
+            && layerPicturePending != doc.id
+        let below = order[..<(ownPicture ? min(at + 1, order.count) : at)].filter { $0.shown }
         let above = order[min(at + 1, order.count)...].filter { $0.shown }
         let opacity = openShown.map { $0.shown ? $0.opacity : 0 } ?? 0
         let size = doc.canvasSize
@@ -2883,6 +3090,7 @@ final class CanvasViewController: UIViewController {
             }
             let under = flat(below), over = flat(above)
             DispatchQueue.main.async {
+                defer { done?() }
                 guard let self = self, let r = self.renderer, generation == self.layersGeneration,
                       r.latestDocument.id == doc.id else { return }
                 r.setLayers(under: under, over: over, width: size.width, height: size.height, opacity: opacity)
@@ -2914,6 +3122,9 @@ final class CanvasViewController: UIViewController {
         guard let r = renderer, !r.isRedrawing, !r.hasPendingLoad else { done(); return }
         let doc = r.document
         guard let s = library.stack(ofLayer: doc.id), library.contains(doc.id) else { done(); return }
+        // A picture layer's picture is drawn from what it keeps, not from
+        // its (empty) drawing.
+        if s.node(doc.id)?.isPictureLayer == true { done(); return }
         let version = doc.modified
         if let at = s.pictureOf[doc.id], at >= version { done(); return }
         r.export(transparent: true) { [weak self] data in
@@ -2934,8 +3145,11 @@ final class CanvasViewController: UIViewController {
         let open = r.latestDocument.id
         switch action {
         case .open(let id):
+            // A picture layer, once open, floats when the canvas is tapped.
             guard id != open, !opening else { return }
             openDocument(id)
+        case .mergeDown(let id):
+            mergeDown(id)
         case .newLayer(let group):
             addLayer(in: group)
         case .newGroup:
@@ -3029,6 +3243,64 @@ final class CanvasViewController: UIViewController {
             self.library.addLayer(doc, to: s.id, at: slot)
             self.savedAt[doc.id] = doc.modified
             self.afterLoad()
+        }
+    }
+
+    /// Merge Down (confirmed in the list): the layer's ink is drawn onto
+    /// the drawing layer under it (LayerStack.mergeTarget) as a placed
+    /// picture, at the canvas's resolution, and the layer goes. A picture
+    /// layer is drawn where it sits; a drawing layer from its picture. The
+    /// layer under it opens; Undo there takes the marks back off it.
+    private func mergeDown(_ id: UUID) {
+        guard renderer != nil, !opening else { return }
+        // A picture layer being moved is put down first (where it is left).
+        finishPlacing(apply: true)
+        guard let r = renderer, let s = currentStack, let node = s.node(id), !node.isFolder,
+              let target = s.mergeTarget(of: id) else { return }
+        let canvas = SIMD2<Float>(Float(s.width), Float(s.height))
+        let size: SIMD2<Float>, place: LayerPlacement
+        if let p = node.placement, let own = node.pictureSize {
+            size = own * p.scale
+            place = p
+        } else {
+            size = canvas
+            place = LayerPlacement(center: canvas * 0.5, scale: 1, rotation: 0)
+        }
+        let picture = node.isPictureLayer
+        let project = s.id
+        func drop() {
+            guard library.stack(project)?.node(id) != nil else { return }
+            canvasSavedAt[id] = nil
+            canvasSavedWet.remove(id)
+            if inkCache?.id == id { inkCache = nil }
+            library.deleteRow(id, of: project)
+            refreshLayersButton()
+            applyLayers(thenThumbnail: true)
+        }
+        func draw(_ ink: CGImage?) {
+            guard let r = renderer, r.latestDocument.id == target else { return }
+            if let ink = ink, !r.placePicture(ink, center: place.middle, size: size, rotation: place.rotation) {
+                showMessage("Can't Merge Down", "The layer could not be drawn onto the one below.")
+                return
+            }
+            drop()
+        }
+        let merge = { [weak self] in
+            guard let self = self else { return }
+            if picture {
+                self.readInk(id) { ink in draw(ink) }
+            } else {
+                // Its picture, written as it was left (an empty layer has none).
+                self.library.readLayerPictures([id]) { pictures in
+                    DispatchQueue.main.async { draw(pictures[id]) }
+                }
+            }
+        }
+        if r.latestDocument.id == target {
+            merge()
+        } else {
+            afterOpen = merge
+            openDocument(target)
         }
     }
 

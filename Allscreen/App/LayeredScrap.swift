@@ -36,6 +36,9 @@ struct LayerNode: Codable, Equatable {
     /// A colour group (a folder at the top level): the colour its layers
     /// print in, sRGB 0...1.
     var color: [Float]? = nil
+    /// An image layer: the picture it keeps and where it sits (see
+    /// PictureLayers); nil for a layer painted on.
+    var image: ImageLayer? = nil
 }
 
 /// Where a row sits: in a folder (nil: at the top level), at an index of

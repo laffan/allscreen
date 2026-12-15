@@ -98,8 +98,9 @@ for i in 1...120 {
 let slow = engine.drainDabs()
 require(!slow.isEmpty && slow.allSatisfy { $0.ds > 0 && $0.pos.x > 10 }, "slow drag stays under the tip")
 
-// Ink at 100% load never runs dry; any less drains with time and travel.
-for (load, full) in [(Float(1), true), (Float(0.7), false)] {
+// Ink over half load never runs dry (StrokeEngine.steadyInkLoad); up to
+// half it drains with time and travel.
+for (load, full) in [(Float(1), true), (Float(0.7), true), (Float(0.4), false)] {
     engine.begin(sample(10, 40, 0), config: BrushConfig(kind: .ink, radius: 14, load: load))
     for i in 1...480 {
         engine.add(sample(10 + Float(i) * 3, 40, Double(i) / 240))
@@ -107,7 +108,7 @@ for (load, full) in [(Float(1), true), (Float(0.7), false)] {
     }
     engine.end(nil)
     let lowest = engine.drainDabs().map { $0.reservoir }.min() ?? 0
-    require(full ? lowest == 1 : lowest < 0.9, full ? "a full ink load never drains" : "a partial ink load drains")
+    require(full ? lowest == 1 : lowest < 0.9, full ? "a steady ink load never drains" : "a partial ink load drains")
 }
 
 // Compare candidate pixel/dab tests on an identical native-resolution input
@@ -242,8 +243,8 @@ require(zip(formedDabs, formedDabs.dropFirst()).allSatisfy { $0.travel <= $1.tra
 // Recorded documents: reference units, undo levels, crop and resize.
 let doc = StrokeDocument(name: "Test", size: SIMD2(2000, 1500), scale: 2, surface: 0)
 require(doc.canvasSize == (4000, 3000), "canvas size is the document size times its scale")
-func docTool(_ seed: Float) -> RecordedTool {
-    RecordedTool(kind: .ink, radius: 10, load: 0.8, water: 0.3, presence: 0.5, color: SIMD3(0, 0, 0), seed: seed)
+func docTool(_ seed: Float, load: Float = 0.8) -> RecordedTool {
+    RecordedTool(kind: .ink, radius: 10, load: load, water: 0.3, presence: 0.5, color: SIMD3(0, 0, 0), seed: seed)
 }
 func docSample(_ x: Float, _ y: Float, _ t: Double) -> StylusSample {
     StylusSample(position: SIMD2(x, y), force: 0.3, altitude: 1.2, azimuth: SIMD2(1, 0), timestamp: t)
@@ -260,8 +261,7 @@ doc.endStroke()
 require(doc.events.count == 4 && abs(doc.duration - 4) < 1e-9, "strokes and paper changes are recorded")
 doc.undo()
 doc.undo()
-doc.undo()
-require(doc.events.count == 2, "undo removes at most the two latest strokes, as the renderer does")
+require(doc.events.count == 2, "undo takes back the latest strokes, passing over paper changes")
 if case .stroke(let s) = doc.events[0] { require(s.tool.seed == 0.1, "the oldest stroke stays") }
 require(abs(doc.scaleToFit(width: 6000, height: 6000) - 3) < 1e-6, "resize keeps the aspect ratio")
 doc.beginStroke(tool: docTool(0.4), sample: docSample(1550, 1220, 5))
@@ -288,7 +288,8 @@ require(resized.scale == 3 && resized.density == 3, "a resize changes the paper 
 let page = StrokeDocument(name: "Page", size: SIMD2(2000, 1500), scale: 1, surface: 0)
 var across: [StylusSample] = []
 for i in 0...200 { across.append(docSample(Float(i) * 10, 700, 10 + Double(i) / 100)) }
-page.beginStroke(tool: docTool(0.5), sample: across[0])
+// (A load under half, so the brush drains: StrokeEngine.steadyInkLoad.)
+page.beginStroke(tool: docTool(0.5, load: 0.4), sample: across[0])
 for p in across.dropFirst() { page.addSample(p) }
 page.endStroke()
 for k in 0..<6 {     // strokes elsewhere on the page

@@ -170,6 +170,30 @@ final class DocumentLibrary {
         writeStack(s)
     }
 
+    /// An image layer (see PictureLayers): its drawing (empty: it is not
+    /// painted on) and the picture it keeps, `original`, in `slot`.
+    func addImageLayer(_ doc: StrokeDocument, image: ImageLayer, original: Data, to stackID: UUID,
+                       at slot: LayerSlot) {
+        guard var s = stack(stackID) else { return }
+        s.insert(LayerNode(id: doc.id, name: doc.name, isFolder: false, image: image), at: slot)
+        s.current = doc.id
+        s.modified = Date()
+        save(doc)
+        writeStack(s)
+        let target = url(doc.id, "image")
+        queue.async { try? original.write(to: target, options: .atomic) }
+    }
+
+    /// The picture an image layer keeps, read once the writes queued so far
+    /// are done; `then` runs on a background queue.
+    func readImageOriginal(_ id: UUID, then work: @escaping (Data?) -> Void) {
+        let file = url(id, "image")
+        queue.async {
+            let data = try? Data(contentsOf: file)
+            DispatchQueue.global(qos: .userInitiated).async { work(data) }
+        }
+    }
+
     /// Takes a row out of a layered scrap: a layer's drawing and picture,
     /// or a folder with all it holds. The scrap keeps at least one layer
     /// (the caller checks).
@@ -189,8 +213,11 @@ final class DocumentLibrary {
 
     private func deleteLayerFiles(_ id: UUID) {
         delete(id)
-        let picture = layerPictureURL(id)
-        queue.async { try? FileManager.default.removeItem(at: picture) }
+        let picture = layerPictureURL(id), original = url(id, "image")
+        queue.async {
+            try? FileManager.default.removeItem(at: picture)
+            try? FileManager.default.removeItem(at: original)
+        }
     }
 
     /// Renames a row; a layer's drawing takes the name too.
@@ -595,7 +622,7 @@ final class DocumentLibrary {
             let fm = FileManager.default
             var ok = true
             for (from, to) in files {
-                for ext in ["carnet", "jpg", "canvas", "layer.png"] {
+                for ext in ["carnet", "jpg", "canvas", "layer.png", "image"] {
                     let a = folder.appendingPathComponent("\(from.uuidString).\(ext)")
                     let b = folder.appendingPathComponent("\(to.uuidString).\(ext)")
                     guard fm.fileExists(atPath: a.path) else { continue }

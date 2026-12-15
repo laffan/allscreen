@@ -32,6 +32,7 @@
 		E4D03503460F611A537D1DC2 /* ColorGroupsPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71709E2D2D99533C11101524 /* ColorGroupsPanel.swift */; };
 		BD2227CD04EE002C4FB06F5F /* ProjectBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8D3E607C974604501CBA43E /* ProjectBrowser.swift */; };
 		1636E7FA868615C970AC8736 /* NewProject.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD8797A343B00626819AF068 /* NewProject.swift */; };
+		B97125584EB61C4DD8BC5FFF /* PictureLayers.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1FB7844BFFAB09A191F3757 /* PictureLayers.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -67,6 +68,7 @@
 		71709E2D2D99533C11101524 /* ColorGroupsPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ColorGroupsPanel.swift"; sourceTree = "<group>"; };
 		B8D3E607C974604501CBA43E /* ProjectBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ProjectBrowser.swift"; sourceTree = "<group>"; };
 		AD8797A343B00626819AF068 /* NewProject.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NewProject.swift"; sourceTree = "<group>"; };
+		F1FB7844BFFAB09A191F3757 /* PictureLayers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PictureLayers.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -126,6 +128,7 @@
 				71709E2D2D99533C11101524 /* ColorGroupsPanel.swift */,
 				B8D3E607C974604501CBA43E /* ProjectBrowser.swift */,
 				AD8797A343B00626819AF068 /* NewProject.swift */,
+				F1FB7844BFFAB09A191F3757 /* PictureLayers.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -251,6 +254,7 @@
 				E4D03503460F611A537D1DC2 /* ColorGroupsPanel.swift in Sources */,
 				BD2227CD04EE002C4FB06F5F /* ProjectBrowser.swift in Sources */,
 				1636E7FA868615C970AC8736 /* NewProject.swift in Sources */,
+				B97125584EB61C4DD8BC5FFF /* PictureLayers.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
