@@ -1,4 +1,4 @@
-# Verification harness for the Carnet paint engine (Linux, clang + Swift).
+# Verification harness for the Allscreen (Carnet) paint engine (Linux, clang + Swift).
 #
 #   make check     strict syntax/type check of Kernels.metal against a mock
 #                  metal_stdlib (catches C++-level mistakes, not Metal-only rules)
@@ -13,7 +13,7 @@
 
 SWIFTC   ?= swiftc
 CXX      := clang++
-SHADERS  := ../Carnet/Shaders
+SHADERS  := ../Allscreen/Shaders
 CXXFLAGS := -std=c++17 -O2 -fopenmp -DCARNET_HARNESS -flax-vector-conversions=none \
             -Wall -Wextra -Wno-unused-parameter -I. -I$(SHADERS)
 BUILD    := build
@@ -30,8 +30,8 @@ $(BUILD):
 $(BUILD)/run: run.cpp engine.cpp engine.h $(SHADERS)/CarnetCore.h $(SHADERS)/CarnetCompat.h $(SHADERS)/CarnetTypes.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) run.cpp engine.cpp -o $@
 
-$(BUILD)/strokegen: strokegen/main.swift ../Carnet/Engine/StrokeEngine.swift ../Carnet/Engine/StrokeDocument.swift | $(BUILD)
-	$(SWIFTC) -O ../Carnet/Engine/StrokeEngine.swift ../Carnet/Engine/StrokeDocument.swift strokegen/main.swift -o $@
+$(BUILD)/strokegen: strokegen/main.swift ../Allscreen/Engine/StrokeEngine.swift ../Allscreen/Engine/StrokeDocument.swift | $(BUILD)
+	$(SWIFTC) -O ../Allscreen/Engine/StrokeEngine.swift ../Allscreen/Engine/StrokeDocument.swift strokegen/main.swift -o $@
 
 check:
 	$(CXX) -std=c++17 -fsyntax-only -x c++ -D__METAL_VERSION__=300 -flax-vector-conversions=none \
@@ -52,8 +52,8 @@ $(BUILD)/erase_test: erase_test.cpp engine.cpp engine.h $(SHADERS)/CarnetCore.h 
 $(BUILD)/place_test: place_test.cpp engine.cpp engine.h $(SHADERS)/CarnetCore.h $(SHADERS)/CarnetCompat.h $(SHADERS)/CarnetTypes.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) place_test.cpp engine.cpp -o $@
 
-STROKE_TEST_SRC := ../Carnet/Engine/StrokeEngine.swift ../Carnet/Engine/CanvasTiles.swift \
-                   ../Carnet/Engine/ImageExport.swift ../Carnet/Engine/StrokeDocument.swift
+STROKE_TEST_SRC := ../Allscreen/Engine/StrokeEngine.swift ../Allscreen/Engine/CanvasTiles.swift \
+                   ../Allscreen/Engine/ImageExport.swift ../Allscreen/Engine/StrokeDocument.swift
 
 $(BUILD)/pencil_preview: pencil_preview.cpp engine.cpp engine.h $(SHADERS)/CarnetCore.h $(SHADERS)/CarnetCompat.h $(SHADERS)/CarnetTypes.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) pencil_preview.cpp engine.cpp -o $@
@@ -83,16 +83,16 @@ $(BUILD)/stroke_test: stroke_test/main.swift $(STROKE_TEST_SRC) | $(BUILD)
 $(BUILD)/style_test: style_test/main.swift $(STROKE_TEST_SRC) | $(BUILD)
 	$(SWIFTC) -O $(STROKE_TEST_SRC) style_test/main.swift -o $@
 
-PSD_SRC := ../Carnet/Engine/PSDCodec.c ../Carnet/Engine/PSDCodec.h
+PSD_SRC := ../Allscreen/Engine/PSDCodec.c ../Allscreen/Engine/PSDCodec.h
 
 # The PSD reader and writer, with the address and undefined-behaviour
 # sanitizers where the compiler has them (gcc does here; clang's runtime
 # may be missing).
 $(BUILD)/psd_test: psd_test/main.c $(PSD_SRC) | $(BUILD)
 	gcc -std=gnu11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Wno-unused-parameter \
-	    -I../Carnet/Engine ../Carnet/Engine/PSDCodec.c psd_test/main.c -lz -lm -o $@ 2>/dev/null || \
+	    -I../Allscreen/Engine ../Allscreen/Engine/PSDCodec.c psd_test/main.c -lz -lm -o $@ 2>/dev/null || \
 	clang -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter \
-	    -I../Carnet/Engine ../Carnet/Engine/PSDCodec.c psd_test/main.c -lz -lm -o $@
+	    -I../Allscreen/Engine ../Allscreen/Engine/PSDCodec.c psd_test/main.c -lz -lm -o $@
 
 psd: $(BUILD)/psd_test
 	$(BUILD)/psd_test

@@ -376,7 +376,7 @@ enum LayerPictures {
 
 // MARK: - PSD files
 
-/// A Photoshop file as Carnet takes it in: rows of layers, top first.
+/// A Photoshop file as Allscreen takes it in: rows of layers, top first.
 struct PSDPicture {
     struct Row {
         var name: String

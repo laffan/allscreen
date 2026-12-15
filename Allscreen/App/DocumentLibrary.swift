@@ -4,9 +4,8 @@
 // scraps. A notebook is a list of pages of one size; a scrap is a single
 // drawing of any size. Every drawing (a page or a scrap) is four files in
 // Application Support/Drawings, named by its id:
-//   <id>.carnet the recorded strokes (StrokeDocument.encoded); drawings
-//               saved before the app was renamed from Splat have <id>.splat,
-//               renamed to <id>.carnet when the library opens
+//   <id>.carnet the recorded strokes (StrokeDocument.encoded; the
+//               extension is the engine's, shared with Carnet)
 //   <id>.json   name, canvas size and last edit, so the list opens
 //               without reading the strokes
 //   <id>.jpg    a thumbnail of the canvas
@@ -104,8 +103,8 @@ final class DocumentLibrary {
     private var order: [UUID] = []
 
     private let folder: URL
-    private let queue = DispatchQueue(label: "io.natelaffan.carnetpaint.documents", qos: .utility)
-    private let canvasQueue = DispatchQueue(label: "io.natelaffan.carnetpaint.documents.canvas", qos: .utility)
+    private let queue = DispatchQueue(label: "io.natelaffan.allscreen.documents", qos: .utility)
+    private let canvasQueue = DispatchQueue(label: "io.natelaffan.allscreen.documents.canvas", qos: .utility)
     private(set) var entries: [Entry] = []
 
     init() {
@@ -114,24 +113,10 @@ final class DocumentLibrary {
             ?? FileManager.default.temporaryDirectory
         folder = base.appendingPathComponent("Drawings", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        Self.renameLegacyStrokes(in: folder)
         if let data = try? Data(contentsOf: orderURL), let ids = try? JSONDecoder().decode([UUID].self, from: data) {
             order = ids
         }
         reload()
-    }
-
-    /// Drawings saved while the app was called Splat keep their strokes in
-    /// <id>.splat. Each is renamed to <id>.carnet (the file inside is the
-    /// same format), unless a .carnet for that id is already there.
-    private static func renameLegacyStrokes(in folder: URL) {
-        let fm = FileManager.default
-        let files = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        for old in files where old.pathExtension == "splat" {
-            let new = old.deletingPathExtension().appendingPathExtension("carnet")
-            guard !fm.fileExists(atPath: new.path) else { continue }
-            try? fm.moveItem(at: old, to: new)
-        }
     }
 
     private var orderURL: URL { folder.appendingPathComponent("order.json") }

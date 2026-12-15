@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<!-- Merged with the keys Xcode generates (GENERATE_INFOPLIST_FILE).
-	     These tell iPadOS that Carnet opens Photoshop files, so it shows
+	     These tell iPadOS that Allscreen opens Photoshop files, so it shows
 	     in the share sheet and in Files' Share and Open In. -->
 	<key>CFBundleDocumentTypes</key>
 	<array>
@@ -46,7 +46,7 @@
 			</dict>
 		</dict>
 	</array>
-	<!-- Carnet takes a copy (into Documents/Inbox) rather than editing the
+	<!-- Allscreen takes a copy (into Documents/Inbox) rather than editing the
 	     file where it is. -->
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<false/>

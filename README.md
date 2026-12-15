@@ -1,3 +1,7 @@
+# Allscreen
+
+A drawing and layout app for preparing screen-print designs on iPad, forked from [Carnet](https://github.com/laffan/carnet). The text below is still Carnet's and is being rewritten as the fork changes.
+
 # Carnet
 
 An iPad painting engine (Swift + Metal) aiming for the tactile realism of Art Set 4's dry and wet media and Fresco's live oils. This first pass covers the engine only:

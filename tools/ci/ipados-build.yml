@@ -1,0 +1,36 @@
+name: iPadOS build
+
+# To use: copy this file to .github/workflows/ (it could not be pushed from
+# the session that wrote it, which lacked GitHub's workflow permission).
+
+on:
+  push:
+    branches: [main, 'claude/**']
+    paths:
+      - 'Allscreen/**'
+      - 'Allscreen.xcodeproj/**'
+      - '.github/workflows/ipados-build.yml'
+  pull_request:
+    paths:
+      - 'Allscreen/**'
+      - 'Allscreen.xcodeproj/**'
+      - '.github/workflows/ipados-build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile the app and its Metal library for iPad
+        run: |
+          set -o pipefail
+          xcodebuild -project Allscreen.xcodeproj -scheme Allscreen -configuration Release \
+            -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build.log
+      - name: List compiler errors
+        if: failure()
+        run: grep -E "error:|warning: unre|fatal" build.log | sort -u | head -200

@@ -11,7 +11,7 @@ final class FrameMetrics {
     // Pen-down times follow edits on the main thread until a drawable is
     // presented. Timing aggregation runs off the input and Metal callbacks.
     var touchdowns: [Double] = []
-    private let queue = DispatchQueue(label: "io.natelaffan.carnetpaint.frame-metrics")
+    private let queue = DispatchQueue(label: "io.natelaffan.allscreen.frame-metrics")
     private var cpu: [Double] = [], gpu: [Double] = [], firstMark: [Double] = []
     private var busy = 0, peakBytes = 0
     private var reportPending = false
@@ -59,7 +59,7 @@ final class FrameMetrics {
                 func percentile(_ p: Double) -> Double { sorted[Int(ceil(p * Double(sorted.count))) - 1] }
                 return String(format: "%.2f/%.2f ms", percentile(0.5), percentile(0.95))
             }
-            print("Carnet profile | \(self.cpu.count) submissions | p50/p95 CPU encode \(percentiles(self.cpu))" +
+            print("Allscreen profile | \(self.cpu.count) submissions | p50/p95 CPU encode \(percentiles(self.cpu))" +
                   " | GPU \(percentiles(self.gpu)) | first mark \(percentiles(self.firstMark)) (\(self.firstMark.count) touches)" +
                   " | GPU-busy refreshes \(self.busy) | peak Metal allocation \(self.peakBytes / 1048576) MiB")
             self.cpu.removeAll(keepingCapacity: true)

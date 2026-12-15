@@ -1,16 +1,16 @@
-// CarnetApp.swift
+// AllscreenApp.swift
 
 import SwiftUI
 
 @main
-struct CarnetApp: App {
+struct AllscreenApp: App {
     var body: some Scene {
         WindowGroup {
             CanvasContainer()
                 .ignoresSafeArea()
                 .statusBarHidden(true)
                 .persistentSystemOverlays(.hidden)
-                // A Photoshop file sent to Carnet (share sheet, Files).
+                // A Photoshop file sent to Allscreen (share sheet, Files).
                 .onOpenURL { IncomingFiles.receive($0) }
         }
     }
@@ -26,7 +26,7 @@ struct CanvasContainer: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: CanvasViewController, context: Context) {}
 }
 
-/// Files handed to Carnet by other apps, kept until the canvas controller
+/// Files handed to Allscreen by other apps, kept until the canvas controller
 /// is ready for them (a file can arrive at launch, before it exists).
 ///
 /// Each is copied at once, while the URL iPadOS handed over is still good,
@@ -34,7 +34,7 @@ struct CanvasContainer: UIViewControllerRepresentable {
 /// it holds, is kept apart for the scrap), so nothing later depends on
 /// the shared file's name or on it still being in the Inbox.
 enum IncomingFiles {
-    static let arrived = Notification.Name("CarnetIncomingFileArrived")
+    static let arrived = Notification.Name("AllscreenIncomingFileArrived")
 
     struct Item {
         /// The file's own name, without its extension.

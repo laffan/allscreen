@@ -2,7 +2,7 @@
 // Pencil input (240 Hz samples, 120 Hz frames) and writes the resulting
 // dab stream for the C++ harness (harness/run.cpp) to paint.
 //
-// Build (Linux):  swiftc -O ../Carnet/Engine/StrokeEngine.swift strokegen/main.swift -o build/strokegen
+// Build (Linux):  swiftc -O ../Allscreen/Engine/StrokeEngine.swift strokegen/main.swift -o build/strokegen
 // Usage:          strokegen <scenario> <out.dabs>
 
 import Foundation

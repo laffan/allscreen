@@ -624,7 +624,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     private func buildPipelines(_ library: MTLLibrary?) throws {
         guard let lib = library else {
-            throw NSError(domain: "Carnet", code: 1,
+            throw NSError(domain: "Allscreen", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "default.metallib not found"])
         }
         let names = ["k_paperInit", "k_canvasClear", "k_coarsePaper", "k_coarseClear", "k_pencil", "k_inkDeposit",
@@ -633,7 +633,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                      "k_liftPiece", "k_pieceFromImage", "k_placePiece", "k_tear", "k_pieceRaster", "k_stamp"]
         for n in names {
             guard let f = lib.makeFunction(name: n) else {
-                throw NSError(domain: "Carnet", code: 2,
+                throw NSError(domain: "Allscreen", code: 2,
                               userInfo: [NSLocalizedDescriptionKey: "missing kernel \(n)"])
             }
             let p = try device.makeComputePipelineState(function: f)

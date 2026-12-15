@@ -1212,7 +1212,7 @@ final class HueLightnessStrip: UIControl {
     }
 }
 
-/// The tools as pictures (Carnet/Assets.xcassets/Tools, cut from the sheets
+/// The tools as pictures (Allscreen/Assets.xcassets/Tools, cut from the sheets
 /// in art/ by art/extract_tools.py): each brush, the pencil and the sponge
 /// at several sizes, smallest first, and the craft knife for Cut. Each is
 /// drawn at the size whose tip is as wide as the brush's mark (`pick`). The

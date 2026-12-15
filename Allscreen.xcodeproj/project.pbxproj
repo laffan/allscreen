@@ -7,7 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		207538BE6BE4B562A8EB9320 /* CarnetApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 401B313243642A3CE492071A /* CarnetApp.swift */; };
+		207538BE6BE4B562A8EB9320 /* AllscreenApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 401B313243642A3CE492071A /* AllscreenApp.swift */; };
 		080609668DFF3AB32D60D35F /* CanvasViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A55BFF019DB56F1CDD968CE /* CanvasViewController.swift */; };
 		4E551943381EE753AFD9A99A /* CanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 624329FAC2E21455963B6E81 /* CanvasView.swift */; };
 		3A2C9E7F1B5D4C6E8F0A1B33 /* ReplayCropOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B3DAF801C6E5D7F9A1B2C44 /* ReplayCropOverlayView.swift */; };
@@ -33,7 +33,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		401B313243642A3CE492071A /* CarnetApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CarnetApp.swift"; sourceTree = "<group>"; };
+		401B313243642A3CE492071A /* AllscreenApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AllscreenApp.swift"; sourceTree = "<group>"; };
 		4A55BFF019DB56F1CDD968CE /* CanvasViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CanvasViewController.swift"; sourceTree = "<group>"; };
 		624329FAC2E21455963B6E81 /* CanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CanvasView.swift"; sourceTree = "<group>"; };
 		4B3DAF801C6E5D7F9A1B2C44 /* ReplayCropOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ReplayCropOverlayView.swift"; sourceTree = "<group>"; };
@@ -53,7 +53,7 @@
 		F768F89F497FEC5EEFA4C210 /* CarnetCompat.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "CarnetCompat.h"; sourceTree = "<group>"; };
 		71144275721C3BC307DC6C10 /* CarnetCore.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "CarnetCore.h"; sourceTree = "<group>"; };
 		7835597F8ACC46E1082F43E0 /* Kernels.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = "Kernels.metal"; sourceTree = "<group>"; };
-		BF3E85D27AB3F5D183A2A628 /* Carnet.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Carnet.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		BF3E85D27AB3F5D183A2A628 /* Allscreen.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Allscreen.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C1A0B2C3D4E5F60718293A42 /* CanvasSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CanvasSnapshot.swift"; sourceTree = "<group>"; };
 		C1A0B2C3D4E5F60718293A44 /* DocumentBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DocumentBrowser.swift"; sourceTree = "<group>"; };
 		C1A0B2C3D4E5F60718293A46 /* ColorWheel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ColorWheel.swift"; sourceTree = "<group>"; };
@@ -79,7 +79,7 @@
 		518DA81DB9B99529C0C0AEBE = {
 			isa = PBXGroup;
 			children = (
-				284162AC06FBFB6458D13476 /* Carnet */,
+				284162AC06FBFB6458D13476 /* Allscreen */,
 				2F3A6B1E78F896718625FF06 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -87,12 +87,12 @@
 		2F3A6B1E78F896718625FF06 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				BF3E85D27AB3F5D183A2A628 /* Carnet.app */,
+				BF3E85D27AB3F5D183A2A628 /* Allscreen.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
 		};
-		284162AC06FBFB6458D13476 /* Carnet */ = {
+		284162AC06FBFB6458D13476 /* Allscreen */ = {
 			isa = PBXGroup;
 			children = (
 				D1D0524B025E57AFFF263442 /* App */,
@@ -101,13 +101,13 @@
 				C1A0B2C3D4E5F60718293A48 /* Assets.xcassets */,
 				D2B1C3A4E5F60718293A4B58 /* Info.plist */,
 			);
-			path = Carnet;
+			path = Allscreen;
 			sourceTree = "<group>";
 		};
 		D1D0524B025E57AFFF263442 /* App */ = {
 			isa = PBXGroup;
 			children = (
-				401B313243642A3CE492071A /* CarnetApp.swift */,
+				401B313243642A3CE492071A /* AllscreenApp.swift */,
 				4A55BFF019DB56F1CDD968CE /* CanvasViewController.swift */,
 				624329FAC2E21455963B6E81 /* CanvasView.swift */,
 				4B3DAF801C6E5D7F9A1B2C44 /* ReplayCropOverlayView.swift */,
@@ -155,9 +155,9 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		583FDD7D109072EB70C37094 /* Carnet */ = {
+		583FDD7D109072EB70C37094 /* Allscreen */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = F2F62AAE534BA46EC59716F3 /* Build configuration list for PBXNativeTarget "Carnet" */;
+			buildConfigurationList = F2F62AAE534BA46EC59716F3 /* Build configuration list for PBXNativeTarget "Allscreen" */;
 			buildPhases = (
 				7A70D71C385290AF96BF1031 /* Sources */,
 				424153ED3CD079DB4DB459AF /* Frameworks */,
@@ -167,9 +167,9 @@
 			);
 			dependencies = (
 			);
-			name = Carnet;
-			productName = Carnet;
-			productReference = BF3E85D27AB3F5D183A2A628 /* Carnet.app */;
+			name = Allscreen;
+			productName = Allscreen;
+			productReference = BF3E85D27AB3F5D183A2A628 /* Allscreen.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -187,7 +187,7 @@
 					};
 				};
 			};
-			buildConfigurationList = 7EF2517A8FE63F4681EC5EEA /* Build configuration list for PBXProject "Carnet" */;
+			buildConfigurationList = 7EF2517A8FE63F4681EC5EEA /* Build configuration list for PBXProject "Allscreen" */;
 			compatibilityVersion = "Xcode 14.0";
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
@@ -200,7 +200,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				583FDD7D109072EB70C37094 /* Carnet */,
+				583FDD7D109072EB70C37094 /* Allscreen */,
 			);
 		};
 /* End PBXProject section */
@@ -221,7 +221,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				207538BE6BE4B562A8EB9320 /* CarnetApp.swift in Sources */,
+				207538BE6BE4B562A8EB9320 /* AllscreenApp.swift in Sources */,
 				080609668DFF3AB32D60D35F /* CanvasViewController.swift in Sources */,
 				4E551943381EE753AFD9A99A /* CanvasView.swift in Sources */,
 				3A2C9E7F1B5D4C6E8F0A1B33 /* ReplayCropOverlayView.swift in Sources */,
@@ -306,8 +306,8 @@
 				CURRENT_PROJECT_VERSION = "1";
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = "YES";
-				INFOPLIST_FILE = "Carnet/Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = "Carnet";
+				INFOPLIST_FILE = "Allscreen/Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "Allscreen";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = "YES";
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = "YES";
 				INFOPLIST_KEY_UILaunchScreen_Generation = "YES";
@@ -323,12 +323,12 @@
 					"$(inherited)",
 					"-lz",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = "io.natelaffan.carnetpaint";
+				PRODUCT_BUNDLE_IDENTIFIER = "io.natelaffan.allscreen";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = "NO";
 				SWIFT_EMIT_LOC_STRINGS = "YES";
-				SWIFT_OBJC_BRIDGING_HEADER = "Carnet/Engine/Carnet-Bridging-Header.h";
+				SWIFT_OBJC_BRIDGING_HEADER = "Allscreen/Engine/Carnet-Bridging-Header.h";
 				SWIFT_VERSION = "5.0";
 				TARGETED_DEVICE_FAMILY = "2";
 			};
@@ -342,8 +342,8 @@
 				CURRENT_PROJECT_VERSION = "1";
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = "YES";
-				INFOPLIST_FILE = "Carnet/Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = "Carnet";
+				INFOPLIST_FILE = "Allscreen/Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "Allscreen";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = "YES";
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = "YES";
 				INFOPLIST_KEY_UILaunchScreen_Generation = "YES";
@@ -359,12 +359,12 @@
 					"$(inherited)",
 					"-lz",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = "io.natelaffan.carnetpaint";
+				PRODUCT_BUNDLE_IDENTIFIER = "io.natelaffan.allscreen";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = "NO";
 				SWIFT_EMIT_LOC_STRINGS = "YES";
-				SWIFT_OBJC_BRIDGING_HEADER = "Carnet/Engine/Carnet-Bridging-Header.h";
+				SWIFT_OBJC_BRIDGING_HEADER = "Allscreen/Engine/Carnet-Bridging-Header.h";
 				SWIFT_VERSION = "5.0";
 				TARGETED_DEVICE_FAMILY = "2";
 			};
@@ -373,7 +373,7 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		7EF2517A8FE63F4681EC5EEA /* Build configuration list for PBXProject "Carnet" */ = {
+		7EF2517A8FE63F4681EC5EEA /* Build configuration list for PBXProject "Allscreen" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				969595A508627F35A110362C /* Debug */,
@@ -382,7 +382,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		F2F62AAE534BA46EC59716F3 /* Build configuration list for PBXNativeTarget "Carnet" */ = {
+		F2F62AAE534BA46EC59716F3 /* Build configuration list for PBXNativeTarget "Allscreen" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				A3FD2624D90AA76C1E18FB70 /* Debug */,

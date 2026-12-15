@@ -15,10 +15,10 @@ mkdir -p "$out"
 build_and_run() {  # $1 = source tree, $2 = label
     dir=$out/$2
     mkdir -p "$dir"
-    xcrun -sdk macosx metal -c "$1/Carnet/Shaders/Kernels.metal" -o "$dir/Carnet.air"
-    xcrun -sdk macosx metallib "$dir/Carnet.air" -o "$dir/default.metallib"
-    xcrun -sdk macosx swiftc -O -import-objc-header "$1/Carnet/Engine/Carnet-Bridging-Header.h" \
-        "$1"/Carnet/Engine/*.swift "$root/harness/metal_bench/main.swift" -o "$dir/run"
+    xcrun -sdk macosx metal -c "$1/Allscreen/Shaders/Kernels.metal" -o "$dir/Allscreen.air"
+    xcrun -sdk macosx metallib "$dir/Allscreen.air" -o "$dir/default.metallib"
+    xcrun -sdk macosx swiftc -O -import-objc-header "$1/Allscreen/Engine/Carnet-Bridging-Header.h" \
+        "$1"/Allscreen/Engine/*.swift "$root/harness/metal_bench/main.swift" -o "$dir/run"
     echo "=== $2 ==="
     "$dir/run" "$dir/default.metallib"
 }
@@ -28,7 +28,7 @@ if [ "$base" != "none" ]; then
     if git cat-file -e "$base^{commit}" 2>/dev/null; then
         rm -rf "$out/base-src"
         git worktree add -q -f --detach "$out/base-src" "$base"
-        if grep -q "var offscreen" "$out/base-src/Carnet/Engine/Renderer.swift"; then
+        if grep -q "var offscreen" "$out/base-src/Allscreen/Engine/Renderer.swift"; then
             build_and_run "$out/base-src" "baseline $base" || echo "baseline benchmark failed"
         else
             echo "baseline $base predates the benchmark hooks; skipping"

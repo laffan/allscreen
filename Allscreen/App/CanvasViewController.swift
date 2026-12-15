@@ -500,7 +500,7 @@ final class CanvasViewController: UIViewController {
             center.addObserver(self, selector: #selector(appWillPause), name: name, object: nil)
         }
         // Photoshop files sent from other apps, including one that
-        // launched Carnet.
+        // launched Allscreen.
         center.addObserver(self, selector: #selector(incomingFileArrived), name: IncomingFiles.arrived, object: nil)
         DispatchQueue.main.async { [weak self] in self?.incomingFileArrived() }
     }
@@ -4502,7 +4502,7 @@ final class CanvasViewController: UIViewController {
         // of opening it.
         if presentedViewController != nil { dismiss(animated: false) }
         guard let copy = item.copy else {
-            showMessage("Could not import", "Carnet could not read “\(shown)”."
+            showMessage("Could not import", "Allscreen could not read “\(shown)”."
                         + (item.failure.map { " \($0)" } ?? ""))
             incomingFileArrived()
             return
@@ -4510,14 +4510,14 @@ final class CanvasViewController: UIViewController {
         // Known by its first bytes, not its name.
         guard IncomingFiles.isPhotoshop(copy) else {
             try? FileManager.default.removeItem(at: copy)
-            showMessage("Could not import", "“\(shown)” is not a Photoshop file. Carnet opens Photoshop files (.psd) from other apps.")
+            showMessage("Could not import", "“\(shown)” is not a Photoshop file. Allscreen opens Photoshop files (.psd) from other apps.")
             incomingFileArrived()
             return
         }
         importPhotoshop(at: copy, name: item.name, removeAfter: true)
     }
 
-    /// iPadOS hands Carnet a copy of a shared file in Documents/Inbox;
+    /// iPadOS hands Allscreen a copy of a shared file in Documents/Inbox;
     /// once read, the copy is not needed.
     private static func removeInboxCopy(_ url: URL) {
         guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
@@ -4529,7 +4529,7 @@ final class CanvasViewController: UIViewController {
 
     /// Reads a Photoshop file and makes a layered scrap of it, then opens it.
     /// `name`: the scrap's name (the file's own, by default); `removeAfter`:
-    /// the file is Carnet's own copy, deleted once read.
+    /// the file is Allscreen’s own copy, deleted once read.
     fileprivate func importPhotoshop(at url: URL, name: String? = nil, removeAfter: Bool = false) {
         guard renderer != nil, !opening, !importing else {
             if removeAfter { try? FileManager.default.removeItem(at: url) }
@@ -4559,7 +4559,7 @@ final class CanvasViewController: UIViewController {
             var reason = "The file could not be read."
             if case PSDFile.Failure.unreadable(let why)? = error as? PSDFile.Failure, !why.isEmpty { reason = why }
             if case PSDFile.Failure.tooLarge? = error as? PSDFile.Failure {
-                reason = "The picture is larger than Carnet can open."
+                reason = "The picture is larger than Allscreen can open."
             }
             showMessage("Could not import", reason)
             return
@@ -4581,13 +4581,13 @@ final class CanvasViewController: UIViewController {
             self.browser?.setBusy(nil)
             self.browser?.refresh()
             guard let id = id else {
-                self.showMessage("Could not import", "The file holds no layers Carnet can read.")
+                self.showMessage("Could not import", "The file holds no layers Allscreen can read.")
                 return
             }
             self.browserOpen(id)
             if picture.hadBlendModes {
                 self.showMessage("Blend modes shown as Normal",
-                                 "Some layers in this file use a blend mode other than Normal. Carnet shows them as Normal, and writes them as Normal when it exports.")
+                                 "Some layers in this file use a blend mode other than Normal. Allscreen shows them as Normal, and writes them as Normal when it exports.")
             }
         })
     }
@@ -4684,7 +4684,7 @@ final class CanvasViewController: UIViewController {
     private func share(_ data: Data, format: ExportFormat, from source: UIView) {
         let stamp = Self.fileStamp.string(from: Date())
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Carnet \(stamp).\(format.fileExtension)")
+            .appendingPathComponent("Allscreen \(stamp).\(format.fileExtension)")
         do {
             try data.write(to: url)
         } catch {
