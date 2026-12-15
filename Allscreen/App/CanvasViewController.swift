@@ -3322,7 +3322,7 @@ final class CanvasViewController: UIViewController {
         config?.image = UIImage(systemName: "circle.fill")?.withTintColor(
             UIColor(red: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1), renderingMode: .alwaysOriginal)
         layersButton.configuration = config
-        layersButton.accessibilityLabel = "Color groups"
+        layersButton.accessibilityLabel = "Colour groups"
         layersButton.accessibilityValue = config?.title
         if layersButton.isHidden {
             layersButton.isHidden = false
@@ -3511,7 +3511,7 @@ final class CanvasViewController: UIViewController {
         if relayer { applyLayers(thenThumbnail: true) }
     }
 
-    /// "Layer 4", "Color 2": the first number no row has.
+    /// "Layer 4", "Colour 2": the first number no row has.
     private static func unusedName(_ base: String, in s: LayerStack) -> String {
         var names = Set<String>()
         func walk(_ rows: [LayerNode]) { for r in rows { names.insert(r.name); walk(r.children) } }
@@ -3539,7 +3539,7 @@ final class CanvasViewController: UIViewController {
                 slot = LayerSlot(folder: g, index: 0)
             } else {
                 let used = s.groups.compactMap { $0.color }
-                let g = LayerNode(id: UUID(), name: Self.unusedName("Color", in: s), isFolder: true,
+                let g = LayerNode(id: UUID(), name: Self.unusedName("Colour", in: s), isFolder: true,
                                   color: ColorGroups.nextColor(after: used))
                 s.insert(g, at: LayerSlot(folder: nil, index: 0))
                 self.library.writeStack(s)

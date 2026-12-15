@@ -2,7 +2,7 @@
 
 ## spectral.js
 
-`Carnet/Shaders/CarnetCore.h` contains the seven basis reflectance spectra,
+`Allscreen/Shaders/CarnetCore.h` contains the seven basis reflectance spectra,
 the D65-weighted CIE 1931 colour matching functions, and the spectral
 decomposition method from spectral.js 3.0.0, translated to C++/Metal.
 

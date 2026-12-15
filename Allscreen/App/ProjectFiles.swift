@@ -56,7 +56,7 @@ enum ColorGroups {
         [0.11, 0.11, 0.12], [0.86, 0.22, 0.18], [0.15, 0.35, 0.75], [0.98, 0.78, 0.12], [0.16, 0.6, 0.38],
     ]
 
-    static func defaultName(_ index: Int) -> String { "Color \(index + 1)" }
+    static func defaultName(_ index: Int) -> String { "Colour \(index + 1)" }
 
     /// A colour for a new group: the first starting colour no group has.
     static func nextColor(after used: [[Float]]) -> [Float] {

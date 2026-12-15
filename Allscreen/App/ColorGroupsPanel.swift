@@ -71,7 +71,7 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
         table.translatesAutoresizingMaskIntoConstraints = false
 
         var c = UIButton.Configuration.gray()
-        c.title = "New Color Group"
+        c.title = "New Colour Group"
         c.image = UIImage(systemName: "plus")
         c.imagePadding = 6
         newGroupButton.configuration = c
