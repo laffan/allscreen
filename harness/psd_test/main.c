@@ -94,6 +94,7 @@ static uint8_t *read_file(const char *path, size_t *n) {
 
 static void round_trip(void) {
     PSDDocument d = make_doc();
+    d.resolution = 300;
     size_t n = 0;
     uint8_t *bytes = psd_write(&d, &n);
     CHECK(bytes != NULL && n > 26);
@@ -105,6 +106,7 @@ static void round_trip(void) {
     if (ok) {
         CHECK(r.width == d.width && r.height == d.height);
         CHECK(r.layerCount == d.layerCount);
+        CHECK(r.resolution > 299.99f && r.resolution < 300.01f);
         for (int i = 0; i < d.layerCount && i < r.layerCount; i++) {
             PSDLayer *a = &d.layers[i], *b = &r.layers[i];
             int sameName = a->name && b->name && strcmp(a->name, b->name) == 0;
@@ -183,6 +185,7 @@ static void flat_only(void) {
     CHECK(ok);
     if (ok) {
         CHECK(r.layerCount == 0);
+        CHECK(r.resolution == 0);
         // A flat file keeps no transparency: colours come back, alpha is 255.
         CHECK(r.composite != NULL);
         int same = 1;

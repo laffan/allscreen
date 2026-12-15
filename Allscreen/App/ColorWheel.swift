@@ -1,93 +1,35 @@
 // ColorWheel.swift
 //
-// The colour picker: a swatch in the sidebar that opens a wheel, hues
+// The colour picker of a colour group (and of the canvas): a wheel, hues
 // around the outside and a square inside for saturation (left to right)
-// and brightness (top to bottom) of the chosen hue. Colours change as the
-// finger or Pencil moves.
+// and brightness (top to bottom) of the chosen hue, with the colour before
+// and now above it and the recent colours and palettes under it. Colours
+// change as the finger or Pencil moves.
 
 import UIKit
 
-/// The colour dot in the top bar. Tap it for the wheel; `.valueChanged` is
-/// sent as the colour changes there. Setting `selectedColor` sends nothing.
-final class ColorSwatchButton: UIControl, UIPopoverPresentationControllerDelegate {
+/// A colour group's (or the canvas's) colour picker: the colour before
+/// and now side by side at the top (tap the one before to go back to
+/// it), the wheel, and under it the colours used last and the palettes
+/// (tap a colour to take it). `onChange` follows every change; `onDone`
+/// gets the colour once the picker closes.
+final class GroupColorViewController: UIViewController {
 
-    var selectedColor: UIColor? {
-        didSet { swatch.backgroundColor = selectedColor ?? .clear }
-    }
-
-    private let swatch = UIView()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        swatch.isUserInteractionEnabled = false
-        swatch.layer.cornerRadius = 15
-        swatch.layer.borderWidth = 2
-        swatch.layer.borderColor = UIColor(white: 0.85, alpha: 1).cgColor
-        swatch.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(swatch)
-        NSLayoutConstraint.activate([
-            swatch.centerXAnchor.constraint(equalTo: centerXAnchor),
-            swatch.centerYAnchor.constraint(equalTo: centerYAnchor),
-            swatch.widthAnchor.constraint(equalToConstant: 30),
-            swatch.heightAnchor.constraint(equalToConstant: 30),
-        ])
-        isAccessibilityElement = true
-        accessibilityTraits = .button
-        addAction(UIAction { [weak self] _ in self?.openPicker() }, for: .touchUpInside)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-    override var intrinsicContentSize: CGSize { CGSize(width: 40, height: 40) }
-
-    override var isHighlighted: Bool {
-        didSet { swatch.alpha = isHighlighted ? 0.6 : 1 }
-    }
-
-    private var host: UIViewController? {
-        var r: UIResponder? = self
-        while let next = r?.next {
-            if let vc = next as? UIViewController { return vc }
-            r = next
-        }
-        return nil
-    }
-
-    private func openPicker() {
-        guard let host = host, host.presentedViewController == nil else { return }
-        let vc = ColorWheelViewController(color: selectedColor ?? .black)
-        vc.onChange = { [weak self] c in
-            guard let self = self else { return }
-            self.selectedColor = c
-            self.sendActions(for: .valueChanged)
-        }
-        vc.modalPresentationStyle = .popover
-        if let pop = vc.popoverPresentationController {
-            pop.sourceView = self
-            pop.sourceRect = bounds
-            pop.permittedArrowDirections = [.up]
-            pop.delegate = self
-        }
-        host.present(vc, animated: true)
-    }
-
-    func adaptivePresentationStyle(for controller: UIPresentationController,
-                                   traitCollection: UITraitCollection) -> UIModalPresentationStyle { .none }
-}
-
-/// The popover: the wheel, and the colour before and now under it.
-final class ColorWheelViewController: UIViewController {
-
-    var onChange: ((UIColor) -> Void)?
+    var onChange: (([Float]) -> Void)?
+    var onDone: (([Float]) -> Void)?
     private let original: UIColor
+    private let heading: String
     private let wheel = ColorWheelView()
     private let before = UIView()
     private let now = UIView()
+    private let content = UIStackView()
+    private var changed = false
 
-    init(color: UIColor) {
+    init(color: UIColor, title: String) {
         original = color
+        heading = title
         super.init(nibName: nil, bundle: nil)
-        preferredContentSize = CGSize(width: 320, height: 372)
+        preferredContentSize = CGSize(width: 340, height: 620)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
@@ -99,40 +41,148 @@ final class ColorWheelViewController: UIViewController {
         wheel.color = original
         wheel.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
-            self.now.backgroundColor = self.wheel.color
-            self.onChange?(self.wheel.color)
+            self.take(self.wheel.color, fromWheel: true)
         }, for: .valueChanged)
+
+        // Original | new, at the top.
         before.backgroundColor = original
         now.backgroundColor = original
         before.isAccessibilityElement = true
         before.accessibilityLabel = "Previous colour"
         before.accessibilityTraits = .button
-        // Tap the previous colour to go back to it.
         before.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(revert)))
+        now.isAccessibilityElement = true
+        now.accessibilityLabel = "New colour"
         let compare = UIStackView(arrangedSubviews: [before, now])
         compare.distribution = .fillEqually
-        compare.layer.cornerRadius = 8
+        compare.layer.cornerRadius = 10
         compare.clipsToBounds = true
-        for v in [wheel, compare] as [UIView] {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            view.addSubview(v)
-        }
+        compare.heightAnchor.constraint(equalToConstant: 44).isActive = true
+
+        let title = UILabel()
+        title.text = heading
+        title.font = .systemFont(ofSize: 15, weight: .semibold)
+
+        wheel.translatesAutoresizingMaskIntoConstraints = false
+        let wheelRow = UIView()
+        wheelRow.addSubview(wheel)
         NSLayoutConstraint.activate([
-            wheel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
-            wheel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            wheel.widthAnchor.constraint(equalToConstant: 296),
-            wheel.heightAnchor.constraint(equalToConstant: 296),
-            compare.topAnchor.constraint(equalTo: wheel.bottomAnchor, constant: 14),
-            compare.leadingAnchor.constraint(equalTo: wheel.leadingAnchor, constant: 24),
-            compare.trailingAnchor.constraint(equalTo: wheel.trailingAnchor, constant: -24),
-            compare.heightAnchor.constraint(equalToConstant: 32),
+            wheel.topAnchor.constraint(equalTo: wheelRow.topAnchor),
+            wheel.bottomAnchor.constraint(equalTo: wheelRow.bottomAnchor),
+            wheel.centerXAnchor.constraint(equalTo: wheelRow.centerXAnchor),
+            wheel.widthAnchor.constraint(equalToConstant: 280),
+            wheel.heightAnchor.constraint(equalToConstant: 280),
         ])
+
+        content.axis = .vertical
+        content.spacing = 10
+        content.addArrangedSubview(title)
+        content.addArrangedSubview(compare)
+        content.addArrangedSubview(wheelRow)
+        content.setCustomSpacing(14, after: compare)
+        content.setCustomSpacing(14, after: wheelRow)
+
+        // Recent colours, then the palettes.
+        let recent = Recents.loadColors()
+        if !recent.isEmpty {
+            content.addArrangedSubview(sectionLabel("Recent"))
+            content.addArrangedSubview(chipRows(recent, perRow: 8))
+        }
+        let yours = Palettes.yours()
+        if !yours.isEmpty {
+            content.addArrangedSubview(sectionLabel("Your palettes"))
+            for p in yours where !p.colors.isEmpty { content.addArrangedSubview(chipRows(p.colors, perRow: 8)) }
+        }
+        for source in Palettes.sources {
+            content.addArrangedSubview(sectionLabel(source.name))
+            for p in source.palettes { content.addArrangedSubview(chipRows(Palettes.colors(p), perRow: 8)) }
+        }
+
+        let scroll = UIScrollView()
+        scroll.alwaysBounceVertical = true
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        content.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scroll)
+        scroll.addSubview(content)
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            content.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 14),
+            content.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -14),
+            content.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor, constant: 16),
+            content.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -16),
+        ])
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        guard isBeingDismissed || presentingViewController == nil else { return }
+        let rgb = Self.rgb(now.backgroundColor ?? original)
+        if changed {
+            Recents.saveColors(Recents.adding(rgb, to: Recents.loadColors()))
+        }
+        onDone?(rgb)
+        onDone = nil
+    }
+
+    private func sectionLabel(_ text: String) -> UILabel {
+        let l = UILabel()
+        l.text = text
+        l.font = .systemFont(ofSize: 13, weight: .semibold)
+        l.textColor = .secondaryLabel
+        return l
+    }
+
+    /// Chips of colours, `perRow` to a row.
+    private func chipRows(_ colors: [[Float]], perRow: Int) -> UIView {
+        let rows = UIStackView()
+        rows.axis = .vertical
+        rows.spacing = 6
+        var i = 0
+        while i < colors.count {
+            let row = UIStackView()
+            row.spacing = 6
+            row.distribution = .fillEqually
+            for c in colors[i..<min(i + perRow, colors.count)] {
+                let chip = UIButton(type: .custom)
+                chip.backgroundColor = ColorPresets.uiColor(c)
+                chip.layer.cornerRadius = 6
+                chip.layer.borderWidth = 1
+                chip.layer.borderColor = UIColor(white: 1, alpha: 0.2).cgColor
+                chip.heightAnchor.constraint(equalToConstant: 30).isActive = true
+                chip.accessibilityLabel = "Colour"
+                chip.addAction(UIAction { [weak self] _ in self?.take(ColorPresets.uiColor(c), fromWheel: false) },
+                               for: .touchUpInside)
+                row.addArrangedSubview(chip)
+            }
+            // Short rows keep their chips' width.
+            for _ in 0..<(perRow - min(perRow, colors.count - i)) { row.addArrangedSubview(UIView()) }
+            rows.addArrangedSubview(row)
+            i += perRow
+        }
+        return rows
+    }
+
+    private func take(_ c: UIColor, fromWheel: Bool) {
+        if !fromWheel { wheel.color = c }
+        now.backgroundColor = c
+        changed = true
+        onChange?(Self.rgb(c))
     }
 
     @objc private func revert() {
         wheel.color = original
         now.backgroundColor = original
-        onChange?(original)
+        changed = false
+        onChange?(Self.rgb(original))
+    }
+
+    static func rgb(_ c: UIColor) -> [Float] {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        c.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return [Float(r), Float(g), Float(b)].map { min(max($0, 0), 1) }
     }
 }
 

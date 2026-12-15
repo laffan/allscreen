@@ -14,7 +14,7 @@
 //
 // Writing makes an 8-bit RGB .psd: the layers (RLE), their folders, and a
 // merged image with transparency, which programs that don't read layers
-// show.
+// show; and its resolution, when given. Reading takes the resolution too.
 
 #ifndef CARNET_PSD_CODEC_H
 #define CARNET_PSD_CODEC_H
@@ -59,6 +59,9 @@ typedef struct PSDDocument {
     /// The merged image as straight-alpha RGBA8, width * height * 4
     /// (malloc'd), or NULL. Opaque unless the file kept its transparency.
     uint8_t *composite;
+    /// Pixels per inch (the ResolutionInfo resource); 0 when the file
+    /// gives none, and when writing for none.
+    float resolution;
 } PSDDocument;
 
 /// Reads a document. Returns 1 and fills `out` (free it with psd_free),

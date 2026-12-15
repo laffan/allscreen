@@ -26,6 +26,8 @@
 #define CARNET_TOOL_PENCIL   1
 #define CARNET_TOOL_OIL      2
 #define CARNET_TOOL_SPONGE   3   // drinks wet ink (k_inkDeposit), smears ink, paint and pencil
+#define CARNET_STAMP_FILL    2.0f   // CarnetStampUniforms.ink for a Fill (see k_stamp)
+#define CARNET_TOOL_MARKER   4   // Allscreen: a poster marker's flat, opaque line (k_marker)
 
 #define CARNET_SURFACE_FLAT        0
 #define CARNET_SURFACE_GRAPH       1
@@ -141,6 +143,14 @@
 // and the layers over it (TEX_LAYERS_OVER). With PAPER: the paper and the
 // layers under the open one only (the move preview's still part).
 #define CARNET_COMPOSITE_LAYERS 4
+// Or'ed with any mode, Allscreen's print look: the marks as flat ink, no
+// light or relief (see carnet::printCoverage), how much of the paper
+// they cover laid in CarnetUniforms.inkColor over canvasColor (the open
+// colour group's colour over the canvas colour, sRGB). With CLEAR: the
+// coverage alone, as grey on white with alpha = coverage, which a
+// transparent export turns into black at that alpha
+// (ImageExport.whiteToAlpha).
+#define CARNET_COMPOSITE_PRINT 8
 #define CARNET_COMPOSITE_MODE(flags) ((flags) & 3)
 
 #define CARNET_KERNEL_FLAG_FULL 1
@@ -238,7 +248,9 @@ typedef struct {
     simd_float2 paperOrigin; // canvas pixel offset of this canvas on the sheet
     float layerOpacity;     // k_composite with CARNET_COMPOSITE_LAYERS: the open layer's opacity
     float patternFade;      // k_paperInit: how faint the paper's printed pattern is (0 = as printed, 1 = gone)
-} CarnetUniforms;            // 288 bytes
+    simd_float4 inkColor;   // k_composite with CARNET_COMPOSITE_PRINT: the ink's colour (sRGB, a = 1)
+    simd_float4 canvasColor; // k_composite with CARNET_COMPOSITE_PRINT: the canvas colour under it (sRGB, a = 1)
+} CarnetUniforms;            // 320 bytes
 
 // ---------------------------------------------------------------------------
 // Uniforms for drawing the composited canvas into the view.
@@ -264,7 +276,8 @@ typedef struct {
     // What shows past the canvas's edge (premultiplied): the gutter's
     // grey, or clear where the background sheet lies under the canvas.
     simd_float4 gutter;
-    float padD1;
+    float print;             // 1: Allscreen's print look (CARNET_COMPOSITE_PRINT): while moving,
+                             // the dragged marks (coverage as grey on white) laid in inkColor
     float layers;            // 1: a layered scrap; while moving, texture 12 (the layers over
                              // the open one, premultiplied) is laid over the dragged marks
     // The page turned on screen (cos, sin of the clockwise turn) about
@@ -298,7 +311,10 @@ typedef struct {
     simd_float2 pieceStepY;
     float pieceJitter;       // the copies' random turns and sizes, as CarnetPieceUniforms' jitter
     float pieceJitterReach;
-} CarnetDisplayUniforms;      // 256 bytes
+    // With `print`: the open group's colour (sRGB), which the dragged
+    // marks and a floating piece are shown in.
+    simd_float4 inkColor;
+} CarnetDisplayUniforms;      // 272 bytes
 
 // ---------------------------------------------------------------------------
 // A piece being lifted or placed (k_liftPiece, k_pieceFromImage,
@@ -381,7 +397,9 @@ typedef struct {
     simd_float2 size;        // face pixels
     simd_float4 density;     // rgb: the ink's optical density at full strength, a: its scattering body
     simd_float2 tilt;        // how the press leans across the face (pressure change per unit of uv)
-    float ink;               // 0..1: how much ink the rubber took up from the pad
+    float ink;               // 0..1: how much ink the rubber took up from the pad; above 1
+                             // (CARNET_STAMP_FILL), Allscreen's Fill: the face is a mask laid
+                             // flat as dry ink, no rubber, spill or grit
     float seed;              // 0..1, new for each press
     float refScale;          // canvas pixels per reference (264 ppi) pixel
     float faceScale;         // face pixels per reference pixel

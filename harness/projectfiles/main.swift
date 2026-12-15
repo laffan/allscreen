@@ -1,0 +1,105 @@
+// Tests ProjectFiles.swift (coverage, composites, the Photoshop import's
+// colour groups, print sizes) on any platform. Run: make projectfiles
+import Foundation
+
+var failures = 0
+func check(_ ok: Bool, _ what: String, line: Int = #line) {
+    if !ok { failures += 1; print("FAIL line \(line): \(what)") }
+}
+func px(_ w: Int, _ h: Int, _ rgba: [UInt8], left: Int = 0, top: Int = 0) -> PSDPicture.Pixels {
+    PSDPicture.Pixels(left: left, top: top, width: w, height: h,
+                      rgba: Array((0..<(w * h)).flatMap { _ in rgba }))
+}
+func layer(_ name: String, _ p: PSDPicture.Pixels?, hidden: Bool = false) -> PSDPicture.Row {
+    PSDPicture.Row(name: name, hidden: hidden, opacity: 1, folder: nil, pixels: p)
+}
+func folder(_ name: String, _ rows: [PSDPicture.Row], opacity: Float = 1) -> PSDPicture.Row {
+    PSDPicture.Row(name: name, hidden: false, opacity: opacity, folder: PSDPicture.Folder(expanded: true, rows: rows), pixels: nil)
+}
+
+// Coverage: a clear layer's alpha; an opaque layer's darkness.
+check(Coverage.coverage(straight: [200, 10, 10, 128], opaque: false) == [128], "clear layer covers by alpha")
+check(Coverage.coverage(straight: [255, 255, 255, 255, 0, 0, 0, 255, 255, 0, 0, 255], opaque: true) == [0, 255, 255],
+      "opaque layer covers by darkness")
+check(Coverage.isOpaque([1, 2, 3, 255]) && !Coverage.isOpaque([1, 2, 3, 254]), "opacity test")
+check(Coverage.rgba([0, 200]) == [0, 0, 0, 0, 0, 0, 0, 200], "black ink picture")
+check(Coverage.combine([([128], 1), ([128], 1)], count: 1) == [192], "ink over ink")
+check(Coverage.film([255, 0]) == [0, 0, 0, 255, 255, 255, 255, 255], "film is black where it prints")
+
+// Composite: white canvas, then a red group fully, then half a blue.
+let comp = Coverage.composite([([255, 255], SIMD3(1, 0, 0), 1), ([0, 255], SIMD3(0, 0, 1), 0.5)],
+                              canvas: SIMD3(1, 1, 1), count: 2)
+check(Array(comp[0..<4]) == [255, 0, 0, 255], "red over white")
+check(Array(comp[4..<8]) == [128, 0, 128, 255], "half blue over red")
+let clear = Coverage.composite([([128], SIMD3(0, 0, 0), 1)], canvas: nil, count: 1)
+check(clear == [0, 0, 0, 128], "no canvas: premultiplied ink alone")
+
+// Import: folders become groups, loose runs a group each, past five
+// merged into the fifth; a plain bottom layer is the canvas.
+let red = px(2, 2, [220, 30, 30, 255]), redSome = px(1, 1, [220, 30, 30, 200], left: 1, top: 1)
+let cream = px(2, 2, [250, 240, 220, 255])
+let pic = PSDPicture(width: 2, height: 2, rows: [
+    folder("Red", [layer("a", redSome), folder("inner", [layer("b", redSome)], opacity: 0.5)]),
+    layer("loose 1", redSome), layer("loose 2", nil),
+    folder("B", [layer("c", redSome)]), folder("C", []), folder("D", [layer("d", nil)]),
+    folder("E", [layer("e", redSome)]),
+    layer("Canvas", cream),
+], hadBlendModes: false)
+let plan = PSDImportPlan(pic)
+check(plan.groups.map(\.name) == ["Red", "loose 1", "B", "C", "D"], "groups: \(plan.groups.map(\.name))")
+check(plan.merged == 1, "one group merged")
+check(plan.groups[4].layers.map(\.name) == ["d", "e"], "E's layers merged into D")
+check(plan.groups[0].layers.map(\.name) == ["a", "b"] && plan.groups[0].layers[1].opacity == 0.5,
+      "inner folder flattened with its opacity")
+check(plan.groups[1].layers.count == 2, "loose run is one group")
+if let c = plan.canvas { check(abs(c.x - 250 / 255) < 0.01 && abs(c.z - 220 / 255) < 0.01, "canvas colour") } else {
+    check(false, "canvas found")
+}
+let g0 = plan.groups[0].color
+check(abs(g0.x - 220 / 255) < 0.02 && abs(g0.y - 30 / 255) < 0.02, "group takes its marks' colour: \(g0)")
+check(plan.groups[0].layers[0].pixels?.rgba == [200], "layer pixels become coverage")
+check(plan.groups[3].layers.isEmpty, "empty folder stays a group")
+// An opaque scan in a group: covered by darkness, coloured black.
+let scan = PSDPicture(width: 2, height: 1, rows: [layer("scan", px(2, 1, [255, 255, 255, 255]))], hadBlendModes: false)
+let scanPlan = PSDImportPlan(scan)
+check(scanPlan.canvas != nil && scanPlan.groups.isEmpty, "a plain white file is canvas only")
+let ink = PSDPicture(width: 2, height: 1, rows: [layer("scan", PSDPicture.Pixels(left: 0, top: 0, width: 2, height: 1,
+    rgba: [255, 255, 255, 255, 20, 20, 20, 255]))], hadBlendModes: false)
+let inkPlan = PSDImportPlan(ink)
+check(inkPlan.groups.count == 1 && inkPlan.groups[0].layers[0].pixels?.rgba == [0, 235], "opaque scan by darkness")
+check(inkPlan.groups[0].color.x < 0.1, "scan ink is dark")
+
+// Placing a layer's coverage in the whole picture.
+check(Coverage.placed(PSDPicture.Pixels(left: 1, top: 0, width: 2, height: 1, rgba: [9, 8]), coverage: [9, 8],
+                      width: 2, height: 1) == [0, 9], "placed and cut off")
+
+// Print sizes.
+check(PrintSize.describe(width: 2550, height: 3300, dpi: 300, units: .inches) == "8.5 × 11 in · 300 dpi",
+      PrintSize.describe(width: 2550, height: 3300, dpi: 300, units: .inches))
+check(PrintSize.length(2550, dpi: 300, units: .centimeters) == "21.59", PrintSize.length(2550, dpi: 300, units: .centimeters))
+check(PrintSize.length(2559, dpi: 300, units: .inches) == "8.53", "two decimals")
+check(PrintSize.length(2401, dpi: 300, units: .inches) == "8", "rounds to hundredths: \(PrintSize.length(2401, dpi: 300, units: .inches))")
+check(PrintSize.pixels(21.59, .centimeters, dpi: 300) == 2550, "cm to pixels")
+check(ColorGroups.nextColor(after: [ColorGroups.starting[0]]) == ColorGroups.starting[1], "next colour")
+
+// Fill: a ring of ink 10 x 10, its inside filled and grown by 1 under the
+// ring; outside the ring the rest of the canvas; on the ink, nothing.
+do {
+    let w = 14, h = 12
+    var cov = [UInt8](repeating: 0, count: w * h)
+    for y in 1...10 { for x in 2...11 where y == 1 || y == 10 || x == 2 || x == 11 { cov[y * w + x] = 255 } }
+    let inside = FloodFill.region(coverage: cov, width: w, height: h, seed: (6, 5), grow: 1)
+    check(inside.map { ($0.x, $0.y, $0.width, $0.height) } ?? (0, 0, 0, 0) == (2, 1, 10, 10), "fill inside the ring: its bounds")
+    check(inside?.mask.allSatisfy { $0 == 255 } == true, "grown to the ring's middle")
+    let tight = FloodFill.region(coverage: cov, width: w, height: h, seed: (6, 5), grow: 0)
+    check(tight?.mask.filter { $0 == 255 }.count == 64, "8 x 8 inside")
+    let outside = FloodFill.region(coverage: cov, width: w, height: h, seed: (0, 0), grow: 0)
+    check(outside?.mask.filter { $0 == 255 }.count == w * h - 100, "outside: all but the ring and its inside")
+    check(FloodFill.region(coverage: cov, width: w, height: h, seed: (2, 5)) == nil, "on ink: nothing")
+    // A gap in the ring lets the fill out.
+    cov[1 * w + 6] = 0
+    let leak = FloodFill.region(coverage: cov, width: w, height: h, seed: (6, 5), grow: 0)
+    check(leak?.mask.filter { $0 == 255 }.count == w * h - 35, "a gap: the fill runs out (all but the 35 ink pixels left of the ring)")
+}
+
+if failures == 0 { print("projectfiles: OK") } else { print("projectfiles: \(failures) failed"); exit(1) }

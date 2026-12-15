@@ -203,9 +203,14 @@ final class ScrubControl: UIControl {
 /// settings saved with other sizes take the nearest.
 enum BrushSize {
     /// Each size's width (px across) for a tool: the brushes 20 to 150,
-    /// the pencil 4 to 25, each step about half again the last.
+    /// the pencil 4 to 25, the marker 8 to 60 (a fine poster marker's 1.5 mm
+    /// to a broad one's 10 mm), each step about half again the last.
     static func diameters(_ kind: ToolKind) -> [Float] {
-        kind == .pencil ? [4, 6, 8, 12, 17, 25] : [20, 30, 45, 67, 100, 150]
+        switch kind {
+        case .pencil: return [4, 6, 8, 12, 17, 25]
+        case .marker: return [8, 12, 18, 27, 40, 60]
+        default: return [20, 30, 45, 67, 100, 150]
+        }
     }
     static let names = ["S1", "S2", "M1", "M2", "L1", "L2"]
     static var count: Int { names.count }
@@ -338,13 +343,15 @@ extension ToolPreset {
             return [size, PencilGrade.name(of: hardness ?? PencilGrade.defaultHardness),
                     (soluble ?? false) ? "Water-soluble" : nil].compactMap { $0 }.joined(separator: " · ")
         case .ink:
-            return "\(size) · Load \(pc(load)) · Water \(pc(water)) · Presence \(pc(presence))"
+            return "\(size) · Ink \(pc(load))"
         case .oil:
             return "\(size) · Load \(pc(load)) · Density \(pc(paintDensity))"
         case .sponge:
             let shapes = ["Round", "Square", "Torn"]
             let s = shapes[min(max(Int((shape ?? 0).rounded()), 0), 2)]
             return "\(size) · Absorb \(pc(load)) · Softness \(pc(paintDensity)) · \(s)"
+        case .marker:
+            return size
         }
     }
 }
@@ -356,7 +363,9 @@ struct ColorGroup: Codable, Equatable {
     var colors: [[Float]]      // sRGB 0...1, r g b
 }
 
-enum ColorGroups {
+/// The palettes of your own (ColorGroups.json, as earlier versions named
+/// them).
+enum SavedPalettes {
     static func load() -> [ColorGroup] {
         guard let url = ToolPreset.settingsFile("ColorGroups.json"), let data = try? Data(contentsOf: url),
               let list = try? JSONDecoder().decode([ColorGroup].self, from: data) else { return [] }
@@ -1057,161 +1066,6 @@ final class JiggleList: UIView {
     }
 }
 
-/// A strip of colours, the hue across it and the lightness down it (white
-/// at the top, black at the bottom), at the saturation set beside it.
-/// Touch or drag to pick; the ring marks the colour picked.
-final class HueLightnessStrip: UIControl {
-    var hue: CGFloat = 0 {
-        didSet { setNeedsLayout() }
-    }
-    var lightness: CGFloat = 0.5 {
-        didSet { setNeedsLayout() }
-    }
-    var saturation: CGFloat = 1 {
-        didSet {
-            guard abs(saturation - oldValue) > 0.001 else { return }
-            redraw()
-            setNeedsLayout()
-        }
-    }
-    private let imageView = UIImageView()
-    private let marker = UIView()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        imageView.isUserInteractionEnabled = false
-        imageView.contentMode = .scaleToFill
-        imageView.layer.cornerRadius = 7
-        imageView.layer.cornerCurve = .continuous
-        imageView.clipsToBounds = true
-        imageView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(imageView)
-        NSLayoutConstraint.activate([
-            imageView.topAnchor.constraint(equalTo: topAnchor),
-            imageView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            imageView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            imageView.trailingAnchor.constraint(equalTo: trailingAnchor),
-        ])
-        marker.isUserInteractionEnabled = false
-        marker.bounds = CGRect(x: 0, y: 0, width: 14, height: 14)
-        marker.layer.cornerRadius = 7
-        marker.layer.borderWidth = 2
-        marker.layer.borderColor = UIColor.white.cgColor
-        marker.layer.shadowColor = UIColor.black.cgColor
-        marker.layer.shadowOpacity = 0.5
-        marker.layer.shadowRadius = 1.5
-        marker.layer.shadowOffset = .zero
-        addSubview(marker)
-        isAccessibilityElement = true
-        accessibilityLabel = "Colour strip"
-        accessibilityTraits = .adjustable
-        accessibilityHint = "Touch or drag: hue across, lightness up and down."
-        redraw()
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        marker.center = CGPoint(x: hue * bounds.width, y: (1 - lightness) * bounds.height)
-        let c = Self.rgb(h: hue, s: saturation, l: lightness)
-        marker.backgroundColor = UIColor(red: c.r, green: c.g, blue: c.b, alpha: 1)
-    }
-
-    private func redraw() {
-        let w = 120, h = 32
-        var px = [UInt8](repeating: 255, count: w * h * 4)
-        for y in 0..<h {
-            let l = 1 - (CGFloat(y) + 0.5) / CGFloat(h)
-            for x in 0..<w {
-                let c = Self.rgb(h: (CGFloat(x) + 0.5) / CGFloat(w), s: saturation, l: l)
-                let i = (y * w + x) * 4
-                px[i] = UInt8(min(max(c.r, 0), 1) * 255 + 0.5)
-                px[i + 1] = UInt8(min(max(c.g, 0), 1) * 255 + 0.5)
-                px[i + 2] = UInt8(min(max(c.b, 0), 1) * 255 + 0.5)
-            }
-        }
-        imageView.image = SidebarIcons.cgImage(px, width: w, height: h, alpha: false).map { UIImage(cgImage: $0) }
-    }
-
-    private func pick(_ touch: UITouch) {
-        let p = touch.location(in: self)
-        hue = min(max(p.x / max(bounds.width, 1), 0), 0.9999)
-        lightness = min(max(1 - p.y / max(bounds.height, 1), 0), 1)
-        sendActions(for: .valueChanged)
-    }
-
-    override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-        pick(touch)
-        return true
-    }
-
-    override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-        pick(touch)
-        return true
-    }
-
-    override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
-        sendActions(for: .editingDidEnd)
-    }
-
-    override func accessibilityIncrement() {
-        hue = (hue + 0.03).truncatingRemainder(dividingBy: 1)
-        sendActions(for: .valueChanged)
-    }
-
-    override func accessibilityDecrement() {
-        hue = (hue + 0.97).truncatingRemainder(dividingBy: 1)
-        sendActions(for: .valueChanged)
-    }
-
-    /// HSL (each 0...1) to sRGB.
-    static func rgb(h: CGFloat, s: CGFloat, l: CGFloat) -> (r: CGFloat, g: CGFloat, b: CGFloat) {
-        let c = (1 - abs(2 * l - 1)) * s
-        let hp = (h - h.rounded(.down)) * 6
-        let x = c * (1 - abs(hp.truncatingRemainder(dividingBy: 2) - 1))
-        let m = l - c / 2
-        switch Int(hp) {
-        case 0: return (c + m, x + m, m)
-        case 1: return (x + m, c + m, m)
-        case 2: return (m, c + m, x + m)
-        case 3: return (m, x + m, c + m)
-        case 4: return (x + m, m, c + m)
-        default: return (c + m, m, x + m)
-        }
-    }
-
-    static func color(h: CGFloat, s: CGFloat, l: CGFloat) -> UIColor {
-        let c = rgb(h: h, s: s, l: l)
-        return UIColor(red: c.r, green: c.g, blue: c.b, alpha: 1)
-    }
-
-    /// sRGB to HSL (each 0...1); a grey has hue 0 and saturation 0.
-    static func hsl(of color: UIColor) -> (h: CGFloat, s: CGFloat, l: CGFloat) {
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        color.getRed(&r, green: &g, blue: &b, alpha: &a)
-        r = min(max(r, 0), 1)
-        g = min(max(g, 0), 1)
-        b = min(max(b, 0), 1)
-        let hi = max(r, g, b), lo = min(r, g, b)
-        let l = (hi + lo) / 2
-        let d = hi - lo
-        guard d > 1e-6 else { return (0, 0, l) }
-        let s = d / max(1 - abs(2 * l - 1), 1e-6)
-        var h: CGFloat
-        if hi == r {
-            h = (g - b) / d
-        } else if hi == g {
-            h = (b - r) / d + 2
-        } else {
-            h = (r - g) / d + 4
-        }
-        h /= 6
-        if h < 0 { h += 1 }
-        return (h, min(s, 1), l)
-    }
-}
-
 /// The tools as pictures (Allscreen/Assets.xcassets/Tools, cut from the sheets
 /// in art/ by art/extract_tools.py): each brush, the pencil and the sponge
 /// at several sizes, smallest first, and the craft knife for Cut. Each is
@@ -1248,7 +1102,7 @@ enum ToolArt {
             case .ink: return .ink(load: load, water: water)
             case .oil: return .oil(paint: load, density: density)
             case .pencil: return .pencil(hardness: hardness ?? PencilGrade.defaultHardness, soluble: soluble)
-            case .sponge: return nil
+            case .sponge, .marker: return nil
             }
         }
 
@@ -1308,6 +1162,7 @@ enum ToolArt {
         case .ink: word = "ink"
         case .oil: word = "oil"
         case .sponge: word = "sponge"
+        case .marker: word = "marker"
         }
         return "tool-\(word)-\(index)"
     }
@@ -1320,7 +1175,7 @@ enum ToolArt {
     /// just short of the sharpened wood, the right way round either way.
     static func strip(_ name: String, width: CGFloat, tipInset: CGFloat, color: SIMD3<Float>?,
                       flipped: Bool, scale: CGFloat = 1, look: Look? = nil) -> UIImage? {
-        guard let base = UIImage(named: name) else { return nil }
+        guard let base = image(named: name) else { return nil }
         let size = CGSize(width: base.size.width * scale, height: base.size.height * scale)
         var art = base.cgImage
         if let color = color, let tinted = tinted(name, color: color, look: look ?? Look()) { art = tinted }
@@ -1346,6 +1201,25 @@ enum ToolArt {
                 printGrade(grade, soluble: look?.soluble ?? false, in: g, barrelEnd: rect.minX + CGFloat(end) * perPixel,
                            midY: rect.midY, barrelHeight: rect.height)
             }
+        }
+    }
+
+    /// Tools with no drawn picture yet (Allscreen's Marker, Fill and Text):
+    /// a symbol stands in, its right end where a picture's tip would be.
+    static let symbols: [String: String] = [
+        "tool-marker": "highlighter", "tool-fill": "drop.fill", "tool-text": "textformat",
+    ]
+
+    /// A tool's picture from the asset catalogue, or its stand-in symbol.
+    static func image(named name: String) -> UIImage? {
+        if let image = UIImage(named: name) { return image }
+        guard let key = symbols.keys.first(where: { name.hasPrefix($0) }), let symbol = symbols[key],
+              let s = UIImage(systemName: symbol,
+                              withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .regular))?
+                .withTintColor(.label, renderingMode: .alwaysOriginal) else { return nil }
+        let size = CGSize(width: 48, height: 32)
+        return UIGraphicsImageRenderer(size: size).image { _ in
+            s.draw(at: CGPoint(x: size.width - s.size.width - 2, y: (size.height - s.size.height) / 2))
         }
     }
 

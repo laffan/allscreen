@@ -12,6 +12,23 @@ public enum ToolKind: Int, CaseIterable {
     case oil = 2
     /// Drinks wet ink (CARNET_TOOL_SPONGE); lays nothing.
     case sponge = 3
+    /// Allscreen: a poster marker's flat, opaque line (CARNET_TOOL_MARKER).
+    case marker = 4
+}
+
+/// Allscreen's ink brush has one setting, Ink (0...1): how much ink the
+/// brush carries. A full brush lays wet ink that flows and pools, its film
+/// smooth; a nearly dry one drags, its hairs showing (dry brush). The ink
+/// prints opaque either way (CARNET_COMPOSITE_PRINT). These give the
+/// engine's load, water and hair presence for it.
+public enum InkAmount {
+    public static let standard: Float = 0.7
+
+    public static func load(_ ink: Float) -> Float { 0.45 + 0.55 * clamped(ink) }
+    public static func water(_ ink: Float) -> Float { 0.3 * clamped(ink) }
+    public static func presence(_ ink: Float) -> Float { 0.85 - 0.75 * clamped(ink) }
+
+    private static func clamped(_ v: Float) -> Float { min(max(v, 0), 1) }
 }
 
 /// One raw stylus sample in canvas pixel space.
@@ -141,6 +158,7 @@ public final class StrokeEngine {
         case .pencil: return 0.271
         case .oil: return 0.457
         case .sponge: return 0.839
+        case .marker: return 0.193
         }
     }
 
@@ -354,6 +372,10 @@ public final class StrokeEngine {
             // pressure. Close dabs, as the oil brush's, since it works wet
             // paint as an empty oil brush does.
             return max(0.5, 0.1 * max(R, 1))
+        case .marker:
+            // markerCover() in CarnetCore.h sweeps the nib from one dab to
+            // the next, so the spacing need only follow the turns.
+            return max(0.5, 0.25 * max(R, 1))
         }
     }
 
@@ -364,6 +386,7 @@ public final class StrokeEngine {
         case .ink: return config.radius * 1.5 + 3
         case .oil: return config.radius * 1.42 + 3
         case .sponge: return config.radius + 3
+        case .marker: return config.radius + 3
         }
     }
 
@@ -501,7 +524,7 @@ public final class StrokeEngine {
                 let use = 0.0105 * ds / R * pf / max(config.load, 0.05)
                 reservoir = max(0, reservoir - use)
             }
-        case .pencil, .sponge:
+        case .pencil, .sponge, .marker:
             break
         }
         travel += ds

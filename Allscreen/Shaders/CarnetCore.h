@@ -1680,6 +1680,13 @@ SPL_INLINE PencilOut pencilDabBefore(float2 x, CarnetDab d, CarnetToolParams T, 
     return o;
 }
 
+// Allscreen: how much of the paper's tooth and grain a graded pencil
+// shows (1 = all, as Carnet draws). Less, so a pencil line prints as a
+// line with a soft, slightly broken edge rather than a scatter of grains;
+// light pressure still breaks it up some. Crumbs off soft leads are as
+// much fewer.
+SPL_CONSTANT float PENCIL_GRAIN = 0.5f;
+
 // A graded lead, as a pencil behaves rather than a stamp:
 //  - The point bears hardest at its middle and hardly at all at its rim,
 //    so at the rim only the highest grains of the tooth are touched and
@@ -1732,7 +1739,7 @@ SPL_INLINE PencilOut pencilDabGraded(float2 x, CarnetDab d, CarnetToolParams T, 
     float fleck = h01(hash2i(int(grainCell.x), int(grainCell.y), 277U)) - 0.5f;
     float tooth = (paperH - 0.50f) * (0.60f + 0.90f * S.tooth)
                 + fleck * (0.20f + 0.22f * S.tooth);
-    tooth *= (1.0f - 0.82f * paintCover) * (1.0f - 0.45f * burnish);
+    tooth *= (1.0f - 0.82f * paintCover) * (1.0f - 0.45f * burnish) * PENCIL_GRAIN;
 
     float face = saturate(0.5f + 0.5f * along / rMajor);
     float load = p * mix(1.0f, 0.40f + 0.24f * face, tilt);
@@ -1747,7 +1754,7 @@ SPL_INLINE PencilOut pencilDabGraded(float2 x, CarnetDab d, CarnetToolParams T, 
         uint stretch = uint(int(floor(d.travel / max(1.5f * r, 1.0f))));
         uint hc = hash2i(int(grainCell.x), int(grainCell.y), seed ^ (stretch * 0x9e3779b9U) ^ 0x51edU);
         float rim = q < 1.0f ? 0.5f : 2.0f * (PENCIL_CRUMB_Q - q);
-        float chance = 0.05f * crumbs * load * rim * (0.4f + 1.2f * saturate(paperH));
+        float chance = 0.05f * PENCIL_GRAIN * crumbs * load * rim * (0.4f + 1.2f * saturate(paperH));
         if (h01(hc) < chance) o.k += 5.0f * travel * (0.5f + 0.5f * load);
     }
     if (q >= 1.0f) return o;
@@ -1770,7 +1777,7 @@ SPL_INLINE PencilOut pencilDabGraded(float2 x, CarnetDab d, CarnetToolParams T, 
                 + 0.05f * saturate(d.speed / (2500.0f * res))
                 - 0.10f * (0.7f + 0.6f * h) * streak;
     plane = max(plane, -0.34f + 0.22f * h);
-    float width = 0.10f + 0.10f * soft;
+    float width = (0.10f + 0.10f * soft) * (2.0f - PENCIL_GRAIN);
     float contact = smoothstep(plane - width, plane + width, tooth);
 
     // The hand's pressure drifts along the stroke.
@@ -1789,6 +1796,39 @@ SPL_INLINE PencilOut pencilDab(float2 x, CarnetDab d, CarnetToolParams T, float 
     // The eraser end keeps the old contact whatever the grade.
     if (!pencilGraded(T) || T.erase > 0.5f) return pencilDabBefore(x, d, T, paperH, burnish, paintCover, S);
     return pencilDabGraded(x, d, T, paperH, burnish, paintCover, S);
+}
+
+// ---------------------------------------------------------------------------
+// Allscreen's marker: a poster marker's round felt nib, laying flat,
+// opaque ink of an even width (pressure barely changes it) with a crisp,
+// antialiased edge. Its ink goes straight into the stain (as the stamp's
+// does), already dry, and where the line crosses itself or other ink it
+// does not get darker (k_marker keeps the denser of the two).
+// ---------------------------------------------------------------------------
+SPL_INLINE float markerRadius(float R, float pressure)
+{
+    return max(R * (0.88f + 0.12f * saturate(pressure)), 0.6f);
+}
+
+// How much of a pixel (its centre x) one dab's nib covers: the nib swept
+// from where the last dab was (d.ds back along d.dir) to this one, so the
+// line's edge stays smooth however far apart the dabs fall.
+SPL_INLINE float markerCover(float2 x, CarnetDab d, CarnetToolParams T)
+{
+    float r = markerRadius(T.radius, d.pressure);
+    float2 b = d.pos;
+    float2 a = b - d.dir * max(d.ds, 0.0f);
+    float2 ab = b - a;
+    float len2 = dot(ab, ab);
+    float t = len2 > 1e-6f ? saturate(dot(x - a, ab) / len2) : 1.0f;
+    float dist = length(x - (a + ab * t));
+    return saturate(r + 0.5f - dist);
+}
+
+// The marker's ink as optical density, from its colour (black: about 4.6).
+SPL_INLINE float3 markerDensity(float3 color)
+{
+    return -log(clamp(color, float3(0.01f), float3(1.0f)));
 }
 
 // Water-soluble leads (watercolour pencils, water-soluble graphite). The
@@ -2411,6 +2451,42 @@ SPL_INLINE float4 composite(CompositeIn c, CarnetSurfaceParams S, float3 L)
     return f4(col + spec, hidden);
 }
 
+// ---------------------------------------------------------------------------
+// Allscreen's print look (CARNET_COMPOSITE_PRINT): how much of the paper
+// the marks cover, as flat ink: no light, relief, gloss, damp or dry
+// shift. Every medium is drawn in black and printed as one colour (the
+// layer's colour group), so coverage is all a layer keeps. Ink is
+// opaque: past a thin wash it covers fully, so its pools, runs and
+// feathered edges keep their shapes without the greys between; paint
+// covers as thickly as it lies; pencil covers as its graphite does.
+// ---------------------------------------------------------------------------
+SPL_CONSTANT float PRINT_INK_LO = 0.04f;   // ink darkness (sRGB, on white) that starts to print
+SPL_CONSTANT float PRINT_INK_HI = 0.28f;   // and that prints solid
+
+// How dark a colour (linear) reads on white, in sRGB: its darkest channel.
+SPL_INLINE float printDarkness(float3 linear)
+{
+    float3 s = linearToSrgb(clamp(linear, float3(0.0f), float3(1.0f)));
+    return 1.0f - min(s.x, min(s.y, s.z));
+}
+
+// Ink (optical densities, dry and suspended together) as it prints.
+SPL_INLINE float printInk(float3 density)
+{
+    return smoothstep(PRINT_INK_LO, PRINT_INK_HI, printDarkness(exp(-max(density, float3(0.0f)))));
+}
+
+SPL_INLINE float printCoverage(CompositeIn c)
+{
+    // What is baked into the base (paint dried under fresh paint, a
+    // pasted picture), as it reads on white; then wet paint over it, ink
+    // over that, and pencil on top.
+    float d = printDarkness(c.base.xyz);
+    d = mix(d, printDarkness(c.oilC), oilCoverage(c.oilV));
+    d = 1.0f - (1.0f - d) * (1.0f - printInk(c.stain + c.susp));
+    return saturate(mix(d, 1.0f, graphiteCoverage(c.graphite)));
+}
+
 
 // ---------------------------------------------------------------------------
 // Pieces: marks lifted with the scissors, or a pasted image, floating over
@@ -2502,6 +2578,17 @@ SPL_INLINE float4 pieceLook(Piece p)
 SPL_INLINE float4 pieceLookDry(Piece p)
 {
     return pieceLookWith(p, false);
+}
+
+// The piece as it will print (see printCoverage): how much of the paper
+// it covers where it lands. Its values are already multiplied by the
+// outline, so its edge fades out.
+SPL_INLINE float printPieceCoverage(Piece p)
+{
+    float d = printDarkness(p.base.xyz + float3(1.0f - saturate(p.base.w)));
+    if (p.oil.w > 1e-6f) d = mix(d, printDarkness(pieceOilColor(p)), oilCoverage(p.oil.w));
+    d = 1.0f - (1.0f - d) * (1.0f - printInk(p.stain.xyz));
+    return saturate(mix(d, 1.0f, graphiteCoverage(p.surf.x)));
 }
 
 // The piece's wet paint colour with its ink and pencil (which lie over

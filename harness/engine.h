@@ -61,6 +61,7 @@ struct Engine {
     void canvasClear();
     void setSurface(int surfaceKind);
     void pencil(const std::vector<CarnetDab>& dabs);
+    void marker(const std::vector<CarnetDab>& dabs);   // k_marker (Allscreen)
     void inkDeposit(const std::vector<CarnetDab>& dabs, double now = 0);
     // Tiles where the current ink stroke may stir the puddle (wet when it
     // began, as Renderer's inkStrokeOrigin); empty: nowhere, as a stroke
@@ -76,6 +77,8 @@ struct Engine {
     void composite(std::vector<uint8_t>& rgb) const;
     // Transparent export: composite on flat white, then white-to-alpha.
     void compositeClear(std::vector<uint8_t>& rgba) const;
+    // Allscreen's print look (CARNET_COMPOSITE_PRINT): coverage, black on white.
+    void compositePrint(std::vector<uint8_t>& rgb) const;
     void compositeRGBA(std::vector<uint8_t>& rgba, bool clear, bool paperOnly = false) const;
     // The move tool (Renderer.encodeMove): Dry, then base, surf, stain,
     // lead and soluble slide by (dx, dy); uncovered pixels are cleared.

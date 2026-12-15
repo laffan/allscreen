@@ -494,7 +494,7 @@ final class StampboxViewController: UIViewController {
             data = LayerPictures.jpeg(face, maxSide: max(face.width, face.height))
         case .png:
             data = StampStore.rubber(face).flatMap { LayerPictures.png($0) }
-        case .psd:
+        case .psd, .films, .filmsPSD:
             data = StampStore.rubber(face).flatMap { rubber -> Data? in
                 let w = rubber.width, h = rubber.height
                 let row = PSDFile.OutRow(name: "Stamp", hidden: false, opacity: 1, expanded: true, picture: rubber,

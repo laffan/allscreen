@@ -146,6 +146,29 @@ Rect Engine::dabRect(const std::vector<CarnetDab>& dabs, float reach) const
 }
 
 // k_pencil
+// k_marker: the nib's cover over the dabs, laid into the stain as dry ink.
+void Engine::marker(const std::vector<CarnetDab>& dabs)
+{
+    if (dabs.empty()) return;
+    float maxDs = 0.0f;
+    for (const CarnetDab& d : dabs) maxDs = std::max(maxDs, d.ds);
+    float reach = U.tool.radius + maxDs + 2.0f;
+    Rect r = dabRect(dabs, reach);
+    #pragma omp parallel for schedule(dynamic, 4)
+    for (int y = r.y0; y < r.y1; ++y) {
+        for (int xx = r.x0; xx < r.x1; ++xx) {
+            float2 x = f2(float(xx) + 0.5f, float(y) + 0.5f);
+            float m = 0.0f;
+            for (const CarnetDab& d : dabs) m = std::max(m, markerCover(x, d, U.tool));
+            if (m <= 0.0f) continue;
+            float4 st = stain.read(xx, y);
+            float3 od = markerDensity(U.tool.color.xyz) * m;
+            if (od.x <= st.x && od.y <= st.y && od.z <= st.z) continue;
+            stain.write(toHalf(f4(max(st.xyz, od), st.w)), xx, y);
+        }
+    }
+}
+
 void Engine::pencil(const std::vector<CarnetDab>& dabs)
 {
     if (dabs.empty()) return;
@@ -1157,6 +1180,35 @@ void Engine::composite(std::vector<uint8_t>& rgb) const
     rgb.resize(size_t(W) * H * 3);
     for (size_t i = 0; i < size_t(W) * H; ++i)
         for (int c = 0; c < 3; ++c) rgb[i * 3 + c] = rgba[i * 4 + c];
+}
+
+// k_composite with CARNET_COMPOSITE_PRINT: the marks as flat ink
+// (carnet::printCoverage), black on white.
+void Engine::compositePrint(std::vector<uint8_t>& rgb) const
+{
+    rgb.assign(size_t(W) * H * 3, 255);
+    #pragma omp parallel for schedule(dynamic, 8)
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            float4 sf = surf.read(x, y), ol = oil.read(x, y), wt = ink.read(x, y);
+            CompositeIn ci{};
+            ci.base = base.read(x, y);
+            ci.paper = float3(1.0f);
+            ci.lead = lead.read(x, y).xyz;
+            ci.oilC = ol.xyz;
+            ci.oilV = ol.w;
+            ci.graphite = sf.x;
+            float4 st = stain.read(x, y);
+            ci.stain = st.xyz;
+            ci.body = st.w;
+            ci.susp = wt.xyz;
+            ci.water = wt.w;
+            float cov = printCoverage(ci);
+            uint8_t v = uint8_t((1.0f - cov) * 255.0f + 0.5f);
+            uint8_t* px = &rgb[(size_t(y) * W + x) * 3];
+            px[0] = px[1] = px[2] = v;
+        }
+    }
 }
 
 // Same conversion as ImageExport.whiteToAlpha (Swift).

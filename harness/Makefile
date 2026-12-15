@@ -20,7 +20,7 @@ BUILD    := build
 SCENARIOS := ink wash pencil oil mixed interact blend
 SURFACES  := 0 1 2
 
-.PHONY: all check test run clean psd pencil stamp
+.PHONY: all check test run clean psd pencil stamp projectfiles
 
 all: $(BUILD)/run $(BUILD)/strokegen
 
@@ -97,6 +97,14 @@ $(BUILD)/psd_test: psd_test/main.c $(PSD_SRC) | $(BUILD)
 psd: $(BUILD)/psd_test
 	$(BUILD)/psd_test
 	psd_test/crosscheck.sh $(BUILD)/psd_test
+
+# Ink coverage, colour groups from Photoshop files, composites and print
+# sizes (App/ProjectFiles.swift, plain Swift).
+$(BUILD)/projectfiles: ../Allscreen/App/ProjectFiles.swift projectfiles/main.swift | $(BUILD)
+	$(SWIFTC) -O ../Allscreen/App/ProjectFiles.swift projectfiles/main.swift -o $@
+
+projectfiles: $(BUILD)/projectfiles
+	$(BUILD)/projectfiles
 
 test: $(BUILD)/media_test $(BUILD)/erase_test $(BUILD)/place_test $(BUILD)/stroke_test $(BUILD)/style_test psd
 	$(BUILD)/style_test

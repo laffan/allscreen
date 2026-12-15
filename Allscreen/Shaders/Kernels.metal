@@ -193,6 +193,34 @@ kernel void k_pencil(constant CarnetUniforms& U               [[buffer(BUF_UNIFO
 }
 
 // ---------------------------------------------------------------------------
+// Allscreen's marker: one threadgroup per touched tile, as k_pencil. The
+// nib's cover over the tile's dabs, laid into the stain as dry ink; where
+// ink is already as dense, nothing changes (a flat line).
+// ---------------------------------------------------------------------------
+kernel void k_marker(constant CarnetUniforms& U                [[buffer(BUF_UNIFORMS)]],
+                     device const CarnetDab* dabs               [[buffer(BUF_DABS)]],
+                     device const uint2* bins                  [[buffer(BUF_TILES)]],
+                     texture2d<float, access::read_write> stain [[texture(TEX_STAIN)]],
+                     uint2 tg [[threadgroup_position_in_grid]],
+                     uint2 tid [[thread_position_in_threadgroup]])
+{
+    uint2 bin = bins[tg.x];
+    int2 p = tilePixel(bin.x, tid);
+    if (!insideCanvas(p, U)) return;
+    float2 x = carnet::toF2(p) + 0.5f;
+    float m = 0.0f;
+    for (uint mask = bin.y; mask != 0; mask &= mask - 1u) {
+        m = max(m, carnet::markerCover(x, dabs[ctz(mask)], U.tool));
+    }
+    if (m <= 0.0f) return;
+    uint2 c = carnet::toU2(p);
+    float4 st = stain.read(c);
+    float3 od = carnet::markerDensity(U.tool.color.xyz) * m;
+    if (od.x <= st.x && od.y <= st.y && od.z <= st.z) return;
+    stain.write(carnet::roundHalf(carnet::f4(max(st.xyz, od), st.w)), c);
+}
+
+// ---------------------------------------------------------------------------
 // Ink brush: accumulate each tile's dabs in stroke order into the
 // current wet film, including film laid by previous dabs in this batch.
 // ---------------------------------------------------------------------------
@@ -1248,6 +1276,17 @@ kernel void k_stamp(constant CarnetUniforms& U                  [[buffer(BUF_UNI
     float2 px = carnet::f2(length(S.axisX), length(S.axisY)) / S.size * 0.25f;
     float f = 0.25f * (face.sample(s, uv + carnet::f2(-px.x, -px.y)).x + face.sample(s, uv + carnet::f2(px.x, -px.y)).x
                      + face.sample(s, uv + carnet::f2(-px.x, px.y)).x + face.sample(s, uv + carnet::f2(px.x, px.y)).x);
+    if (S.ink > 0.5f * (1.0f + CARNET_STAMP_FILL)) {
+        // Allscreen's Fill: the mask, flat, as dry ink; where ink is
+        // already as dense nothing changes (k_marker does the same).
+        if (f <= 0.0f) return;
+        uint2 cf = carnet::toU2(p);
+        float4 st = stain.read(cf);
+        float3 od = S.density.xyz * saturate(f);
+        if (od.x <= st.x && od.y <= st.y && od.z <= st.z) return;
+        stain.write(carnet::roundHalf(carnet::f4(max(st.xyz, od), st.w)), cf);
+        return;
+    }
     float2 r = carnet::f2(2.5f, 2.5f) * S.faceScale / S.size;
     float near = 0.0f;
     for (int k = 0; k < 8; ++k) {
@@ -1365,6 +1404,30 @@ kernel void k_composite(constant CarnetUniforms& U               [[buffer(BUF_UN
     ci.hu = height[i - side].x;  ci.wu = height[i - side].y;
     ci.hd = height[i + side].x;  ci.wd = height[i + side].y;
 
+    if ((U.flags & CARNET_COMPOSITE_PRINT) != 0) {
+        // Allscreen: the marks as flat ink (carnet::printCoverage) in the
+        // open group's colour, over the canvas colour and the layers under
+        // the open one, under the layers over it (all premultiplied sRGB,
+        // already in their groups' colours). An export of the marks alone
+        // is their coverage as grey on white, alpha = coverage.
+        float cov = paperOnly ? 0.0f : carnet::printCoverage(ci);
+        if (CARNET_COMPOSITE_MODE(U.flags) == CARNET_COMPOSITE_CLEAR) {
+            display.write(carnet::f4(float3(1.0f - cov), cov), c);
+            return;
+        }
+        float3 col = U.canvasColor.xyz;
+        if (layered) {
+            float4 below = layersUnder.read(c);
+            col = col * (1.0f - below.w) + below.xyz;
+        }
+        col = carnet::lerp(col, U.inkColor.xyz, cov * (layered ? saturate(U.layerOpacity) : 1.0f));
+        if (layered && !paperOnly) {
+            float4 above = layersOver.read(c);
+            col = above.xyz + (1.0f - above.w) * col;
+        }
+        display.write(carnet::f4(clamp(col, float3(0.0f), float3(1.0f)), 1.0f), c);
+        return;
+    }
     float4 lit = carnet::composite(ci, U.surface, U.light.xyz);
     float3 srgb = carnet::linearToSrgb(lit.xyz);
     uint h = carnet::hash2i(p.x, p.y, 7u);
@@ -1486,7 +1549,11 @@ fragment float4 f_display(DisplayVertexOut in                     [[stage_in]],
         float2 q = cp - D.shift;
         if (q.x >= 0.0f && q.y >= 0.0f && q.x < D.canvasSize.x && q.y < D.canvasSize.y) {
             float4 m = displayTap(marks, q, D.canvasSize, footprint, n);
-            if (D.layers > 0.5f) {
+            if (D.print > 0.5f) {
+                // Allscreen: the marks' coverage (grey on white, alpha =
+                // coverage) slides in the open group's colour.
+                c = carnet::f4(carnet::lerp(c.xyz, D.inkColor.xyz, saturate(m.w)), 1.0f);
+            } else if (D.layers > 0.5f) {
                 // A layered scrap: the open layer slides as k_composite
                 // lays it (over the paper and the layers under it, which
                 // stay put), the layers over it stay on top below.
@@ -1552,7 +1619,10 @@ fragment float4 f_display(DisplayVertexOut in                     [[stage_in]],
                 piece.oil = pOil.sample(s, uv) * left;
                 int t = carnet::pieceCopyTint(kx, ky, D.pieceJitter, min(W.tintCount, CARNET_PIECE_TINTS_MAX));
                 piece = carnet::pieceAdjusted(piece, D.pieceHue, t >= 0 ? W.tints[t] : D.pieceTint);
-                if (!carnet::pieceIsEmpty(piece)) {
+                if (!carnet::pieceIsEmpty(piece) && D.print > 0.5f) {
+                    // Allscreen: as it will print, in the open group's colour.
+                    c = carnet::f4(carnet::lerp(c.xyz, D.inkColor.xyz, carnet::printPieceCoverage(piece)), c.w);
+                } else if (!carnet::pieceIsEmpty(piece)) {
                     float4 look = carnet::pieceLook(piece);
                     float3 under = carnet::srgbToLinear(c.xyz);
                     float3 out = max(look.xyz + under * look.w, float3(0.0f));

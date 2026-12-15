@@ -1,14 +1,16 @@
 // LayeredScrap.swift
 //
-// A layered scrap: a scrap made from a Photoshop file, the one kind of
-// drawing with layers. Its layers are listed top first, as Photoshop's
-// Layers panel lists them, and may sit in folders. Each layer is a
-// drawing of its own (strokes, canvas, kept like a notebook's pages and
-// hidden from the desk); the scrap itself is an empty drawing that the
-// desk shows, with a thumbnail of all the layers. Only the open layer is
-// on the canvas; the others are pictures (each layer's transparent
-// export, kept beside it as <layer id>.layer.png), shown under and over
-// it (Renderer.setLayers) and written into exports.
+// A project: its colour groups, each a folder of layers, listed top
+// first as Photoshop's Layers panel lists them. Every brush marks in
+// black; a group's layers print in the group's one colour, over the
+// project's canvas colour. At most five groups (five screens).
+// Each layer is a drawing of its own (strokes, canvas, hidden from the
+// projects grid); the project itself is an empty drawing that the grid
+// shows, with a thumbnail of all the layers. Only the open layer is on
+// the canvas; the others are pictures (each layer's transparent export:
+// black, its alpha the marks' coverage, kept beside it as
+// <layer id>.layer.png), tinted with their group's colour and shown
+// under and over it (Renderer.setLayers) and written into exports.
 //
 // PSDFile below turns a .psd into rows of layers and back, through
 // PSDCodec.c.
@@ -31,6 +33,9 @@ struct LayerNode: Codable, Equatable {
     var expanded: Bool = true
     /// A folder's rows, top first.
     var children: [LayerNode] = []
+    /// A colour group (a folder at the top level): the colour its layers
+    /// print in, sRGB 0...1.
+    var color: [Float]? = nil
 }
 
 /// Where a row sits: in a folder (nil: at the top level), at an index of
@@ -56,6 +61,12 @@ struct LayerStack: Codable {
     /// modified date then): a picture older than its drawing is written
     /// again once the layer is open.
     var pictureOf: [UUID: Date] = [:]
+    /// The canvas colour under every group, sRGB 0...1 (nil: white).
+    var canvasColor: [Float]? = nil
+    /// Pixels per inch (nil: 300), and the units its size was given in
+    /// ("in" or "cm").
+    var dpi: Float? = nil
+    var units: String? = nil
 
     // MARK: Reading the tree
 
@@ -377,38 +388,6 @@ enum LayerPictures {
 // MARK: - PSD files
 
 /// A Photoshop file as Allscreen takes it in: rows of layers, top first.
-struct PSDPicture {
-    struct Row {
-        var name: String
-        var hidden: Bool
-        var opacity: Float
-        /// Nil for a layer.
-        var folder: Folder?
-        /// A layer's pixels: straight RGBA at its place in the picture
-        /// (nil when it is empty).
-        var pixels: Pixels?
-    }
-
-    struct Folder {
-        var expanded: Bool
-        var rows: [Row]
-    }
-
-    struct Pixels {
-        var left: Int
-        var top: Int
-        var width: Int
-        var height: Int
-        var rgba: [UInt8]
-    }
-
-    var width: Int
-    var height: Int
-    var rows: [Row]
-    /// Some layer used a blend mode other than Normal (shown as Normal).
-    var hadBlendModes: Bool
-}
-
 enum PSDFile {
     enum Failure: Error {
         case unreadable(String)
@@ -472,7 +451,7 @@ enum PSDFile {
             top = [PSDPicture.Row(name: "Background", hidden: false, opacity: 1, folder: nil, pixels: px)]
         }
         guard !top.isEmpty else { throw Failure.unreadable("The file holds no picture that can be read.") }
-        return PSDPicture(width: width, height: height, rows: top, hadBlendModes: blends)
+        return PSDPicture(width: width, height: height, rows: top, hadBlendModes: blends, resolution: doc.resolution)
     }
 
     /// A layer's pixels as a picture as large as the whole, at its place
@@ -524,7 +503,7 @@ enum PSDFile {
     /// Writes an 8-bit RGB .psd, `width` x `height`: the rows (top first)
     /// as layers and folders, and `composite` (premultiplied RGBA, the
     /// visible layers flattened) as its merged picture.
-    static func write(width: Int, height: Int, rows: [OutRow], composite: [UInt8]) -> Data? {
+    static func write(width: Int, height: Int, rows: [OutRow], composite: [UInt8], resolution: Float = 0) -> Data? {
         guard width > 0, height > 0, composite.count >= width * height * 4 else { return nil }
         // File order: bottom first; a folder's end marker, its rows, its record.
         var layers: [PSDLayer] = []
@@ -585,6 +564,7 @@ enum PSDFile {
         let merged = malloc(width * height * 4)!.assumingMemoryBound(to: UInt8.self)
         straight.withUnsafeBufferPointer { merged.update(from: $0.baseAddress!, count: width * height * 4) }
         doc.composite = merged
+        doc.resolution = resolution
         defer { psd_free(&doc) }
         var length = 0
         guard let bytes = psd_write(&doc, &length) else { return nil }
@@ -614,21 +594,138 @@ enum PSDFile {
     }
 }
 
+// MARK: - Colour groups
+
+extension LayerStack {
+    /// Pixels per inch.
+    var resolution: Float { dpi ?? 300 }
+    var printUnits: PrintUnits { units.flatMap { PrintUnits(rawValue: $0) } ?? .inches }
+    /// The canvas colour, sRGB 0...1.
+    var paper: SIMD3<Float> { Self.rgb(canvasColor) ?? SIMD3<Float>(1, 1, 1) }
+
+    /// The colour groups: the folders at the top level, top first.
+    var groups: [LayerNode] { rows.filter { $0.isFolder } }
+
+    /// The group a layer (or a group) is in.
+    func group(of id: UUID) -> LayerNode? {
+        if let g = rows.first(where: { $0.id == id && $0.isFolder }) { return g }
+        return folders(holding: id).first
+    }
+
+    /// A group's colour, sRGB 0...1 (black when it has none).
+    static func color(of group: LayerNode?) -> SIMD3<Float> {
+        rgb(group?.color) ?? SIMD3<Float>(0, 0, 0)
+    }
+
+    /// The colour a layer prints in: its group's.
+    func inkColor(of id: UUID) -> SIMD3<Float> { Self.color(of: group(of: id)) }
+
+    static func rgb(_ c: [Float]?) -> SIMD3<Float>? {
+        guard let c = c, c.count >= 3 else { return nil }
+        return SIMD3<Float>(c[0], c[1], c[2])
+    }
+
+    /// The groups bottom first, as they print: each shown or not, at its
+    /// opacity, with its layers bottom first (shown ones, each at its
+    /// own opacity times any folder's inside the group). A layer at the
+    /// top level outside any group prints in black, as a group of its own.
+    var printOrder: [(group: LayerNode, color: SIMD3<Float>, shown: Bool, opacity: Float,
+                      layers: [(id: UUID, opacity: Float)])] {
+        rows.reversed().map { r in
+            var layers: [(id: UUID, opacity: Float)] = []
+            func walk(_ rows: [LayerNode], opacity: Float) {
+                for n in rows.reversed() where !n.hidden {
+                    if n.isFolder { walk(n.children, opacity: opacity * n.opacity) } else {
+                        layers.append((n.id, opacity * n.opacity))
+                    }
+                }
+            }
+            if r.isFolder { walk(r.children, opacity: 1) } else if !r.hidden { layers.append((r.id, r.opacity)) }
+            return (group: r, color: Self.color(of: r.isFolder ? r : nil), shown: !r.hidden,
+                    opacity: r.isFolder ? r.opacity : 1, layers: layers)
+        }
+    }
+}
+
+extension LayerPictures {
+    /// A picture's ink (its alpha), stretched over width x height.
+    static func coverage(_ image: CGImage, width: Int, height: Int) -> [UInt8] {
+        var out = [UInt8](repeating: 0, count: max(width, 0) * max(height, 0))
+        guard width > 0, height > 0 else { return out }
+        // Drawn straight into alpha alone; through RGBA if that is refused.
+        let drawn: Bool = out.withUnsafeMutableBytes { b in
+            guard let ctx = CGContext(data: b.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
+                                      bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue) else { return false }
+            ctx.interpolationQuality = .high
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        if drawn { return out }
+        let px = pixels(image, width: width, height: height)
+        for p in 0..<out.count { out[p] = px[p * 4 + 3] }
+        return out
+    }
+
+    /// Each group's ink, bottom first: its shown layers' pictures laid one
+    /// over another. Hidden groups are left out unless `hidden`.
+    static func groupCoverages(_ s: LayerStack, pictures: [UUID: CGImage], width: Int, height: Int,
+                               hidden: Bool = false)
+        -> [(group: LayerNode, color: SIMD3<Float>, opacity: Float, coverage: [UInt8])] {
+        s.printOrder.compactMap { g in
+            guard g.shown || hidden else { return nil }
+            var acc = [UInt8](repeating: 0, count: width * height)
+            for l in g.layers {
+                guard let image = pictures[l.id] else { continue }
+                autoreleasepool {
+                    Coverage.accumulate(&acc, coverage(image, width: width, height: height), opacity: l.opacity)
+                }
+            }
+            return (g.group, g.color, g.opacity, acc)
+        }
+    }
+
+    /// The print as it will look, premultiplied RGBA: the canvas colour
+    /// (left clear when `canvas` is false), then every shown group's ink
+    /// in its colour.
+    static func composite(_ s: LayerStack, pictures: [UUID: CGImage], width: Int, height: Int,
+                          canvas: Bool = true) -> [UInt8] {
+        let groups = groupCoverages(s, pictures: pictures, width: width, height: height)
+        return Coverage.composite(groups.map { ($0.coverage, $0.color, $0.opacity) },
+                                  canvas: canvas ? s.paper : nil, count: width * height)
+    }
+
+    /// Pictures (black ink) tinted, each with its colour, and flattened at
+    /// their opacities, bottom first: the groups under or over the open
+    /// layer on the canvas. Premultiplied RGBA.
+    static func flatten(tinted pictures: [(image: CGImage, opacity: Float, color: SIMD3<Float>)],
+                        width: Int, height: Int) -> [UInt8] {
+        var acc: [(coverage: [UInt8], color: SIMD3<Float>, opacity: Float)] = []
+        for p in pictures where p.opacity > 0 {
+            acc.append((coverage(p.image, width: width, height: height), p.color, p.opacity))
+        }
+        return Coverage.composite(acc, canvas: nil, count: width * height)
+    }
+}
+
 // MARK: - Export formats
 
-/// What Export writes: JPEG with the paper, a transparent PNG of the
-/// marks, or a Photoshop file (the transparent picture as a layer; a
-/// layered scrap's layers and folders as they are).
+/// What Export writes: the print as a JPEG (on the canvas colour) or a
+/// transparent PNG, or a Photoshop file of the groups and their layers;
+/// or, for the print shop, the films: a black-and-white PNG per colour
+/// group, or a Photoshop file with one such layer per group.
 enum ExportFormat {
     case jpeg
     case png
     case psd
+    case films
+    case filmsPSD
 
     var fileExtension: String {
         switch self {
         case .jpeg: return "jpg"
-        case .png: return "png"
-        case .psd: return "psd"
+        case .png, .films: return "png"
+        case .psd, .filmsPSD: return "psd"
         }
     }
 }

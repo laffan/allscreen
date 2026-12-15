@@ -576,6 +576,57 @@ func flowScenario() -> [Action] {
             .wait(0.74), .snapshot(2), .wait(10), .snapshot(3)]
 }
 
+// Allscreen's print look: rows of ink brush strokes at Ink 0, 0.25,
+// 0.5, 0.75 and 1 (InkAmount), each a long stroke of changing pressure,
+// a quick flick, a slow stroke that rests, and two crossing strokes; then
+// pencil (a line of rising pressure, and shading at three pressures) and oil (render with CARNET_PRINT=1).
+func printScenario() -> [Action] {
+    var a: [Action] = []
+    for (i, ink) in [Float(0), 0.25, 0.5, 0.75, 1].enumerated() {
+        let y = 70 + Float(i) * 120
+        func spec(_ r: Float, _ d: Double, _ path: @escaping (Float) -> SIMD2<Float>,
+                  _ p: @escaping (Float) -> Float, pause: (Float, Double)? = nil) -> StrokeSpec {
+            StrokeSpec(tool: .ink, radius: r, load: InkAmount.load(ink), water: InkAmount.water(ink),
+                       presence: InkAmount.presence(ink), color: black, duration: d, path: path, pressure: p,
+                       pause: pause)
+        }
+        a.append(.stroke(spec(14, 1.2, wave(SIMD2(40, y), SIMD2(560, y), amp: 25, cycles: 1.5),
+                              { t in 0.15 + 0.8 * sin(min(t * 1.3, 1) * .pi * 0.5) * (1 - 0.6 * t * t) })))
+        a.append(.stroke(spec(14, 0.14, line(SIMD2(600, y + 35), SIMD2(760, y - 35)), bell(0.2, 0.8))))
+        a.append(.stroke(spec(10, 1.0, line(SIMD2(800, y), SIMD2(1020, y)), { _ in 0.55 }, pause: (0.5, 0.8))))
+        a.append(.stroke(spec(16, 0.6, line(SIMD2(1060, y - 40), SIMD2(1200, y + 40)), bell(0.4, 0.9))))
+        a.append(.stroke(spec(16, 0.6, line(SIMD2(1200, y - 40), SIMD2(1060, y + 40)), bell(0.4, 0.9))))
+    }
+    for (i, pressure) in [Float(0.2), 0.5, 0.9].enumerated() {
+        let y = 690 + Float(i) * 40
+        a.append(.stroke(StrokeSpec(tool: .pencil, radius: 3.5, duration: 1.4,
+                                    path: line(SIMD2(40, y), SIMD2(560, y)), pressure: ramp(0.05, 1.0))))
+        a.append(.stroke(StrokeSpec(tool: .pencil, radius: 3.5, duration: 2.0,
+                                    path: zigzag(origin: SIMD2(600 + Float(i) * 140, 670), width: 120, height: 120, rows: 16),
+                                    pressure: { _ in pressure })))
+    }
+    a.append(.stroke(StrokeSpec(tool: .oil, radius: 22, load: 0.8, color: black, duration: 1.2,
+                                path: wave(SIMD2(40, 840), SIMD2(1300, 840), amp: 20, cycles: 1), pressure: bell(0.3, 0.8))))
+    a.append(.stroke(StrokeSpec(tool: .oil, radius: 22, load: 0.4, color: black, duration: 1.2,
+                                path: line(SIMD2(40, 880), SIMD2(1300, 880)), pressure: bell(0.2, 0.5))))
+    // Markers: a fast curve, a slow line of changing pressure, crossing
+    // strokes, and a scribble at the smallest size.
+    a.append(.stroke(StrokeSpec(tool: .marker, radius: 9, duration: 0.5,
+                                path: wave(SIMD2(1240, 60), SIMD2(1380, 560), amp: 40, cycles: 1.5),
+                                pressure: bell(0.3, 0.8))))
+    a.append(.stroke(StrokeSpec(tool: .marker, radius: 13.5, duration: 1.6,
+                                path: line(SIMD2(1060, 640), SIMD2(1380, 640)), pressure: ramp(0.1, 1.0))))
+    a.append(.stroke(StrokeSpec(tool: .marker, radius: 6, duration: 0.3,
+                                path: line(SIMD2(1080, 690), SIMD2(1360, 780)), pressure: { _ in 0.5 })))
+    a.append(.stroke(StrokeSpec(tool: .marker, radius: 6, duration: 0.3,
+                                path: line(SIMD2(1360, 690), SIMD2(1080, 780)), pressure: { _ in 0.5 })))
+    a.append(.stroke(StrokeSpec(tool: .marker, radius: 4, duration: 1.0,
+                                path: zigzag(origin: SIMD2(1080, 795), width: 280, height: 20, rows: 4),
+                                pressure: { _ in 0.5 })))
+    a += [.snapshot(0), .wait(12.0), .snapshot(1)]
+    return a
+}
+
 // MARK: - main
 
 let args = CommandLine.arguments
@@ -605,6 +656,7 @@ case "interact": sim.run(interactScenario())
 case "blend": sim.run(blendScenario())
 case "papers": sim.run(paperSwitchScenario())
 case "stamps": sim.run(stampScenario())
+case "print": sim.run(printScenario())
 case "trim": sim.run(trimScenario(trimmed: args.count > 3 && args[3] == "trimmed", sim: sim))
 case "swatch":
     guard args.count >= 4, args[3] == "pencil" || Float(args[3]).map({ (0...1).contains($0) }) == true else {

@@ -587,7 +587,29 @@ int psd_read(const uint8_t *data, size_t length, PSDDocument *out, char *error, 
     out->height = (int32_t)height;
 
     skip(&r, u32(&r));   // colour mode data
-    skip(&r, u32(&r));   // image resources
+    // Image resources: only the resolution (ResolutionInfo, 1005) is kept.
+    {
+        uint32_t resources = u32(&r);
+        if (!r.ok || resources > r.n - r.at) { fail(error, errorLength, "The file is damaged."); return 0; }
+        size_t end = r.at + resources;
+        while (r.ok && r.at + 12 <= end && u32(&r) == fourcc("8BIM")) {
+            uint16_t id = u16(&r);
+            uint8_t nameLength = u8(&r);
+            skip(&r, nameLength + ((nameLength + 1) & 1));   // a Pascal string padded to even
+            uint32_t size = u32(&r);
+            if (!r.ok || size > end - r.at) break;
+            size_t next = r.at + size + (size & 1);
+            if (id == 1005 && size >= 16) {
+                double ppi = u32(&r) / 65536.0;
+                if (u16(&r) == 2) ppi *= 2.54;   // stored per centimetre
+                if (ppi > 0 && ppi < 100000) out->resolution = (float)ppi;
+            }
+            if (next > end) break;
+            seek(&r, next);
+        }
+        r.ok = 1;
+        seek(&r, end);
+    }
     uint64_t layerSection = len(&r);
     if (!r.ok || layerSection > r.n - r.at) { fail(error, errorLength, "The file is damaged."); return 0; }
     size_t sectionEnd = r.at + (size_t)layerSection;
@@ -856,7 +878,24 @@ uint8_t *psd_write(const PSDDocument *doc, size_t *outLength) {
     w16(&w, 8);
     w16(&w, 3);
     w32(&w, 0);   // colour mode data
-    w32(&w, 0);   // image resources
+    // Image resources: the resolution, when there is one (ResolutionInfo:
+    // 16.16 pixels per inch across and down, shown in inches).
+    if (doc->resolution > 0) {
+        uint32_t fixed = (uint32_t)(doc->resolution * 65536.0 + 0.5);
+        w32(&w, 28);
+        wkey(&w, "8BIM");
+        w16(&w, 1005);
+        w16(&w, 0);   // empty name, padded
+        w32(&w, 16);
+        w32(&w, fixed);
+        w16(&w, 1);
+        w16(&w, 1);
+        w32(&w, fixed);
+        w16(&w, 1);
+        w16(&w, 1);
+    } else {
+        w32(&w, 0);
+    }
 
     // Layer and mask information.
     size_t sectionAt = w.n;

@@ -460,6 +460,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         case snapshot(completion: (UUID, CanvasSnapshot?) -> Void)
         case restore(StrokeDocument, CanvasSnapshot)
         case export(transparent: Bool, completion: (Data?) -> Void)
+        case coverage(completion: ([UInt8]?, Int, Int) -> Void)
         case thumbnail(maxSide: Int, completion: (Data?, Int, Int) -> Void)
         case paperSwatch(width: Int, height: Int, completion: (CGImage?) -> Void)
         case pick(center: SIMD2<Int>, radius: Int, completion: (SIMD3<Float>?) -> Void)
@@ -520,6 +521,17 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var layersOver: MTLTexture?
     /// The open layer's opacity, as it is shown (its exports are opaque).
     private var layerOpacity: Float = 1
+    /// Allscreen's print look (CARNET_COMPOSITE_PRINT): the open layer's
+    /// marks shown as flat ink in `inkColor` (its colour group's), over
+    /// `canvasColor`. Both sRGB 0...1. Main thread.
+    var inkColor = SIMD3<Float>(0, 0, 0) {
+        didSet { if inkColor != oldValue { needsFullComposite = true; needsPresent = true } }
+    }
+    var canvasColor = SIMD3<Float>(1, 1, 1) {
+        didSet { if canvasColor != oldValue { needsFullComposite = true; needsPresent = true } }
+    }
+    /// k_composite's flags with the print look.
+    private static func printFlags(_ flags: Int32) -> Int32 { flags | Int32(CARNET_COMPOSITE_PRINT) }
     /// Rounding at the canvas corners, in drawable pixels (0: square). Main thread.
     var cornerRadius: Float = 0 { didSet { if cornerRadius != oldValue { needsPresent = true } } }
     /// Drawable pixels kept clear around the canvas (top, left, bottom,
@@ -630,7 +642,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         let names = ["k_paperInit", "k_canvasClear", "k_coarsePaper", "k_coarseClear", "k_pencil", "k_inkDeposit",
                      "k_inkFine", "k_inkCopy", "k_inkCoarse", "k_coarseCopy", "k_oilBrushLoad",
                      "k_oilBrush", "k_oilCanvas", "k_solvent", "k_dryAll", "k_composite", "k_shiftLayer",
-                     "k_liftPiece", "k_pieceFromImage", "k_placePiece", "k_tear", "k_pieceRaster", "k_stamp"]
+                     "k_liftPiece", "k_pieceFromImage", "k_placePiece", "k_tear", "k_pieceRaster", "k_stamp",
+                     "k_marker"]
         for n in names {
             guard let f = lib.makeFunction(name: n) else {
                 throw NSError(domain: "Allscreen", code: 2,
@@ -838,6 +851,52 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// `completion` runs on the main queue.
     func export(transparent: Bool, completion: @escaping (Data?) -> Void) {
         enqueue(.export(transparent: transparent, completion: completion))
+    }
+
+    /// The open layer's ink once the edits before this call have run: how
+    /// much of each canvas pixel it covers (0...255, rows top down), as
+    /// its transparent export has it, and the canvas's width and height.
+    /// `completion` runs on the main queue (nil if it could not be read).
+    func readCoverage(completion: @escaping ([UInt8]?, Int, Int) -> Void) {
+        enqueue(.coverage(completion: completion))
+    }
+
+    /// Allscreen's Fill: lays `mask` (how much of each pixel to cover,
+    /// 0...255, `width` x `height` canvas pixels, its top left at canvas
+    /// pixel `origin`) as flat, dry ink. It is kept as the press of a
+    /// stamp whose face is the mask (CARNET_STAMP_FILL), so Undo takes it
+    /// back in one step and a redraw lays it again. Main thread.
+    @discardableResult
+    func fill(mask: [UInt8], width: Int, height: Int, origin: SIMD2<Int>) -> Bool {
+        guard replay == nil, width > 0, height > 0, mask.count >= width * height,
+              let face = Self.fillFace(mask, width: width, height: height) else { return false }
+        let k = document.scale
+        let side = Float(face.width)
+        let center = (SIMD2<Float>(Float(origin.x), Float(origin.y)) + side / 2) / k
+        printStamp(StampPrint(face: face, center: center, side: side / k, rotation: 0,
+                              color: SIMD3<Float>(0, 0, 0), ink: CARNET_STAMP_FILL, seed: 0.5))
+        return true
+    }
+
+    /// A Fill's mask as a stamp's face: a square PNG (stamps are square),
+    /// black where it fills, white elsewhere, the mask at its top left.
+    private static func fillFace(_ mask: [UInt8], width: Int, height: Int) -> PlacedImage? {
+        let side = max(width, height)
+        var gray = [UInt8](repeating: 255, count: side * side)
+        for y in 0..<height {
+            let row = y * width, out = y * side
+            for x in 0..<width { gray[out + x] = 255 - mask[row + x] }
+        }
+        let data = NSMutableData()
+        guard let provider = CGDataProvider(data: Data(gray) as CFData),
+              let image = CGImage(width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: side,
+                                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: 0),
+                                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent),
+              let dest = CGImageDestinationCreateWithData(data as CFMutableData, "public.png" as CFString, 1, nil)
+        else { return nil }
+        CGImageDestinationAddImage(dest, image, nil)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return PlacedImage(data: [UInt8](data as Data), width: side, height: side)
     }
 
     /// A small picture of the canvas as it is shown, at most `maxSide`
@@ -1723,6 +1782,19 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     /// The floating piece's corners in view points, clockwise from its top
     /// left (as it was before turning).
+    /// The floating cut's outline where it now lies (canvas pixels), for
+    /// Fill; nil for a pasted image or no piece.
+    func pieceOutline() -> [SIMD2<Float>]? {
+        guard let p = piece, p.ready, case .lift(let outline) = p.source else { return nil }
+        let pose = p.pose
+        let c = cos(pose.rotation) * pose.scale, s = sin(pose.rotation) * pose.scale
+        let middle = SIMD2<Float>(Float(p.origin.x), Float(p.origin.y)) + p.size * 0.5
+        return outline.map { point in
+            let q = point - middle
+            return pose.center + SIMD2(c * q.x - s * q.y, s * q.x + c * q.y)
+        }
+    }
+
     func pieceCorners(scale: CGFloat) -> [CGPoint]? {
         guard let p = piece, p.ready else { return nil }
         return Renderer.corners(of: p, framed: true).map { viewPoint(fromCanvasPoint: $0, scale: scale) }
@@ -2985,6 +3057,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 encodeSnapshot(cb, completion: completion)
             case .export(let transparent, let completion):
                 encodeExport(cb, compute: &compute, transparent: transparent, completion: completion)
+            case .coverage(let completion):
+                encodeExport(cb, compute: &compute, transparent: true, coverage: completion) { _ in }
             case .thumbnail(let maxSide, let completion):
                 compute?.endEncoding()
                 compute = nil
@@ -3198,6 +3272,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 let layers = preview == nil ? nil : shownLayers
                 re.setFragmentTexture(layers?.over ?? display, index: 12)
                 du.layers = layers == nil ? 0 : 1
+                du.print = 1
+                du.inkColor = SIMD4<Float>(inkColor, 1)
                 re.setFragmentBytes(&du, length: MemoryLayout<CarnetDisplayUniforms>.stride, index: 0)
                 du.backdrop = backdrop == nil ? 0 : 1
                 if backdrop != nil {
@@ -3283,6 +3359,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         u.surface.resScale = document.density
         u.paperOrigin = document.paperOrigin * document.density
         u.tool = (t ?? tool).params
+        u.inkColor = SIMD4<Float>(inkColor, 1)
+        u.canvasColor = SIMD4<Float>(canvasColor, 1)
         return u
     }
 
@@ -3469,6 +3547,10 @@ final class Renderer: NSObject, MTKViewDelegate {
             // exchange then smears wet ink and paint and smudges pencil.
             encodeDabTiles(seg, enc: enc, now: now)
             encodeBrushExchange(seg.dabs, tool: t, mode: Int32(CARNET_EXCHANGE_SPONGE), enc: enc, now: now)
+
+        case .marker:
+            // k_marker lays its dry ink into the stain.
+            encodeDabTiles(seg, enc: enc, now: now)
         }
     }
 
@@ -3552,9 +3634,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         let t = seg.tool
         // The sponge works on the ink layer through the same kernel.
         let isInk = t.kind == .ink || t.kind == .sponge
+        let isMarker = t.kind == .marker
         setUniforms(enc, uniforms(tool: t))
         enc.setTexture(paper, index: Int(TEX_PAPER))
-        if isInk {
+        if isMarker {
+            enc.setTexture(stain, index: Int(TEX_STAIN))
+        } else if isInk {
             enc.setTexture(ink, index: Int(TEX_INK))
             enc.setTexture(stain, index: Int(TEX_STAIN))
             enc.setTexture(lead, index: Int(TEX_LEAD))
@@ -3591,7 +3676,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             guard !bins.isEmpty else { continue }
             upload(dabs, to: enc, index: Int(BUF_DABS))
             upload(bins, to: enc, index: Int(BUF_TILES))
-            dispatchTiles(enc, isInk ? "k_inkDeposit" : "k_pencil", count: bins.count)
+            dispatchTiles(enc, isMarker ? "k_marker" : isInk ? "k_inkDeposit" : "k_pencil", count: bins.count)
         }
     }
 
@@ -3684,6 +3769,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             u.flags = Int32(CARNET_COMPOSITE_VIEW | CARNET_COMPOSITE_LAYERS)
             u.layerOpacity = layerOpacity
         }
+        u.flags = Self.printFlags(u.flags)
         setUniforms(enc, u)
         enc.setBuffer(compositeListBuffers[fi], offset: 0, index: Int(BUF_TILES))
         enc.setBuffer(wetFlagBuffers[fi], offset: 0, index: Int(BUF_WET_FLAGS))
@@ -3702,15 +3788,20 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     // MARK: - Export
 
+    /// With `coverage`, the transparent composite's alpha goes to it
+    /// instead of an encoded picture to `completion`.
     private func encodeExport(_ cb: MTLCommandBuffer, compute: inout MTLComputeCommandEncoder?,
-                              transparent: Bool, completion: @escaping (Data?) -> Void) {
+                              transparent: Bool, coverage: (([UInt8]?, Int, Int) -> Void)? = nil,
+                              completion: @escaping (Data?) -> Void) {
         let w = canvasWidth, h = canvasHeight
         if exportImage == nil { exportImage = makeTexture(.rgba8Unorm, w, h) }
         if exportList == nil { exportList = device.makeBuffer(length: grid.count * 8, options: .storageModeShared) }
         let rowBytes = w * 4
         guard w > 0, h > 0, let image = exportImage, let list = exportList,
               let pixels = device.makeBuffer(length: rowBytes * h, options: .storageModeShared) else {
-            DispatchQueue.main.async { completion(nil) }
+            DispatchQueue.main.async {
+                if let coverage = coverage { coverage(nil, 0, 0) } else { completion(nil) }
+            }
             return
         }
         let entries = list.contents().assumingMemoryBound(to: SIMD2<UInt32>.self)
@@ -3728,6 +3819,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             u.flags = Int32(CARNET_COMPOSITE_VIEW | CARNET_COMPOSITE_LAYERS)
             u.layerOpacity = layerOpacity
         }
+        u.flags = Self.printFlags(u.flags)
         setUniforms(enc, u)
         enc.setBuffer(list, offset: 0, index: Int(BUF_TILES))
         enc.setBuffer(wetFlagBuffers[0], offset: 0, index: Int(BUF_WET_FLAGS))
@@ -3752,6 +3844,13 @@ final class Renderer: NSObject, MTKViewDelegate {
         blit.endEncoding()
         cb.addCompletedHandler { _ in
             DispatchQueue.global(qos: .userInitiated).async {
+                if let coverage = coverage {
+                    let px = pixels.contents().assumingMemoryBound(to: UInt8.self)
+                    var alpha = [UInt8](repeating: 0, count: w * h)
+                    for i in 0..<(w * h) { alpha[i] = px[i * 4 + 3] }
+                    DispatchQueue.main.async { coverage(alpha, w, h) }
+                    return
+                }
                 let data = ImageExport.encode(pixels.contents(), width: w, height: h, transparent: transparent)
                 DispatchQueue.main.async { completion(data) }
             }
@@ -3943,7 +4042,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         for (target, flags) in [(paperOnly, still), (marks, CARNET_COMPOSITE_CLEAR)] {
             var u = uniforms()
             u.tileCount = Int32(grid.count)
-            u.flags = Int32(flags)
+            u.flags = Self.printFlags(Int32(flags))
+            u.layerOpacity = layerOpacity
             setUniforms(enc, u)
             enc.setBuffer(list, offset: 0, index: Int(BUF_TILES))
             enc.setBuffer(wetFlagBuffers[0], offset: 0, index: Int(BUF_WET_FLAGS))

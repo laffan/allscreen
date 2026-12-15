@@ -1,10 +1,9 @@
 // Palettes.swift
 //
-// The palettes under the colour's palette button: sets of colours from
-// five palette sites (as gathered for the Simple Tileset Generator), and
-// the groups of colours saved in earlier versions. Choosing a whole
-// palette lays its colours in a tray over the colour history; tapping one
-// colour of a palette just takes that colour.
+// The palettes under a colour group's wheel (GroupColorViewController):
+// sets of colours from five palette sites (as gathered for the Simple
+// Tileset Generator), and palettes of your own (carried over from
+// Carnet's settings). Tapping a colour of a palette takes that colour.
 
 import UIKit
 
@@ -183,12 +182,12 @@ enum Palettes {
     /// those versions (which had a row of them) kept as one more group,
     /// "Saved Colours", the first time.
     static func yours() -> [ColorGroup] {
-        var groups = ColorGroups.load()
+        var groups = SavedPalettes.load()
         let saved = ColorPresets.load()
         if !saved.isEmpty {
             if !groups.contains(where: { $0.colors == saved }) {
                 groups.append(ColorGroup(name: "Saved Colours", colors: saved))
-                ColorGroups.save(groups)
+                SavedPalettes.save(groups)
             }
             ColorPresets.save([])
         }
@@ -199,13 +198,13 @@ enum Palettes {
     /// yours with its name, else after them. Yours as they now are.
     @discardableResult
     static func keep(_ group: ColorGroup) -> [ColorGroup] {
-        var groups = ColorGroups.load()
+        var groups = SavedPalettes.load()
         if let i = groups.firstIndex(where: { $0.name == group.name }) {
             groups[i] = group
         } else {
             groups.append(group)
         }
-        ColorGroups.save(groups)
+        SavedPalettes.save(groups)
         return groups
     }
 
@@ -217,7 +216,7 @@ enum Palettes {
     /// A name for a palette started from the colour history: "My Palette",
     /// or "My Palette 2" and on when yours has that already.
     static func newName() -> String {
-        let taken = Set(ColorGroups.load().map(\.name))
+        let taken = Set(SavedPalettes.load().map(\.name))
         var name = "My Palette"
         var n = 2
         while taken.contains(name) {
@@ -234,237 +233,5 @@ enum Palettes {
             for (u, v) in zip(x, y) where abs(u - v) >= 0.5 / 255 { return false }
         }
         return true
-    }
-}
-
-/// The palette button's list: your palettes (saved with Save Palette, or
-/// in earlier versions), then each site's palettes with a link to the site
-/// under them. Tap a colour to use it, or Use to lay the whole palette in
-/// the tray over the colour history (its × puts it away). Save Palette, at
-/// the top while a palette is out, keeps it (with any colours dragged into
-/// it) among yours.
-final class PalettePickerViewController: UIViewController {
-    var onPickColor: (([Float]) -> Void)?
-    var onUse: ((ColorGroup) -> Void)?
-    /// One of "Your palettes" deleted (its index in `yours`).
-    var onDeleteYours: ((Int) -> Void)?
-
-    private var yours: [ColorGroup]
-    private let active: ColorGroup?
-    private let stack = UIStackView()
-    private let saveButton = UIButton(configuration: .gray())
-    /// The heading row; the palettes follow it in `stack`.
-    private var top: UIView?
-    private static let width: CGFloat = 360
-    private static let swatchHeight: CGFloat = 28
-
-    init(yours: [ColorGroup], active: ColorGroup?) {
-        self.yours = yours
-        self.active = active
-        super.init(nibName: nil, bundle: nil)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = .systemBackground
-        let heading = UILabel()
-        heading.text = "Palettes"
-        heading.font = .systemFont(ofSize: 15, weight: .semibold)
-        saveButton.isHidden = active == nil
-        saveButton.addAction(UIAction { [weak self] _ in self?.saveActive() }, for: .touchUpInside)
-        updateSaveButton()
-        let top = UIStackView(arrangedSubviews: [heading, UIView(), saveButton])
-        top.axis = .horizontal
-        top.alignment = .center
-        self.top = top
-
-        stack.axis = .vertical
-        stack.spacing = 6
-        stack.addArrangedSubview(top)
-        stack.setCustomSpacing(12, after: top)
-        fillPalettes()
-
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        let scroll = UIScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(scroll)
-        scroll.addSubview(stack)
-        NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
-            scroll.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 14),
-            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -10),
-            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 14),
-            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -14),
-            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -28),
-        ])
-        preferredContentSize = CGSize(width: Self.width, height: 560)
-    }
-
-    /// Your palettes, then each site's, under the heading.
-    private func fillPalettes() {
-        guard let top else { return }
-        for v in stack.arrangedSubviews where v !== top { v.removeFromSuperview() }
-        if !yours.isEmpty {
-            stack.addArrangedSubview(sectionTitle("Your palettes"))
-            for (i, g) in yours.enumerated() {
-                stack.addArrangedSubview(row(g.colors, name: g.name, yours: i))
-            }
-            stack.setCustomSpacing(18, after: stack.arrangedSubviews.last ?? top)
-        }
-        for source in Palettes.sources {
-            stack.addArrangedSubview(sectionTitle(source.name))
-            for (i, p) in source.palettes.enumerated() {
-                stack.addArrangedSubview(row(Palettes.colors(p), name: "\(source.name) \(i + 1)", yours: nil))
-            }
-            let link = linkButton(source.url)
-            stack.addArrangedSubview(link)
-            stack.setCustomSpacing(18, after: link)
-        }
-    }
-
-    /// Save Palette while the palette out differs from yours (or is not
-    /// among them), Saved once it is kept.
-    private func updateSaveButton() {
-        let kept = active.map { Palettes.isKept($0, in: yours) } ?? false
-        var config = UIButton.Configuration.gray()
-        config.title = kept ? "Saved" : "Save Palette"
-        config.image = UIImage(systemName: kept ? "checkmark" : "square.and.arrow.down",
-                               withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .medium))
-        config.imagePadding = 5
-        config.cornerStyle = .capsule
-        config.buttonSize = .small
-        saveButton.configuration = config
-        saveButton.isEnabled = !kept
-        saveButton.accessibilityHint = kept ? nil : "Keeps the palette in the tray, with the colours added to it, among yours."
-    }
-
-    /// The palette out kept among yours, which show it at once.
-    private func saveActive() {
-        guard let active else { return }
-        yours = Palettes.keep(active)
-        updateSaveButton()
-        fillPalettes()
-    }
-
-    private func sectionTitle(_ text: String) -> UIView {
-        let label = UILabel()
-        label.text = text
-        label.font = .systemFont(ofSize: 13, weight: .semibold)
-        label.textColor = .secondaryLabel
-        label.accessibilityTraits = .header
-        return label
-    }
-
-    /// A palette: a swatch per colour (tap to use it) and Use (In Use for
-    /// the palette over the history now).
-    private func row(_ colors: [[Float]], name: String, yours index: Int?) -> UIView {
-        let swatches = UIStackView()
-        swatches.axis = .horizontal
-        swatches.spacing = 3
-        swatches.distribution = .fillEqually
-        for (i, rgb) in colors.prefix(12).enumerated() {
-            let b = UIButton(type: .custom)
-            b.backgroundColor = ColorPresets.uiColor(rgb)
-            b.layer.cornerRadius = 6
-            b.layer.cornerCurve = .continuous
-            b.layer.borderWidth = 0.5
-            b.layer.borderColor = UIColor.separator.cgColor
-            b.accessibilityLabel = "\(name), colour \(i + 1)"
-            b.accessibilityHint = "Uses this colour."
-            b.addAction(UIAction { [weak self] _ in
-                guard let self = self else { return }
-                let pick = self.onPickColor
-                self.dismiss(animated: true)
-                pick?(rgb)
-            }, for: .touchUpInside)
-            swatches.addArrangedSubview(b)
-        }
-        let inUse = active.map { Palettes.same($0.colors, colors) } ?? false
-        var config = inUse ? UIButton.Configuration.filled() : UIButton.Configuration.gray()
-        config.title = inUse ? "In Use" : "Use"
-        config.cornerStyle = .capsule
-        config.buttonSize = .small
-        let use = UIButton(configuration: config)
-        use.accessibilityLabel = inUse ? "\(name), in use" : "Use \(name)"
-        use.addAction(UIAction { [weak self] _ in
-            guard let self = self else { return }
-            let onUse = self.onUse
-            self.dismiss(animated: true)
-            onUse?(ColorGroup(name: name, colors: colors))
-        }, for: .touchUpInside)
-        use.widthAnchor.constraint(equalToConstant: 64).isActive = true
-        use.setContentHuggingPriority(.required, for: .horizontal)
-        let row = UIStackView(arrangedSubviews: [swatches, use])
-        row.axis = .horizontal
-        row.spacing = 10
-        row.alignment = .center
-        swatches.heightAnchor.constraint(equalToConstant: Self.swatchHeight).isActive = true
-        if let index {
-            // One saved in an earlier version: hold to delete it.
-            row.addInteraction(UIContextMenuInteraction(delegate: self))
-            row.tag = index + 1
-            row.accessibilityCustomActions = [UIAccessibilityCustomAction(name: "Delete") { [weak self, weak row] _ in
-                guard let row else { return false }
-                self?.deleteYours(row)
-                return true
-            }]
-        }
-        return row
-    }
-
-    private func deleteYours(_ row: UIView) {
-        let i = row.tag - 1
-        guard i >= 0, i < yours.count else { return }
-        yours.remove(at: i)
-        onDeleteYours?(i)
-        // The palette out may no longer be kept.
-        updateSaveButton()
-        // The rows after it move up one.
-        for v in stack.arrangedSubviews where v.tag > row.tag { v.tag -= 1 }
-        UIView.animate(withDuration: 0.2) {
-            row.isHidden = true
-        } completion: { _ in
-            row.removeFromSuperview()
-        }
-    }
-
-    /// The site the palettes came from, opened in the browser.
-    private func linkButton(_ url: String) -> UIView {
-        var config = UIButton.Configuration.plain()
-        var shown = url
-        for prefix in ["https://", "http://"] where shown.hasPrefix(prefix) { shown.removeFirst(prefix.count) }
-        if shown.hasSuffix("/") { shown.removeLast() }
-        config.attributedTitle = AttributedString(shown, attributes: AttributeContainer([
-            .font: UIFont.systemFont(ofSize: 12),
-        ]))
-        config.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0)
-        let b = UIButton(configuration: config)
-        b.contentHorizontalAlignment = .trailing
-        b.accessibilityHint = "Opens the site the palettes above come from."
-        b.addAction(UIAction { _ in
-            guard let link = URL(string: url) else { return }
-            UIApplication.shared.open(link)
-        }, for: .touchUpInside)
-        return b
-    }
-}
-
-extension PalettePickerViewController: UIContextMenuInteractionDelegate {
-    func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
-                                configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-        guard let row = interaction.view else { return nil }
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self, weak row] _ in
-            UIMenu(children: [
-                UIAction(title: "Delete Palette", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
-                    guard let row else { return }
-                    self?.deleteYours(row)
-                },
-            ])
-        }
     }
 }

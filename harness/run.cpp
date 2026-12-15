@@ -143,6 +143,8 @@ int main(int argc, char** argv)
 
         if (tool == CARNET_TOOL_PENCIL) {
             e.pencil(dabs);
+        } else if (tool == CARNET_TOOL_MARKER) {
+            e.marker(dabs);
         } else if (tool == CARNET_TOOL_INK) {
             // As Renderer: the brush lays its own ink, and once it reaches
             // ink or paint that was there when the stroke began, or
@@ -224,7 +226,8 @@ int main(int argc, char** argv)
         }
         if (snap >= 0) {
             std::vector<uint8_t> rgb;
-            e.composite(rgb);
+            // CARNET_PRINT=1: Allscreen's print look (flat ink coverage).
+            if (getenv("CARNET_PRINT")) e.compositePrint(rgb); else e.composite(rgb);
             std::string path = prefix + "_" + std::to_string(snap) + ".ppm";
             writePPM(path, W, H, rgb);
             fprintf(stderr, "frame %d: wrote %s\n", frames, path.c_str());

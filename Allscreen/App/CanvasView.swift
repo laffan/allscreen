@@ -44,6 +44,11 @@ final class CanvasView: MTKView {
     /// The stamp: the Pencil moves and prints the stamp (StampOverlay),
     /// and draws nothing here.
     var stampMode = false
+    /// Allscreen's Fill: a tap of the Pencil, a finger or a mouse (one that
+    /// barely moves) goes to `onFill` (view points) and draws nothing.
+    var fillMode = false
+    var onFill: ((CGPoint) -> Void)?
+    private var fillStart: CGPoint?
     var onCut: (([CGPoint]) -> Void)?
     /// A stroke has begun on this canvas (the tool as it is now made it).
     var onStroke: (() -> Void)?
@@ -118,7 +123,8 @@ final class CanvasView: MTKView {
         #else
         // The move tool also takes a finger, or a mouse or trackpad click
         // (an indirect pointer, as the app supports indirect input).
-        return t.type == .pencil || ((moveMode || cutMode) && (t.type == .direct || t.type == .indirectPointer))
+        return t.type == .pencil
+            || ((moveMode || cutMode || fillMode) && (t.type == .direct || t.type == .indirectPointer))
         #endif
     }
 
@@ -184,6 +190,10 @@ final class CanvasView: MTKView {
         if !moveMode && !cutMode, let r = renderer,
            !r.isInsideFrame(viewPoint: t.location(in: self), scale: contentScaleFactor) { return }
         activeTouch = t
+        if fillMode {
+            fillStart = t.location(in: self)
+            return
+        }
         if moveMode {
             // The preview starts once the touch actually moves.
             moveStart = t.location(in: self)
@@ -203,6 +213,7 @@ final class CanvasView: MTKView {
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let t = activeTouch, touches.contains(t) else { return }
+        if fillStart != nil { return }
         if let start = moveStart {
             let p = t.location(in: self)
             let shift = CGPoint(x: p.x - start.x, y: p.y - start.y)
@@ -225,6 +236,13 @@ final class CanvasView: MTKView {
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let t = activeTouch, touches.contains(t) else { return }
+        if let start = fillStart {
+            let p = t.location(in: self)
+            fillStart = nil
+            activeTouch = nil
+            if hypot(p.x - start.x, p.y - start.y) < 12 { onFill?(start) }
+            return
+        }
         if let start = moveStart {
             let p = t.location(in: self)
             if renderer?.isMoving == true {
@@ -261,6 +279,11 @@ final class CanvasView: MTKView {
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let t = activeTouch, touches.contains(t) else { return }
+        if fillStart != nil {
+            fillStart = nil
+            activeTouch = nil
+            return
+        }
         if moveStart != nil {
             renderer?.cancelMove()
             moveStart = nil
@@ -297,9 +320,9 @@ final class CanvasView: MTKView {
 /// any others. A two-finger tap undoes the latest change to the piece.
 ///
 /// The tools sit in a tray at the bottom, as icons: Cancel, Copy, Cut,
-/// Tear, Hue, Tint, Guide, Remove and Place. Its handle (tap it, or drag it
-/// down and up) puts the tray away and brings it back. Hue and Tint open
-/// a panel over the tray with their sliders; Tear puts the frame's
+/// Tear, Fill, Guide, Remove and Place. Its handle (tap it, or drag it
+/// down and up) puts the tray away and brings it back. Fill fills the
+/// selection's outline with ink; Tear puts the frame's
 /// handles away while the Pencil or a finger tears the piece, until it is
 /// pressed again. A tap outside the piece, or Place, puts it down;
 /// Cancel drops it (cut marks go back where they were).
@@ -313,6 +336,8 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
     var onRemove: (() -> Void)?
     /// Tear was pressed (to start or to finish tearing).
     var onTear: (() -> Void)?
+    /// Fill was pressed: the selection's outline filled with ink.
+    var onFill: (() -> Void)?
     /// Create Guide (or, for a guide being moved, Done) was pressed, or,
     /// for a guide, the canvas outside the frame was tapped.
     var onGuide: (() -> Void)?
@@ -332,8 +357,7 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
     private let copyButton = PieceOverlay.iconButton("doc.on.doc", label: "Copy")
     private let cutButton = PieceOverlay.iconButton("scissors", label: "Cut")
     private let tearButton = PieceOverlay.iconButton(nil, label: "Tear", image: PieceOverlay.curledTearIcon())
-    private let hueButton = PieceOverlay.iconButton("paintpalette", label: "Hue")
-    private let tintButton = PieceOverlay.iconButton("drop.halffull", label: "Tint")
+    private let fillButton = PieceOverlay.iconButton("drop.fill", label: "Fill")
     private let guideButton = PieceOverlay.iconButton(nil, label: "Create Guide", image: PieceOverlay.dashedGridIcon())
     private let removeButton = PieceOverlay.iconButton("trash", label: "Remove")
     private let placeButton = PieceOverlay.iconButton("checkmark", label: "Place", filled: true)
@@ -344,14 +368,12 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
     private let leftDivider = PieceOverlay.divider()
     private let rightDivider = PieceOverlay.divider()
 
-    /// Over the tray: the sliders of Tear, Hue or Tint, or the grid of
-    /// copies' Transform, Skew and Distort, one at a time.
-    private enum Panel { case tear, hue, tint, grid }
+    /// Over the tray: the sliders of Tear, or the grid of copies'
+    /// Transform, Skew and Distort, one at a time.
+    private enum Panel { case tear, grid }
     private var panelKind: Panel?
-    /// Hue or Tint was pressed: its panel shows until pressed again.
-    private var chosenPanel: Panel?
     private let panel = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
-    /// The panel's width: the Hue, Tint and Tear pages', and the copies'
+    /// The panel's width: the Tear page's, and the copies'
     /// (their row of controls is wider).
     private var panelWidth: NSLayoutConstraint?
     private static let pagePanelWidth: CGFloat = 470
@@ -361,27 +383,17 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
     private let scaleSlider = UISlider()
     private let sizeValue = UILabel()
     private let scaleValue = UILabel()
-    private let hueSlider = UISlider()
-    private let hueValue = UILabel()
-    private let tintHueSlider = UISlider()
-    private let tintAmountSlider = UISlider()
-    private let tintSwatch = UIView()
-    private let tintValue = UILabel()
     /// Transform, Skew or Distort, for dragging the copies' dots.
     private let modeControl = UISegmentedControl(items: ["Transform", "Skew", "Distort"])
     private static let modes: [PieceGrid.Mode] = [.transform, .skew, .distort]
     private let copiesLabel = UILabel()
     private let straightenButton = PieceOverlay.resetButton("Straighten") {}
-    /// Each copy turned at random, sized at random up or down by Scale's
-    /// amount (the scrub beside it), and tinted with one of the tints
-    /// chosen on the wheel (the palette circle beside Tint): toggles under
-    /// Randomize instances.
+    /// Each copy turned at random, and sized at random up or down by
+    /// Scale's amount (the scrub beside it): toggles under Randomize
+    /// instances.
     private let rotateToggle = PieceOverlay.toggleButton("Rotate", symbol: "arrow.triangle.2.circlepath")
     private let scaleToggle = PieceOverlay.toggleButton("Scale", symbol: "arrow.up.left.and.arrow.down.right")
     private let scaleAmountControl = ScrubControl(title: "Scale amount")
-    private let tintToggle = PieceOverlay.toggleButton("Tint", symbol: "paintpalette")
-    private let tintsButton = UIButton(type: .custom)
-    private weak var tintPicker: TintPickerController?
 
     /// The tear tool is on: touches tear the piece instead of moving it.
     private(set) var tearing = false
@@ -517,8 +529,7 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         cutButton.addAction(UIAction { [weak self] _ in self?.onCut?() }, for: .touchUpInside)
         removeButton.addAction(UIAction { [weak self] _ in self?.onRemove?() }, for: .touchUpInside)
         tearButton.addAction(UIAction { [weak self] _ in self?.onTear?() }, for: .touchUpInside)
-        hueButton.addAction(UIAction { [weak self] _ in self?.choosePanel(.hue) }, for: .touchUpInside)
-        tintButton.addAction(UIAction { [weak self] _ in self?.choosePanel(.tint) }, for: .touchUpInside)
+        fillButton.addAction(UIAction { [weak self] _ in self?.onFill?() }, for: .touchUpInside)
         buildTray()
         buildPanel()
     }
@@ -643,7 +654,7 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         handleArea.addSubview(grabber)
         // Remove at the far left and Cancel and Place at the far right,
         // each set off by a divider.
-        for v in [removeButton, leftDivider, copyButton, cutButton, tearButton, hueButton, tintButton, guideButton,
+        for v in [removeButton, leftDivider, copyButton, cutButton, tearButton, fillButton, guideButton,
                   rightDivider, cancelButton, placeButton] {
             bar.addArrangedSubview(v)
         }
@@ -751,52 +762,18 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
                                                     Self.cell("Scale", scaleSlider, scaleValue)])])
         showTearValues()
 
-        // Hue: half a turn round the wheel either way.
-        hueSlider.minimumValue = -0.5
-        hueSlider.maximumValue = 0.5
-        hueSlider.accessibilityLabel = "Hue shift"
-        let rainbow = Self.rainbow(width: 240)
-        hueSlider.setMinimumTrackImage(rainbow, for: .normal)
-        hueSlider.setMaximumTrackImage(rainbow, for: .normal)
-        hueSlider.addAction(UIAction { [weak self] _ in self?.styleSlid() }, for: .valueChanged)
-        panelPages[.hue] = Self.column([Self.row("Hue", hueSlider, hueValue),
-                                        Self.resetButton("No Shift") { [weak self] in self?.reset(.hue) }])
-
-        // Tint: a colour off the strip, and how far it goes.
-        tintHueSlider.minimumValue = 0
-        tintHueSlider.maximumValue = 1
-        tintHueSlider.accessibilityLabel = "Tint colour"
-        tintHueSlider.setMinimumTrackImage(rainbow, for: .normal)
-        tintHueSlider.setMaximumTrackImage(rainbow, for: .normal)
-        tintAmountSlider.minimumValue = 0
-        tintAmountSlider.maximumValue = 1
-        tintAmountSlider.accessibilityLabel = "Tint strength"
-        for s in [tintHueSlider, tintAmountSlider] {
-            s.addAction(UIAction { [weak self] _ in self?.styleSlid() }, for: .valueChanged)
-        }
-        tintSwatch.layer.cornerRadius = 9
-        tintSwatch.layer.borderWidth = 1
-        tintSwatch.layer.borderColor = UIColor.separator.cgColor
-        tintSwatch.widthAnchor.constraint(equalToConstant: 18).isActive = true
-        tintSwatch.heightAnchor.constraint(equalToConstant: 18).isActive = true
-        panelPages[.tint] = Self.column([Self.side([Self.cell("Colour", tintHueSlider, tintSwatch),
-                                                    Self.cell("Strength", tintAmountSlider, tintValue)]),
-                                         Self.resetButton("No Tint") { [weak self] in self?.reset(.tint) }])
-
         // The grid of copies, in sections, each named over its buttons.
         // Transform grid: Transform, Skew or Distort for dragging their
         // dots and Straighten (the grid square again), how many there are
-        // under them. Randomize instances: Rotate, Scale with its amount
-        // (slide up or down on it) and Tint with its tints (the palette
-        // circle opens the wheel). Then No Copies.
+        // under them. Randomize instances: Rotate, and Scale with its
+        // amount (slide up or down on it). Then No Copies.
         modeControl.selectedSegmentIndex = 0
         modeControl.accessibilityLabel = "Reshape copies"
         modeControl.addAction(UIAction { [weak self] _ in self?.modeChosen() }, for: .valueChanged)
         straightenButton.addAction(UIAction { [weak self] _ in self?.straighten() }, for: .touchUpInside)
         rotateToggle.accessibilityHint = "Turns each copy at random."
         scaleToggle.accessibilityHint = "Makes each copy larger or smaller at random, by up to the amount beside it."
-        tintToggle.accessibilityHint = "Tints each copy with one of the tints chosen beside it, at random."
-        for t in [rotateToggle, scaleToggle, tintToggle] {
+        for t in [rotateToggle, scaleToggle] {
             t.addAction(UIAction { [weak self] _ in self?.jitterToggled() }, for: .primaryActionTriggered)
         }
         scaleAmountControl.showsTitle = false
@@ -812,20 +789,11 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
             scaleAmountControl.widthAnchor.constraint(equalToConstant: 50),
             scaleAmountControl.heightAnchor.constraint(equalToConstant: 30),
         ])
-        tintsButton.accessibilityLabel = "Tints"
-        tintsButton.accessibilityHint = "Opens the wheel to choose the tints the copies take."
-        tintsButton.setImage(Self.tintsImage([]), for: .normal)
-        tintsButton.addAction(UIAction { [weak self] _ in self?.chooseTints() }, for: .touchUpInside)
-        NSLayoutConstraint.activate([
-            tintsButton.widthAnchor.constraint(equalToConstant: 30),
-            tintsButton.heightAnchor.constraint(equalToConstant: 30),
-        ])
         copiesLabel.font = .preferredFont(forTextStyle: .footnote)
         copiesLabel.textColor = .secondaryLabel
         let gridButtons = Self.buttonRow([modeControl, straightenButton], spacing: 10)
         let scaleGroup = Self.buttonRow([scaleToggle, scaleAmountControl], spacing: 4)
-        let tintGroup = Self.buttonRow([tintToggle, tintsButton], spacing: 4)
-        let randomButtons = Self.buttonRow([rotateToggle, scaleGroup, tintGroup], spacing: 12)
+        let randomButtons = Self.buttonRow([rotateToggle, scaleGroup], spacing: 12)
         let noCopies = Self.resetButton("No Copies") { [weak self] in self?.reset(.grid) }
         noCopies.setContentCompressionResistancePriority(UILayoutPriority(998), for: .horizontal)
         let copiesRow = UIStackView(arrangedSubviews: [
@@ -839,10 +807,6 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         copiesRow.spacing = 16
         panelPages[.grid] = Self.column([copiesRow])
 
-        // Each slider's change can be undone: the piece is noted as a drag starts.
-        for s in [hueSlider, tintHueSlider, tintAmountSlider] {
-            s.addAction(UIAction { [weak self] _ in self?.renderer?.notePieceEdit() }, for: .touchDown)
-        }
         for page in panelPages.values {
             page.translatesAutoresizingMaskIntoConstraints = false
             page.isHidden = true
@@ -907,50 +871,6 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
             line.heightAnchor.constraint(equalToConstant: 62),
         ])
         return line
-    }
-
-    /// The palette circle beside Tint: the tints chosen, a slice each, or
-    /// a faint wheel when there are none.
-    static func tintsImage(_ tints: [SIMD3<Float>], side: CGFloat = 26) -> UIImage {
-        let size = CGSize(width: side, height: side)
-        let image = UIGraphicsImageRenderer(size: size).image { ctx in
-            drawTints(tints, side: side, in: ctx.cgContext)
-        }
-        return image.withRenderingMode(.alwaysOriginal)
-    }
-
-    private static func drawTints(_ tints: [SIMD3<Float>], side: CGFloat, in g: CGContext) {
-        let c = CGPoint(x: side / 2, y: side / 2)
-        let r: CGFloat = side / 2 - 1
-        var slices: [UIColor] = []
-        if tints.isEmpty {
-            for i in 0..<24 {
-                let h = PaperPresets.hueColor(CGFloat(i) / 24)
-                slices.append(UIColor(red: h[0], green: h[1], blue: h[2], alpha: 0.55))
-            }
-        } else {
-            for t in tints {
-                slices.append(UIColor(red: CGFloat(t.x), green: CGFloat(t.y), blue: CGFloat(t.z), alpha: 1))
-            }
-        }
-        let turn: CGFloat = 2 * CGFloat.pi / CGFloat(slices.count)
-        let top: CGFloat = -CGFloat.pi / 2
-        for (i, color) in slices.enumerated() {
-            let a0: CGFloat = top + turn * CGFloat(i)
-            g.move(to: c)
-            g.addArc(center: c, radius: r, startAngle: a0, endAngle: a0 + turn, clockwise: false)
-            g.closePath()
-            color.setFill()
-            g.fillPath()
-        }
-        if tints.isEmpty {
-            let inner: CGFloat = r * 0.45
-            UIColor.systemBackground.setFill()
-            g.fillEllipse(in: CGRect(x: c.x - inner, y: c.y - inner, width: 2 * inner, height: 2 * inner))
-        }
-        UIColor.separator.setStroke()
-        g.setLineWidth(1)
-        g.strokeEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
     }
 
     private static func row(_ name: String, _ slider: UISlider, _ value: UILabel?) -> UIStackView {
@@ -1042,36 +962,14 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         return b
     }
 
-    private static func rainbow(width: CGFloat) -> UIImage {
-        let size = CGSize(width: width, height: 6)
-        let image = UIGraphicsImageRenderer(size: size).image { ctx in
-            let n = 48
-            for i in 0..<n {
-                let c = PaperPresets.hueColor(CGFloat(i) / CGFloat(n))
-                UIColor(red: c[0], green: c[1], blue: c[2], alpha: 1).setFill()
-                ctx.fill(CGRect(x: width * CGFloat(i) / CGFloat(n), y: 0, width: width / CGFloat(n) + 1, height: 6))
-            }
-        }
-        return image.resizableImage(withCapInsets: .zero, resizingMode: .stretch)
-    }
-
-    /// Hue or Tint pressed: its panel opens, or closes if it was open.
-    private func choosePanel(_ p: Panel) {
-        chosenPanel = chosenPanel == p ? nil : p
-        if trayHidden { setTrayHidden(false, animated: true) }
-        showPanel()
-    }
-
-    /// The panel that shows: the tear's while tearing, else Hue's or
-    /// Tint's when chosen, else Transform, Skew and Distort while there are copies.
+    /// The panel that shows: the tear's while tearing, else Transform,
+    /// Skew and Distort while there are copies.
     private func showPanel() {
         var kind: Panel?
         if tearing {
             kind = .tear
         } else if editingGuide {
             kind = nil
-        } else if let c = chosenPanel {
-            kind = c
         } else if renderer?.pieceStyle?.grid != nil {
             kind = .grid
         }
@@ -1079,10 +977,7 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         panelWidth?.constant = kind == .grid ? Self.gridPanelWidth : Self.pagePanelWidth
         for (k, page) in panelPages { page.isHidden = k != kind }
         panel.isHidden = kind == nil
-        if kind != .grid { closeTints() }
         showStyle()
-        Self.setLit(hueButton, kind == .hue)
-        Self.setLit(tintButton, kind == .tint)
         Self.setLit(tearButton, tearing)
     }
 
@@ -1097,33 +992,11 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         scaleValue.text = String(format: "%.2g×", Double(exp2(scaleSlider.value)))
     }
 
-    /// The sliders of the panel showing set the piece's colour.
-    private func styleSlid() {
-        guard let r = renderer, var style = r.pieceStyle else { return }
-        switch panelKind {
-        case .hue:
-            // Snaps to no shift near the middle.
-            var h = hueSlider.value
-            if abs(h) < 0.01 { h = 0 }
-            style.hue = h
-        case .tint:
-            let c = PaperPresets.hueColor(CGFloat(tintHueSlider.value))
-            style.tint = SIMD4<Float>(Float(c[0]), Float(c[1]), Float(c[2]), tintAmountSlider.value)
-        default:
-            return
-        }
-        r.setPieceStyle(style)
-        showStyle()
-        refresh()
-    }
-
-    /// No Shift, No Tint, No Copies.
+    /// No Copies.
     private func reset(_ kind: Panel) {
         guard let r = renderer, var style = r.pieceStyle else { return }
         r.notePieceEdit()
         switch kind {
-        case .hue: style.hue = 0
-        case .tint: style.tint = PieceStyle().tint
         case .grid: style.grid = nil
         case .tear: return
         }
@@ -1153,33 +1026,25 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         refresh()
     }
 
-    /// Rotate, Scale or Tint turned on or off: the copies turned, sized or
-    /// tinted at random (each keeps its turn, size and tint while the grid
-    /// changes). The first time one goes on, the grid gets its seed. Tint
-    /// with no tints takes the last ones chosen, or opens the wheel.
+    /// Rotate or Scale turned on or off: the copies turned or sized at
+    /// random (each keeps its turn and size while the grid changes). The
+    /// first time one goes on, the grid gets its seed.
     private func jitterToggled() {
         guard let r = renderer, var style = r.pieceStyle, var g = style.grid else { return }
         r.notePieceEdit()
         g.rotates = rotateToggle.isSelected
         g.scales = scaleToggle.isSelected
-        g.tinting = tintToggle.isSelected
-        var pick = false
-        if g.tinting && g.tints.isEmpty {
-            g.tints = Self.rememberedTints
-            pick = g.tints.isEmpty
-        }
+        g.tinting = false
         Self.seed(&g)
         style.grid = g
         r.setPieceStyle(style)
         showPanel()
         refresh()
-        if pick { chooseTints() }
     }
 
-    /// The grid's seed, the first time its copies are turned, sized or
-    /// tinted.
+    /// The grid's seed, the first time its copies are turned or sized.
     private static func seed(_ g: inout PieceGrid) {
-        if (g.rotates || g.scales || g.tinting) && g.seed == 0 { g.seed = UInt32.random(in: 1..<PieceGrid.seedLimit) }
+        if (g.rotates || g.scales) && g.seed == 0 { g.seed = UInt32.random(in: 1..<PieceGrid.seedLimit) }
     }
 
     /// Scale's amount slid: Scale goes on with it.
@@ -1192,71 +1057,6 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         r.setPieceStyle(style)
         showStyle()
         refresh()
-    }
-
-    /// The palette circle: the wheel of tints opens over it.
-    private func chooseTints() {
-        guard tintPicker == nil, let g = renderer?.pieceStyle?.grid, let host = hostController else { return }
-        let picker = TintPickerController(tints: g.tints)
-        picker.onChange = { [weak self] tints in self?.tintsChosen(tints) }
-        picker.modalPresentationStyle = .popover
-        if let pop = picker.popoverPresentationController {
-            pop.sourceView = tintsButton
-            pop.sourceRect = tintsButton.bounds
-            pop.permittedArrowDirections = [.down, .up]
-            pop.delegate = self
-        }
-        tintPicker = picker
-        host.present(picker, animated: true)
-    }
-
-    /// A tint added or taken away on the wheel: Tint goes on with one.
-    private func tintsChosen(_ tints: [SIMD3<Float>]) {
-        guard let r = renderer, var style = r.pieceStyle, var g = style.grid else { return }
-        r.notePieceEdit()
-        g.tints = Array(tints.prefix(PieceGrid.maxTints))
-        if !g.tints.isEmpty { g.tinting = true }
-        Self.seed(&g)
-        Self.rememberedTints = g.tints
-        style.grid = g
-        r.setPieceStyle(style)
-        showStyle()
-        refresh()
-    }
-
-    /// The wheel away, if it is open.
-    private func closeTints() {
-        if let picker = tintPicker, picker.presentingViewController != nil, !picker.isBeingDismissed {
-            picker.dismiss(animated: true)
-        }
-        tintPicker = nil
-    }
-
-    // Placed or cancelled: the wheel goes with the piece.
-    override var isHidden: Bool {
-        didSet { if isHidden { closeTints() } }
-    }
-
-    /// The tints last chosen, for the next piece's Tint.
-    private static let tintsKey = "RepeatTints"
-    private static var rememberedTints: [SIMD3<Float>] {
-        get {
-            let list = UserDefaults.standard.array(forKey: tintsKey) as? [[Double]] ?? []
-            return list.compactMap { $0.count == 3 ? SIMD3<Float>(Float($0[0]), Float($0[1]), Float($0[2])) : nil }
-        }
-        set {
-            UserDefaults.standard.set(newValue.map { [Double($0.x), Double($0.y), Double($0.z)] }, forKey: tintsKey)
-        }
-    }
-
-    /// The view controller the overlay is in, to open the wheel from.
-    private var hostController: UIViewController? {
-        var r: UIResponder? = self
-        while let n = r {
-            if let vc = n as? UIViewController { return vc.presentedViewController == nil ? vc : nil }
-            r = n.next
-        }
-        return nil
     }
 
     /// Straighten: the copies back on a square grid, as first laid.
@@ -1272,19 +1072,9 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         refresh()
     }
 
-    /// The sliders and labels as the piece's colour and repeats stand.
+    /// The controls as the piece's repeats stand.
     private func showStyle() {
         guard let style = renderer?.pieceStyle else { return }
-        hueSlider.value = style.hue
-        hueValue.text = "\(Int((style.hue * 360).rounded()))°"
-        tintAmountSlider.value = style.tint.w
-        tintValue.text = "\(Int((style.tint.w * 100).rounded()))%"
-        if style.tint.w > 0 {
-            tintSwatch.backgroundColor = UIColor(red: CGFloat(style.tint.x), green: CGFloat(style.tint.y),
-                                                 blue: CGFloat(style.tint.z), alpha: 1)
-        } else {
-            tintSwatch.backgroundColor = .clear
-        }
         if let g = style.grid {
             modeControl.selectedSegmentIndex = Self.modes.firstIndex(of: g.mode) ?? 0
             copiesLabel.text = "\(g.columns.count) × \(g.rows.count) grid"
@@ -1296,13 +1086,7 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
                 scaleAmountControl.value = g.clampedScaleAmount / PieceGrid.maxScaleAmount
             }
             scaleAmountControl.alpha = g.scales ? 1 : 0.55
-            tintToggle.isSelected = g.tinting
-            tintsButton.setImage(Self.tintsImage(g.tints), for: .normal)
-            tintsButton.accessibilityValue = g.tints.isEmpty ? "None" : "\(g.tints.count)"
-            tintPicker?.show(g.tints)
         }
-        hueButton.accessibilityValue = style.hue == 0 ? nil : hueValue.text
-        tintButton.accessibilityValue = style.tint.w == 0 ? nil : tintValue.text
     }
 
     // MARK: State from the controller
@@ -1311,8 +1095,10 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
     /// once (after it, the frame holds the copy). While tearing, Copy,
     /// Remove, Guide and Place wait.
     ///
-    /// For the guide taken up to be moved (`guide`), Cancel, Copy, Hue and
-    /// Tint go; Remove deletes the guide, Guide (filled) holds it again (as
+    /// Fill shows for a selection (`cut`), not a pasted image or a guide.
+    ///
+    /// For the guide taken up to be moved (`guide`), Cancel, Copy and
+    /// Fill go; Remove deletes the guide, Guide (filled) holds it again (as
     /// a tap outside the frame does) and Place releases it onto the page.
     func update(cut: Bool, copied: Bool, tearing: Bool, guide: Bool = false) {
         editingGuide = guide
@@ -1322,14 +1108,12 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         cutButton.isEnabled = !tearing
         removeButton.isHidden = !cut && !guide
         leftDivider.isHidden = removeButton.isHidden
-        hueButton.isHidden = guide
-        tintButton.isHidden = guide
+        fillButton.isHidden = !cut || guide
         copyButton.isEnabled = !copied && !tearing
         removeButton.isEnabled = !tearing
         guideButton.isEnabled = !tearing
         placeButton.isEnabled = !tearing
-        hueButton.isEnabled = !tearing
-        tintButton.isEnabled = !tearing
+        fillButton.isEnabled = !tearing
         copyButton.accessibilityLabel = copied ? "Copied" : "Copy"
         copyButton.configuration?.image = UIImage(systemName: copied ? "doc.on.doc.fill" : "doc.on.doc",
                                                   withConfiguration: UIImage.SymbolConfiguration(pointSize: 17,
@@ -1343,7 +1127,6 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         placeButton.toolTip = placeButton.accessibilityLabel
         tearButton.accessibilityLabel = tearing ? "Finish Tearing" : "Tear"
         tearButton.toolTip = tearButton.accessibilityLabel
-        if guide { chosenPanel = nil }
         if tearing != self.tearing {
             self.tearing = tearing
             if !tearing { endTear() }
@@ -1361,7 +1144,6 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
 
     /// A new piece floats: the tray comes out with nothing chosen.
     func reset() {
-        chosenPanel = nil
         setTrayHidden(false, animated: false)
         showPanel()
     }
@@ -1935,235 +1717,6 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         // The tray and panel take their own touches.
         if let v = touch.view, v.isDescendant(of: tray) || v.isDescendant(of: panel) { return false }
         return !(touch.view is UIControl) && !(touch.view?.superview is UIControl)
-    }
-}
-
-// The wheel opens as a popover on iPad and phone alike.
-extension PieceOverlay: UIPopoverPresentationControllerDelegate {
-    func adaptivePresentationStyle(for controller: UIPresentationController,
-                                   traitCollection: UITraitCollection) -> UIModalPresentationStyle {
-        .none
-    }
-}
-
-/// The tints the copies pick from (Tint, in the copies' panel): a wheel,
-/// its name and how to use it over it, and Clear.
-final class TintPickerController: UIViewController {
-    var onChange: (([SIMD3<Float>]) -> Void)?
-    private let wheel = TintWheel()
-    private let clearButton = UIButton(configuration: .gray())
-    private var tints: [SIMD3<Float>]
-
-    init(tints: [SIMD3<Float>]) {
-        self.tints = tints
-        super.init(nibName: nil, bundle: nil)
-        preferredContentSize = CGSize(width: 400, height: 462)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = .systemBackground
-        let title = UILabel()
-        title.text = "Tints"
-        title.font = .preferredFont(forTextStyle: .headline)
-        let note = UILabel()
-        note.text = "Tap to add a tint. Tap a dot to take it away."
-        note.font = .preferredFont(forTextStyle: .footnote)
-        note.textColor = .secondaryLabel
-        note.adjustsFontSizeToFitWidth = true
-        note.minimumScaleFactor = 0.8
-        var c = UIButton.Configuration.gray()
-        c.title = "Clear"
-        c.cornerStyle = .capsule
-        c.buttonSize = .small
-        clearButton.configuration = c
-        clearButton.addAction(UIAction { [weak self] _ in self?.changed([]) }, for: .touchUpInside)
-        let words = UIStackView(arrangedSubviews: [title, note])
-        words.axis = .vertical
-        words.spacing = 1
-        let top = UIStackView(arrangedSubviews: [words, clearButton])
-        top.alignment = .center
-        top.spacing = 10
-        top.translatesAutoresizingMaskIntoConstraints = false
-        wheel.translatesAutoresizingMaskIntoConstraints = false
-        wheel.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            self.changed(self.wheel.tints)
-        }, for: .valueChanged)
-        view.addSubview(top)
-        view.addSubview(wheel)
-        let guide = view.safeAreaLayoutGuide
-        NSLayoutConstraint.activate([
-            top.topAnchor.constraint(equalTo: guide.topAnchor, constant: 12),
-            top.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
-            top.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
-            wheel.topAnchor.constraint(equalTo: top.bottomAnchor, constant: 6),
-            wheel.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
-            wheel.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
-            wheel.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
-            wheel.heightAnchor.constraint(equalTo: wheel.widthAnchor).withPriority(.defaultHigh),
-        ])
-        show(tints)
-    }
-
-    /// The tints as the piece now has them (an Undo may change them).
-    func show(_ tints: [SIMD3<Float>]) {
-        self.tints = tints
-        guard isViewLoaded else { return }
-        wheel.tints = tints
-        clearButton.isEnabled = !tints.isEmpty
-    }
-
-    private func changed(_ tints: [SIMD3<Float>]) {
-        show(tints)
-        onChange?(tints)
-    }
-}
-
-private extension NSLayoutConstraint {
-    func withPriority(_ p: UILayoutPriority) -> NSLayoutConstraint {
-        priority = p
-        return self
-    }
-}
-
-/// A wheel of colours: hue round it (red at the top, then yellow, green,
-/// blue clockwise) and strength out from its white middle. A tap adds the
-/// colour there as a dot; a tap on a dot takes it away. Sends
-/// .valueChanged with `tints` changed (sRGB, in the order added).
-final class TintWheel: UIControl {
-    var tints: [SIMD3<Float>] = [] {
-        didSet { setNeedsLayout() }
-    }
-    var maxTints = PieceGrid.maxTints
-    private let disc = UIImageView()
-    private var dots: [UIView] = []
-    private static let dotSide: CGFloat = 26
-    private var discSide: CGFloat = 0
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        disc.isUserInteractionEnabled = false
-        addSubview(disc)
-        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped(_:))))
-        isAccessibilityElement = true
-        accessibilityLabel = "Tint wheel"
-        accessibilityHint = "Tap to add a tint; tap a dot to take it away."
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-    /// The wheel's middle and its radius (view points), inset so a dot at
-    /// its edge shows whole.
-    private var middle: CGPoint { CGPoint(x: bounds.midX, y: bounds.midY) }
-    private var radius: CGFloat { max(min(bounds.width, bounds.height) / 2 - Self.dotSide / 2 - 4, 1) }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let r = radius
-        disc.frame = CGRect(x: middle.x - r, y: middle.y - r, width: 2 * r, height: 2 * r)
-        if discSide != 2 * r {
-            discSide = 2 * r
-            disc.image = Self.wheelImage(side: 2 * r, scale: traitCollection.displayScale)
-        }
-        while dots.count < tints.count {
-            let d = UIView()
-            d.isUserInteractionEnabled = false
-            d.layer.cornerRadius = Self.dotSide / 2
-            d.layer.borderWidth = 3
-            d.layer.borderColor = UIColor.white.cgColor
-            d.layer.shadowOpacity = 0.45
-            d.layer.shadowRadius = 2.5
-            d.layer.shadowOffset = .zero
-            addSubview(d)
-            dots.append(d)
-        }
-        while dots.count > tints.count { dots.removeLast().removeFromSuperview() }
-        for (d, t) in zip(dots, tints) {
-            let p = point(of: t)
-            d.frame = CGRect(x: p.x - Self.dotSide / 2, y: p.y - Self.dotSide / 2, width: Self.dotSide, height: Self.dotSide)
-            d.backgroundColor = UIColor(red: CGFloat(t.x), green: CGFloat(t.y), blue: CGFloat(t.z), alpha: 1)
-        }
-        accessibilityValue = tints.isEmpty ? "No tints" : "\(tints.count) tint\(tints.count == 1 ? "" : "s")"
-    }
-
-    /// The colour at a hue (turns from the top, clockwise) and strength.
-    static func color(hue: CGFloat, strength: CGFloat) -> SIMD3<Float> {
-        let c = PaperPresets.hueColor(hue)
-        let s = min(max(strength, 0), 1)
-        return SIMD3<Float>(Float(1 - s + s * c[0]), Float(1 - s + s * c[1]), Float(1 - s + s * c[2]))
-    }
-
-    /// Where a colour lies on the wheel: by its hue and saturation.
-    private func point(of t: SIMD3<Float>) -> CGPoint {
-        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        UIColor(red: CGFloat(t.x), green: CGFloat(t.y), blue: CGFloat(t.z), alpha: 1)
-            .getHue(&h, saturation: &s, brightness: &b, alpha: &a)
-        let angle = 2 * CGFloat.pi * h
-        return CGPoint(x: middle.x + sin(angle) * s * radius, y: middle.y - cos(angle) * s * radius)
-    }
-
-    @objc private func tapped(_ g: UITapGestureRecognizer) {
-        let p = g.location(in: self)
-        // On a dot: that tint goes.
-        var nearest: (Int, CGFloat)?
-        for (i, t) in tints.enumerated() {
-            let q = point(of: t)
-            let d = hypot(p.x - q.x, p.y - q.y)
-            if d <= Self.dotSide * 0.75, d < (nearest?.1 ?? .infinity) { nearest = (i, d) }
-        }
-        if let (i, _) = nearest {
-            tints.remove(at: i)
-            UISelectionFeedbackGenerator().selectionChanged()
-            sendActions(for: .valueChanged)
-            return
-        }
-        let dx = p.x - middle.x, dy = p.y - middle.y
-        let r = hypot(dx, dy)
-        guard r <= radius + Self.dotSide / 2 else { return }
-        guard tints.count < maxTints else {
-            UINotificationFeedbackGenerator().notificationOccurred(.warning)
-            return
-        }
-        var hue = atan2(dx, -dy) / (2 * .pi)
-        if hue < 0 { hue += 1 }
-        tints.append(Self.color(hue: hue, strength: r / radius))
-        UISelectionFeedbackGenerator().selectionChanged()
-        sendActions(for: .valueChanged)
-    }
-
-    /// The wheel's picture, `side` points across.
-    private static func wheelImage(side: CGFloat, scale: CGFloat) -> UIImage? {
-        let n = max(Int((side * scale).rounded()), 1)
-        var px = [UInt8](repeating: 0, count: n * n * 4)
-        let half = CGFloat(n) / 2
-        for y in 0..<n {
-            for x in 0..<n {
-                let dx = CGFloat(x) + 0.5 - half, dy = CGFloat(y) + 0.5 - half
-                let r = hypot(dx, dy)
-                // Smooth at its rim.
-                let cover = min(max(half - r + 0.5, 0), 1)
-                if cover <= 0 { continue }
-                var hue = atan2(dx, -dy) / (2 * .pi)
-                if hue < 0 { hue += 1 }
-                let c = color(hue: hue, strength: r / half)
-                let i = (y * n + x) * 4
-                // Premultiplied.
-                px[i] = UInt8((CGFloat(c.x) * cover * 255).rounded())
-                px[i + 1] = UInt8((CGFloat(c.y) * cover * 255).rounded())
-                px[i + 2] = UInt8((CGFloat(c.z) * cover * 255).rounded())
-                px[i + 3] = UInt8((cover * 255).rounded())
-            }
-        }
-        let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        guard let provider = CGDataProvider(data: Data(px) as CFData),
-              let cg = CGImage(width: n, height: n, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: n * 4,
-                               space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                               provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
-        else { return nil }
-        return UIImage(cgImage: cg, scale: scale, orientation: .up)
     }
 }
 

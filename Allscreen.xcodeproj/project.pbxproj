@@ -10,7 +10,6 @@
 		207538BE6BE4B562A8EB9320 /* AllscreenApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 401B313243642A3CE492071A /* AllscreenApp.swift */; };
 		080609668DFF3AB32D60D35F /* CanvasViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A55BFF019DB56F1CDD968CE /* CanvasViewController.swift */; };
 		4E551943381EE753AFD9A99A /* CanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 624329FAC2E21455963B6E81 /* CanvasView.swift */; };
-		3A2C9E7F1B5D4C6E8F0A1B33 /* ReplayCropOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B3DAF801C6E5D7F9A1B2C44 /* ReplayCropOverlayView.swift */; };
 		7E1A2B3C4D5E6F708192A3B4 /* ToolSidebar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D5FC1A23E806F9B1C3D4E66 /* ToolSidebar.swift */; };
 		439B288BF2D7AD22A4C56BC6 /* Palettes.swift in Sources */ = {isa = PBXBuildFile; fileRef = C27539E5890BCA659235A438 /* Palettes.swift */; };
 		B192BDC6250063016967D619 /* Stampbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = B472E1DDC9243C2FF819D827 /* Stampbox.swift */; };
@@ -24,19 +23,21 @@
 		B6E43FAA3ED6AC93D2E7D04B /* Renderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24B9228D2791A03BBB08A3BA /* Renderer.swift */; };
 		A7E195D21058EE6BD8FA46DA /* Kernels.metal in Sources */ = {isa = PBXBuildFile; fileRef = 7835597F8ACC46E1082F43E0 /* Kernels.metal */; };
 		C1A0B2C3D4E5F60718293A41 /* CanvasSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1A0B2C3D4E5F60718293A42 /* CanvasSnapshot.swift */; };
-		C1A0B2C3D4E5F60718293A43 /* DocumentBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1A0B2C3D4E5F60718293A44 /* DocumentBrowser.swift */; };
 		C1A0B2C3D4E5F60718293A45 /* ColorWheel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1A0B2C3D4E5F60718293A46 /* ColorWheel.swift */; };
 		C1A0B2C3D4E5F60718293A47 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = C1A0B2C3D4E5F60718293A48 /* Assets.xcassets */; };
 		D2B1C3A4E5F60718293A4B51 /* LayeredScrap.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2B1C3A4E5F60718293A4B52 /* LayeredScrap.swift */; };
-		D2B1C3A4E5F60718293A4B53 /* LayersPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2B1C3A4E5F60718293A4B54 /* LayersPanel.swift */; };
 		D2B1C3A4E5F60718293A4B55 /* PSDCodec.c in Sources */ = {isa = PBXBuildFile; fileRef = D2B1C3A4E5F60718293A4B56 /* PSDCodec.c */; };
+		AA2AB525B2BBA0A7D79584B0 /* ProjectFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65C1003DD544E06AD92C7E4C /* ProjectFiles.swift */; };
+		30F7C3E515FF1FE6D75DE2DF /* ProjectExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A31D94E5F37E067C99A6D7C /* ProjectExport.swift */; };
+		E4D03503460F611A537D1DC2 /* ColorGroupsPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71709E2D2D99533C11101524 /* ColorGroupsPanel.swift */; };
+		BD2227CD04EE002C4FB06F5F /* ProjectBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8D3E607C974604501CBA43E /* ProjectBrowser.swift */; };
+		1636E7FA868615C970AC8736 /* NewProject.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD8797A343B00626819AF068 /* NewProject.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		401B313243642A3CE492071A /* AllscreenApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AllscreenApp.swift"; sourceTree = "<group>"; };
 		4A55BFF019DB56F1CDD968CE /* CanvasViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CanvasViewController.swift"; sourceTree = "<group>"; };
 		624329FAC2E21455963B6E81 /* CanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CanvasView.swift"; sourceTree = "<group>"; };
-		4B3DAF801C6E5D7F9A1B2C44 /* ReplayCropOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ReplayCropOverlayView.swift"; sourceTree = "<group>"; };
 		6D5FC1A23E806F9B1C3D4E66 /* ToolSidebar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ToolSidebar.swift"; sourceTree = "<group>"; };
 		C27539E5890BCA659235A438 /* Palettes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Palettes.swift"; sourceTree = "<group>"; };
 		B472E1DDC9243C2FF819D827 /* Stampbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Stampbox.swift"; sourceTree = "<group>"; };
@@ -55,14 +56,17 @@
 		7835597F8ACC46E1082F43E0 /* Kernels.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = "Kernels.metal"; sourceTree = "<group>"; };
 		BF3E85D27AB3F5D183A2A628 /* Allscreen.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Allscreen.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C1A0B2C3D4E5F60718293A42 /* CanvasSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CanvasSnapshot.swift"; sourceTree = "<group>"; };
-		C1A0B2C3D4E5F60718293A44 /* DocumentBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DocumentBrowser.swift"; sourceTree = "<group>"; };
 		C1A0B2C3D4E5F60718293A46 /* ColorWheel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ColorWheel.swift"; sourceTree = "<group>"; };
 		C1A0B2C3D4E5F60718293A48 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		D2B1C3A4E5F60718293A4B52 /* LayeredScrap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LayeredScrap.swift"; sourceTree = "<group>"; };
-		D2B1C3A4E5F60718293A4B54 /* LayersPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LayersPanel.swift"; sourceTree = "<group>"; };
 		D2B1C3A4E5F60718293A4B56 /* PSDCodec.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "PSDCodec.c"; sourceTree = "<group>"; };
 		D2B1C3A4E5F60718293A4B57 /* PSDCodec.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "PSDCodec.h"; sourceTree = "<group>"; };
 		D2B1C3A4E5F60718293A4B58 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info.plist"; sourceTree = "<group>"; };
+		65C1003DD544E06AD92C7E4C /* ProjectFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ProjectFiles.swift"; sourceTree = "<group>"; };
+		1A31D94E5F37E067C99A6D7C /* ProjectExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ProjectExport.swift"; sourceTree = "<group>"; };
+		71709E2D2D99533C11101524 /* ColorGroupsPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ColorGroupsPanel.swift"; sourceTree = "<group>"; };
+		B8D3E607C974604501CBA43E /* ProjectBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ProjectBrowser.swift"; sourceTree = "<group>"; };
+		AD8797A343B00626819AF068 /* NewProject.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NewProject.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -110,16 +114,18 @@
 				401B313243642A3CE492071A /* AllscreenApp.swift */,
 				4A55BFF019DB56F1CDD968CE /* CanvasViewController.swift */,
 				624329FAC2E21455963B6E81 /* CanvasView.swift */,
-				4B3DAF801C6E5D7F9A1B2C44 /* ReplayCropOverlayView.swift */,
 				6D5FC1A23E806F9B1C3D4E66 /* ToolSidebar.swift */,
 				C27539E5890BCA659235A438 /* Palettes.swift */,
 				B472E1DDC9243C2FF819D827 /* Stampbox.swift */,
 				EBB7DEB650DD45523E9939D1 /* Guides.swift */,
 				9B4D6F8A0C2E4B6D8F1A3C57 /* DocumentLibrary.swift */,
 				C1A0B2C3D4E5F60718293A46 /* ColorWheel.swift */,
-				C1A0B2C3D4E5F60718293A44 /* DocumentBrowser.swift */,
 				D2B1C3A4E5F60718293A4B52 /* LayeredScrap.swift */,
-				D2B1C3A4E5F60718293A4B54 /* LayersPanel.swift */,
+				65C1003DD544E06AD92C7E4C /* ProjectFiles.swift */,
+				1A31D94E5F37E067C99A6D7C /* ProjectExport.swift */,
+				71709E2D2D99533C11101524 /* ColorGroupsPanel.swift */,
+				B8D3E607C974604501CBA43E /* ProjectBrowser.swift */,
+				AD8797A343B00626819AF068 /* NewProject.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -224,7 +230,6 @@
 				207538BE6BE4B562A8EB9320 /* AllscreenApp.swift in Sources */,
 				080609668DFF3AB32D60D35F /* CanvasViewController.swift in Sources */,
 				4E551943381EE753AFD9A99A /* CanvasView.swift in Sources */,
-				3A2C9E7F1B5D4C6E8F0A1B33 /* ReplayCropOverlayView.swift in Sources */,
 				7E1A2B3C4D5E6F708192A3B4 /* ToolSidebar.swift in Sources */,
 				439B288BF2D7AD22A4C56BC6 /* Palettes.swift in Sources */,
 				B192BDC6250063016967D619 /* Stampbox.swift in Sources */,
@@ -237,12 +242,15 @@
 				8E895CC59FACF7453A167102 /* FrameMetrics.swift in Sources */,
 				B6E43FAA3ED6AC93D2E7D04B /* Renderer.swift in Sources */,
 				C1A0B2C3D4E5F60718293A41 /* CanvasSnapshot.swift in Sources */,
-				C1A0B2C3D4E5F60718293A43 /* DocumentBrowser.swift in Sources */,
 				C1A0B2C3D4E5F60718293A45 /* ColorWheel.swift in Sources */,
 				D2B1C3A4E5F60718293A4B51 /* LayeredScrap.swift in Sources */,
-				D2B1C3A4E5F60718293A4B53 /* LayersPanel.swift in Sources */,
 				D2B1C3A4E5F60718293A4B55 /* PSDCodec.c in Sources */,
 				A7E195D21058EE6BD8FA46DA /* Kernels.metal in Sources */,
+				AA2AB525B2BBA0A7D79584B0 /* ProjectFiles.swift in Sources */,
+				30F7C3E515FF1FE6D75DE2DF /* ProjectExport.swift in Sources */,
+				E4D03503460F611A537D1DC2 /* ColorGroupsPanel.swift in Sources */,
+				BD2227CD04EE002C4FB06F5F /* ProjectBrowser.swift in Sources */,
+				1636E7FA868615C970AC8736 /* NewProject.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
