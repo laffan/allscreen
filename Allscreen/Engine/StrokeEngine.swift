@@ -281,6 +281,14 @@ public final class StrokeEngine {
 
     public func add(_ s: StylusSample) {
         guard isActive else { return }
+        var s = s
+        // A marker held still: the hand's tremor is not motion. Within a
+        // pixel or so of where it last moved, the nib stays put, so its
+        // felt's streaks stay where they lie instead of filling in.
+        if config.kind == .marker,
+           simd_distance_f(lastMotionPos, s.position) < max(1, 0.04 * config.radius) {
+            s.position = lastMotionPos
+        }
         if let last = points.last {
             // Drop exact duplicates (UIKit can repeat a coalesced sample).
             if simd_distance_f(last.position, s.position) < 0.01 && s.timestamp - last.timestamp < 1e-4 {
@@ -314,7 +322,7 @@ public final class StrokeEngine {
         if dabCount == 0, let last = points.last {
             // A tap, or a brush lifted before it moved: one dab at the
             // settled pressure, as much as first contact used to leave.
-            // A marker's is the nib's round print, swept nowhere.
+            // A marker's is the chisel's print, swept nowhere.
             let elapsed = max(last.timestamp - lastDabTime, 1.0 / 240.0)
             emitDab(at: last, pressure: smoothPressure, dt: Float(min(elapsed, 1.0 / 15.0)),
                     ds: config.kind == .marker ? 0 : spacing(for: smoothPressure), taper: false,
@@ -329,8 +337,34 @@ public final class StrokeEngine {
                         bleed: held ? markerHeld(at: last.timestamp) : 0)
             }
         }
+        if config.kind == .oil, dabCount > 0, let last = points.last { liftOil(from: last) }
         isActive = false
         points.removeAll()
+    }
+
+    /// Allscreen: an oil brush lifted on the move goes on travelling while
+    /// it leaves the canvas (the hand moves on as it rises, some 30 ms).
+    /// Its bristles let go unevenly, the weaker first, so the stroke ends
+    /// ragged and streaked instead of on the footprint's outline; the flat
+    /// keeps its width as it rises. Each of these dabs carries how far the
+    /// brush has risen (Dab.bleed, which oil does not otherwise use; see
+    /// oilContact in CarnetCore.h). Lifted while still, it leaves its
+    /// footprint as it is.
+    private func liftOil(from last: StylusSample) {
+        let R = max(config.radius, 1)
+        let reach = min(smoothSpeed * 0.03, 0.9 * R)
+        guard hasDirection, reach > 0.12 * R, smoothPressure > 0.05 else { return }
+        let step = max(spacing(for: smoothPressure), 0.5)
+        let n = max(Int((reach / step).rounded(.up)), 2)
+        let dt = Float(reach / max(smoothSpeed, 1)) / Float(n)
+        var s = last
+        for i in 1...n {
+            let f = Float(i) / Float(n)
+            s.position = last.position + direction * (reach * f)
+            s.timestamp = last.timestamp + Double(dt * Float(i))
+            emitDab(at: s, pressure: smoothPressure * (1 - 0.25 * f), dt: dt, ds: reach / Float(n), taper: false,
+                    bleed: min(f * 1.15, 1))
+        }
     }
 
     /// Commit the latest measured tip position in time for this refresh.
@@ -363,8 +397,11 @@ public final class StrokeEngine {
         var s = last
         s.timestamp = now
         smoothSpeed *= Float(exp(-idle * 80))
-        emitDab(at: s, pressure: smoothPressure, dt: Float(min(idle, 1.0 / 15.0)), ds: carry, taper: false,
-                bleed: markerHeld(at: now))
+        // A marker held still keeps its streaks where they lie: the hand's
+        // tremor is not travel (which would slide the felt's texture under
+        // the nib until it filled in).
+        emitDab(at: s, pressure: smoothPressure, dt: Float(min(idle, 1.0 / 15.0)),
+                ds: config.kind == .marker ? 0 : carry, taper: false, bleed: markerHeld(at: now))
         carry = 0
     }
 
@@ -533,10 +570,13 @@ public final class StrokeEngine {
             direction = nd
             hasDirection = true
         } else {
-            // Brushes trail behind the hand; smooth the heading a little so
-            // the oil footprint does not spin on tiny wobbles.
+            // Brushes trail behind the hand; the heading turns with the
+            // distance travelled (fully over a dab's spacing), so the hand's
+            // tremor as it stops, a fraction of a pixel, leaves the hairs,
+            // nib and footprint as they were instead of spinning them.
             let k: Float = config.kind == .oil ? 0.30 : 0.6
-            direction = normalizeSafe(direction + (nd - direction) * k, fallback: nd)
+            let turn = k * min(len / max(spacing(for: smoothPressure), 0.5), 1)
+            direction = normalizeSafe(direction + (nd - direction) * turn, fallback: nd)
         }
     }
 
@@ -544,12 +584,13 @@ public final class StrokeEngine {
     /// (MARKER_BLEED_TIME in CarnetCore.h).
     static let markerBleedMax: Double = 4
 
-    /// Conservative reach of a marker dab around its centre: the nib swept
-    /// back `ds`, grown by its blot and the ink wicking along the paper's
-    /// fibres (markerCover() in CarnetCore.h).
+    /// Conservative reach of a marker dab around its centre: the chisel's
+    /// corners swept back `ds`, grown by its bleed, the lip it floods as it
+    /// lands, the ink wicking along the paper's fibres and the edge's
+    /// wander (markerCover() in CarnetCore.h).
     public static func markerReach(radius: Float, ds: Float, bleed: Float) -> Float {
         let held = min(max(bleed, 0), Float(markerBleedMax))
-        return max(radius, 0.6) * (1.1 + 0.35 * held.squareRoot()) * 1.15 + max(ds, 0) + 3
+        return max(radius, 0.6) * (1.25 + 0.35 * held.squareRoot()) * 1.15 + max(ds, 0) + 3
     }
 
     /// `taper: false` for a tap or a rest, which mark at full pressure.

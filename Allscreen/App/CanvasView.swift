@@ -44,10 +44,6 @@ final class CanvasView: MTKView {
     /// The stamp: the Pencil moves and prints the stamp (StampOverlay),
     /// and draws nothing here.
     var stampMode = false
-    /// Allscreen's Fill: a tap of the Pencil, a finger or a mouse (one that
-    /// barely moves) goes to `onFill` (view points) and draws nothing.
-    var fillMode = false
-    var onFill: ((CGPoint) -> Void)?
     /// A picture layer (an image layer) is open: it is not painted on. A
     /// tap of the Pencil, a finger or a mouse goes to `onLayerTap` (view
     /// points), whatever the tool, and draws nothing.
@@ -57,7 +53,7 @@ final class CanvasView: MTKView {
     /// text there or edit the text under it, and draws nothing.
     var textMode = false
     var onTextTap: ((CGPoint) -> Void)?
-    private var fillStart: CGPoint?
+    private var tapStart: CGPoint?
     var onCut: (([CGPoint]) -> Void)?
     /// A stroke has begun on this canvas (the tool as it is now made it).
     var onStroke: (() -> Void)?
@@ -135,7 +131,7 @@ final class CanvasView: MTKView {
         // The move tool also takes a finger, or a mouse or trackpad click
         // (an indirect pointer, as the app supports indirect input).
         return t.type == .pencil
-            || ((moveMode || cutMode || fillMode) && (t.type == .direct || t.type == .indirectPointer))
+            || ((moveMode || cutMode) && (t.type == .direct || t.type == .indirectPointer))
         #endif
     }
 
@@ -201,8 +197,8 @@ final class CanvasView: MTKView {
         if !moveMode && !cutMode, let r = renderer,
            !r.isInsideFrame(viewPoint: t.location(in: self), scale: contentScaleFactor) { return }
         activeTouch = t
-        if fillMode || layerTapMode || textMode {
-            fillStart = t.location(in: self)
+        if layerTapMode || textMode {
+            tapStart = t.location(in: self)
             return
         }
         if moveMode {
@@ -224,7 +220,7 @@ final class CanvasView: MTKView {
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let t = activeTouch, touches.contains(t) else { return }
-        if fillStart != nil { return }
+        if tapStart != nil { return }
         if let start = moveStart {
             let p = t.location(in: self)
             let shift = CGPoint(x: p.x - start.x, y: p.y - start.y)
@@ -247,12 +243,12 @@ final class CanvasView: MTKView {
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let t = activeTouch, touches.contains(t) else { return }
-        if let start = fillStart {
+        if let start = tapStart {
             let p = t.location(in: self)
-            fillStart = nil
+            tapStart = nil
             activeTouch = nil
             if hypot(p.x - start.x, p.y - start.y) < 12 {
-                if textMode { onTextTap?(start) } else if layerTapMode { onLayerTap?(start) } else { onFill?(start) }
+                if textMode { onTextTap?(start) } else { onLayerTap?(start) }
             }
             return
         }
@@ -292,8 +288,8 @@ final class CanvasView: MTKView {
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let t = activeTouch, touches.contains(t) else { return }
-        if fillStart != nil {
-            fillStart = nil
+        if tapStart != nil {
+            tapStart = nil
             activeTouch = nil
             return
         }
@@ -372,7 +368,8 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
     private let copyButton = PieceOverlay.iconButton("doc.on.doc", label: "Copy")
     private let cutButton = PieceOverlay.iconButton("scissors", label: "Cut")
     private let tearButton = PieceOverlay.iconButton(nil, label: "Tear", image: PieceOverlay.curledTearIcon())
-    private let fillButton = PieceOverlay.iconButton("drop.fill", label: "Fill")
+    private let fillButton = PieceOverlay.iconButton(nil, label: "Fill",
+                                                      image: UIImage(named: "fill-bucket")?.withRenderingMode(.alwaysTemplate))
     private let guideButton = PieceOverlay.iconButton(nil, label: "Create Guide", image: PieceOverlay.dashedGridIcon())
     private let removeButton = PieceOverlay.iconButton("trash", label: "Remove")
     private let placeButton = PieceOverlay.iconButton("checkmark", label: "Place", filled: true)

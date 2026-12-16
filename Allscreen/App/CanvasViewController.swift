@@ -118,12 +118,6 @@ final class CanvasViewController: UIViewController {
     /// The stamp tool: the Pencil and fingers move, turn and print the
     /// stamp instead of drawing. The brush stays selected underneath.
     private var stampMode = false
-    /// Fill: a tap fills the closed shape under it on the open layer
-    /// (see fill(at:)). The brush stays selected underneath.
-    private var fillMode = false
-    private var fillButton = UIButton()
-    /// A Fill is being worked out (the layer read back, the region found).
-    private var filling = false
     /// Text: a tap sets new text there, or edits the text layer under it.
     /// The brush stays selected underneath.
     private var textMode = false
@@ -141,7 +135,7 @@ final class CanvasViewController: UIViewController {
     /// Picks font files for the font library (Import Font…).
     private let fontImporter = FontImporter()
     /// A brush (not Move, Cut, the stamp, Fill or Text) is in use.
-    private var brushActive: Bool { !moveMode && !cutMode && !stampMode && !fillMode && !textMode }
+    private var brushActive: Bool { !moveMode && !cutMode && !stampMode && !textMode }
     /// The current paper, for the pencil and ink presets to lie on.
     // The sidebar runs on a rail of its own from the top bar's bottom edge
     // to the bottom of the screen, slid up and down by its handle (right of
@@ -345,7 +339,6 @@ final class CanvasViewController: UIViewController {
         canvasGestures = [pan, twist, undoTap, redoTap]
         zoomGestures = [pan, twist]
         cv.onCut = { [weak self] outline in self?.cut(outline) }
-        cv.onFill = { [weak self] p in self?.fill(at: p) }
         cv.onLayerTap = { [weak self] _ in self?.beginLayerTransform() }
         cv.onTextTap = { [weak self] p in self?.textTap(at: p) }
         pieceOverlay.onEditText = { [weak self] in self?.editTextFromFrame() }
@@ -780,12 +773,6 @@ final class CanvasViewController: UIViewController {
         stampB.addAction(UIAction { [weak self] _ in self?.stampButtonTapped() }, for: .touchUpInside)
         stampButton = stampB
         sidebarButtons["stamp"] = stampB
-        // Fill: tap a closed shape to fill it with ink.
-        let fillB = makeArtButton(label: "Fill")
-        fillB.accessibilityHint = "Then tap inside a closed shape on the open layer to fill it with ink"
-        fillB.addAction(UIAction { [weak self] _ in self?.selectFill() }, for: .touchUpInside)
-        fillButton = fillB
-        sidebarButtons["fill"] = fillB
         // Text: tap the canvas to set text, or text to edit it.
         let textB = makeArtButton(label: "Text")
         textB.accessibilityHint = "Then tap the canvas to set text there, or tap text to edit it"
@@ -810,7 +797,7 @@ final class CanvasViewController: UIViewController {
         if !order.isEmpty, !order.contains("ruler") {
             order.insert("ruler", at: order.firstIndex(of: "cut").map { $0 + 1 } ?? order.count)
         }
-        let defaults = ["cut", "ruler"] + Self.toolOrder.map { Self.sidebarID($0) } + ["fill", "text", "stamp"]
+        let defaults = ["cut", "ruler"] + Self.toolOrder.map { Self.sidebarID($0) } + ["text", "stamp"]
         for id in defaults where !order.contains(id) { order.append(id) }
         for id in Array(NSOrderedSet(array: order)) as? [String] ?? defaults {
             if let b = sidebarButtons[id] { toolColumn.addArrangedSubview(b) }
@@ -1170,7 +1157,6 @@ final class CanvasViewController: UIViewController {
         items.append((cutButton, "tool-cut", nil, false, cutMode, 1, nil))
         items.append((rulerButton, rulerOverlay.kind.artName, nil, false, rulerOverlay.isShown, 1, nil))
         items.append((stampButton, "tool-stamp", nil, false, stampMode, 1, nil))
-        items.append((fillButton, "tool-fill", nil, false, fillMode, 1, nil))
         items.append((textButton, "tool-text", nil, false, textMode, 1, nil))
         for (b, name, color, flipped, on, scale, look) in items {
             let c = color.map { "\(Int(($0.x * 63).rounded())),\(Int(($0.y * 63).rounded())),\(Int(($0.z * 63).rounded()))" } ?? "-"
@@ -1762,47 +1748,6 @@ final class CanvasViewController: UIViewController {
 
     // MARK: - Fill
 
-    private func selectFill() {
-        setMode(move: false, cut: false, fill: true)
-        placeTray()
-        updateToolPalette()
-    }
-
-    /// A tap with Fill: the open layer's ink is read back, the region
-    /// round the tap that it closes off is found (FloodFill) and laid as
-    /// flat ink, grown a little to tuck under the lines' soft edges. An
-    /// open shape lets the fill out over the rest of the canvas, as in
-    /// other paint apps; Undo takes it back.
-    private func fill(at viewPoint: CGPoint) {
-        guard let r = renderer, let cv = canvasView, editsEnabled, canvasShowing, !placing, !filling else { return }
-        guard r.isInsideFrame(viewPoint: viewPoint, scale: cv.contentScaleFactor) else { return }
-        let c = r.canvasPoint(fromViewPoint: viewPoint, scale: cv.contentScaleFactor)
-        let seed = (x: Int(c.x.rounded(.down)), y: Int(c.y.rounded(.down)))
-        let grow = max(1, Int((1.5 * r.document.scale).rounded()))
-        filling = true
-        r.readCoverage { [weak self] coverage, width, height in
-            guard let coverage = coverage else {
-                self?.filling = false
-                return
-            }
-            DispatchQueue.global(qos: .userInitiated).async {
-                let region = FloodFill.region(coverage: coverage, width: width, height: height, seed: seed, grow: grow)
-                DispatchQueue.main.async {
-                    guard let self = self else { return }
-                    self.filling = false
-                    guard let region = region, let r = self.renderer, r.canvasWidth == width,
-                          r.canvasHeight == height else {
-                        UINotificationFeedbackGenerator().notificationOccurred(.warning)
-                        return
-                    }
-                    r.fill(mask: region.mask, width: region.width, height: region.height,
-                           origin: SIMD2<Int>(region.x, region.y))
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                }
-            }
-        }
-    }
-
     /// Fill in the selection's tray: the selection is placed where it
     /// floats, then its outline is filled with ink there.
     private func fillSelection() {
@@ -1902,23 +1847,21 @@ final class CanvasViewController: UIViewController {
     }
 
     /// A piece still floating is placed before the tool changes.
-    private func setMode(move: Bool, cut: Bool, stamp: Bool = false, fill: Bool = false, text: Bool = false) {
+    private func setMode(move: Bool, cut: Bool, stamp: Bool = false, text: Bool = false) {
         finishPlacing(apply: true)
         moveMode = move
         cutMode = cut
         stampMode = stamp
-        fillMode = fill
         textMode = text
         canvasView?.moveMode = move
         canvasView?.cutMode = cut
-        canvasView?.fillMode = fill
         canvasView?.textMode = text
         // The stamp takes the Pencil: it moves and prints the stamp.
         canvasView?.stampMode = stamp
         stampOverlay.setActive(stamp && openPictureLayer == nil)
         // With the move or cut tool one finger drags or cuts, so only two
         // slide the page.
-        panGesture?.minimumNumberOfTouches = move || cut || fill || text ? 2 : 1
+        panGesture?.minimumNumberOfTouches = move || cut || text ? 2 : 1
     }
 
     // MARK: - Pieces (the scissors, pasted and dropped images)
@@ -2311,6 +2254,7 @@ final class CanvasViewController: UIViewController {
         applyLayers(thenThumbnail: true) { [weak self] in
             guard let self = self, !self.textEditor.isEditing, self.textHidden == nil else { return }
             self.textEditor.end()
+            self.showTextFrame()
         }
     }
 
@@ -2655,11 +2599,10 @@ final class CanvasViewController: UIViewController {
     /// The brush palette fills the current tool's button.
     private func updateToolPalette() {
         let buttons: [(ToolKind?, UIButton)] = paletteButtons.map { ($0.key, $0.value) } +
-            [(nil, moveButton), (nil, cutButton), (nil, stampButton), (nil, fillButton), (nil, textButton)]
+            [(nil, moveButton), (nil, cutButton), (nil, stampButton), (nil, textButton)]
         rulerButton.accessibilityTraits = rulerOverlay.isShown ? [.button, .selected] : .button
         for (kind, b) in buttons {
             let on = b === moveButton ? moveMode : b === cutButton ? cutMode : b === stampButton ? stampMode
-                : b === fillButton ? fillMode
                 : b === textButton ? textMode
                 : (brushActive && kind == currentTool)
             b.accessibilityTraits = on ? [.button, .selected] : .button
@@ -2806,6 +2749,16 @@ final class CanvasViewController: UIViewController {
         refreshLayersButton()
         updateLayerTapMode()
         applyLayers()
+        showTextFrame()
+    }
+
+    /// A text layer, once open, shows its frame at once: its handles move,
+    /// turn and scale it, and the frame's Edit Text sets its text again.
+    /// Put down (Done, or a tap off it), a tap brings the frame back.
+    private func showTextFrame() {
+        guard let node = openPictureLayer, node.isTextLayer, textEdit == nil, textHidden == nil,
+              !textEditor.isEditing, layerTransform == nil else { return }
+        beginLayerTransform()
     }
 
     /// Redraw progress from the renderer. While a drawing opens, reading

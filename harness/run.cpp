@@ -97,6 +97,9 @@ int main(int argc, char** argv)
     int frames = 0;
     std::vector<CarnetDab> dabs;
     bool inkMixes = false;
+    // As Renderer, which loads the brush when the stroke begins even if its
+    // first frame has no dab: here the load waits for the first dab.
+    bool beginPending = false;
     std::vector<uint8_t> strokeOrigin;   // tiles wet or damp when the ink stroke began
     while (r.more()) {
         int32_t tag = r.i32();
@@ -141,6 +144,10 @@ int main(int argc, char** argv)
             e.U.surface = CarnetSurfaceDrying(e.U.surface, dryK);
         }
 
+        if (flags & 1) beginPending = true;
+        const bool begins = beginPending && !dabs.empty();
+        if (begins) beginPending = false;
+
         if (tool == CARNET_TOOL_PENCIL) {
             e.pencil(dabs);
         } else if (tool == CARNET_TOOL_MARKER) {
@@ -150,7 +157,7 @@ int main(int argc, char** argv)
             // ink or paint that was there when the stroke began, or
             // water-soluble pencil, its tip mixes with wet ink and drags
             // paint for the rest of the stroke.
-            if ((flags & 1) && !dabs.empty()) {
+            if (begins) {
                 e.oilBrushLoad(dabs[0], load, CARNET_EXCHANGE_INK);
                 inkMixes = false;
                 strokeOrigin = e.trackedWithHalo(time);
@@ -168,12 +175,12 @@ int main(int argc, char** argv)
         } else if (tool == CARNET_TOOL_SPONGE) {
             // As Renderer: the sponge drinks wet ink, then smears wet ink and
             // paint and smudges pencil, starting clean each stroke.
-            if ((flags & 1) && !dabs.empty()) e.oilBrushLoad(dabs[0], load, CARNET_EXCHANGE_SPONGE);
+            if (begins) e.oilBrushLoad(dabs[0], load, CARNET_EXCHANGE_SPONGE);
             e.inkDeposit(dabs, time);
             for (const CarnetDab& d : dabs) e.brushDab(d, CARNET_EXCHANGE_SPONGE, time);
         } else if (tool == CARNET_TOOL_OIL) {
             // As Renderer: a stroke that resumes part-way loads what was left.
-            if ((flags & 1) && !dabs.empty())
+            if (begins)
                 e.oilBrushLoad(dabs[0], load * std::min(1.0f, dabs[0].reservoir / std::max(load, 0.05f)));
             for (const CarnetDab& d : dabs) e.oilDab(d, time);
         }

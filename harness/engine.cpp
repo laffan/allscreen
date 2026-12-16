@@ -153,7 +153,7 @@ void Engine::marker(const std::vector<CarnetDab>& dabs)
     float maxDs = 0.0f, maxHeld = 0.0f;
     for (const CarnetDab& d : dabs) { maxDs = std::max(maxDs, d.ds); maxHeld = std::max(maxHeld, d.pad1); }
     // As StrokeEngine.markerReach: the swept nib, its blot and wicked edge.
-    float reach = std::max(U.tool.radius, 0.6f) * (1.1f + 0.35f * std::sqrt(std::min(maxHeld, MARKER_BLEED_TIME))) * 1.15f
+    float reach = std::max(U.tool.radius, 0.6f) * (1.25f + 0.35f * std::sqrt(std::min(maxHeld, MARKER_BLEED_TIME))) * 1.15f
                 + maxDs + 3.0f;
     Rect r = dabRect(dabs, reach);
     #pragma omp parallel for schedule(dynamic, 4)

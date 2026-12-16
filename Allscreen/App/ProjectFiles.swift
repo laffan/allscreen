@@ -392,7 +392,9 @@ struct PSDImportPlan {
     }
 }
 
-/// Allscreen's Fill: the region a tap fills, on the open layer's ink.
+/// A flood fill: the region a tap would fill on the open layer's ink. No tool
+/// uses it now (Fill is the selection's); kept, with its tests, for a fill
+/// of a closed shape.
 enum FloodFill {
     struct Region: Equatable {
         /// How much of each pixel to cover (0 or 255), `width` x `height`,

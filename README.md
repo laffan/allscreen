@@ -30,20 +30,19 @@ On the canvas, the open layer draws live in its group's colour. The other layers
 
 ## Tools
 
-The sidebar holds the brush tools and the selection, stamp and fill tools. Hold a button to reorder them.
+The sidebar holds the brush tools and the selection, stamp and text tools. Hold a button to reorder them.
 
 | Tool | What it does |
 | --- | --- |
 | **Ink** | Carnet's ink brush, fully opaque in print. Its load, water and hair presence are joined in one **Ink** setting. A full brush lays wet ink that flows and pools; near 100% it floods, leaving more liquid than the paper takes, which spreads, beads where the brush rests and stays wet longer. While a pool is wet, a later ink stroke through it pulls the liquid along with it, like a stick dragged through spilt ink; a drier brush pulls a cleaner trail, a full one mostly adds to the flood. A dry one drags, and its hairs show. |
 | **Pencil** | Graphite with less paper grain than Carnet's, for cleaner screens. |
-| **Marker** | A poster marker's felt nib laying opaque ink. Its **Age** setting is how dried out it is. A fresh marker lays a solid line whose edge wicks a little into the paper. An old one streaks along the stroke, breaks at its rim and skips on the paper's tooth, more the faster it moves. A stroke drains the nib and a pause refills it, so each stroke starts on a solid round cap. Ends landed or flicked off on the move narrow and streak. Holding the nib still bleeds a blot that grows with time. |
-| **Oil** | Heavy paint that keeps its strokes, with no highlights or shadows. |
+| **Marker** | A poster marker's chisel felt nib laying opaque ink. The chisel's broad edge lies across the way the Pencil leans, as a real one sits flat on the paper: a line drawn across the edge is broad, one drawn along it thin, and every stroke starts and ends on the edge's slanted cut. Its **Age** setting is how dried out it is. A fresh marker lays a solid line whose edge follows the paper's fibres and wanders a little, with specks of paper along its edges and a small lip of ink where it lands. An old one streaks along the stroke, breaks at its rim and skips on the paper's tooth, more the faster it moves. A stroke drains the nib and a pause refills it. Ends landed or lifted on the move thin and streak. Held still, a fresh nib bleeds into the paper round its print; an old one stays streaked. |
+| **Oil** | Heavy paint that keeps its strokes, with no highlights or shadows, from a flat brush: its ends are square and ragged with its bristles, and lifted on the move it frays into streaks. |
 | **Sponge** | Drinks wet ink and smudges marks, as in Carnet. |
-| **Cut** | Draw around marks to float them. Then move, turn, scale, repeat, tear, copy, remove, or **Fill** the outline with ink. Colour tools such as Tint are gone. |
+| **Cut** | Draw around marks to float them. Then move, turn, scale, repeat, tear, copy, remove, or **Fill** the outline with ink (the bucket). Colour tools such as Tint are gone. |
 | **Ruler** | Carnet's guides: ruler, circle, square and curve. |
 | **Stamp** | Carnet's stamps, which always print at full ink. |
-| **Fill** | Tap inside a closed shape on the open layer to fill it with flat ink, tucked under the lines' soft edges. If the shape is open, the fill runs out over the canvas. |
-| **Text** | Tap to set text, or tap text to edit it. See below. |
+| **Text** | Tap to set text, or tap text to edit it. Once a text layer is set or opened, its frame shows: drag its handles to move, scale or turn it (the text is set again at the new size), or use Edit Text. Put down with Done or a tap off it; with another tool, a tap on the canvas brings the frame back. See below. |
 
 The tool icons are placeholders (SF Symbols) until drawn art is added.
 
@@ -124,7 +123,7 @@ These run on Linux or macOS from `harness/`:
 * `sh swiftstubs/typecheck.sh` type-checks every app Swift file against stub UIKit, Metal, CoreGraphics, CoreText and other modules. The stubs are written from memory, so this checks the app's own code: names, types, optionals and C struct fields. It cannot confirm Apple's exact signatures.
 * `make check` mock-compiles `Kernels.metal` and checks the Metal names.
 * `make test` runs the engine's stroke, style, media, erase and placement tests and the PSD codec tests.
-* `make projectfiles` runs the tests for colour groups, coverage, composites, the PSD import plan, print sizes and Fill.
+* `make projectfiles` runs the tests for colour groups, coverage, composites, the PSD import plan, print sizes and the flood fill (FloodFill, kept for a fill of a closed shape though no tool uses it now).
 
 `make test` stops at one check in `media_test` (the move preview on dark graph paper differs by 6.3 of 255 against a limit of 6). Carnet's own harness fails the same check, and Allscreen doesn't offer that paper. The tests after it (`erase_test`, `place_test`) pass when run on their own. Three `stroke_test` checks inherited from Carnet assumed rules its engine no longer has. They now test the current rules.
 

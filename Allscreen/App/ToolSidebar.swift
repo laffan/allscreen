@@ -1130,6 +1130,10 @@ enum ToolArt {
     ]
     // END GENERATED
 
+    /// Pictures cut by hand, not by the script: the marker (its chisel's
+    /// face, in points, at the picture's size).
+    static let drawnTips: [ToolKind: [CGFloat]] = [.marker: [11.4]]
+
     /// How far a picture may be drawn smaller or larger than it was cut,
     /// to bring its tip to the brush's width, and how tall it may get.
     static let minScale: CGFloat = 0.6
@@ -1143,7 +1147,7 @@ enum ToolArt {
     /// its tip (this holds the sponge, which isn't lengthened, a little
     /// larger).
     static func pick(_ kind: ToolKind, width: CGFloat, reach: CGFloat = 76) -> (index: Int, scale: CGFloat) {
-        guard let t = tips[kind], !t.isEmpty else { return (0, 1) }
+        guard let t = tips[kind] ?? drawnTips[kind], !t.isEmpty else { return (0, 1) }
         let w = max(width, 0.25)
         var best = 0
         for i in t.indices where abs(log(t[i] / w)) < abs(log(t[best] / w)) { best = i }
@@ -1204,24 +1208,8 @@ enum ToolArt {
         }
     }
 
-    /// Tools with no drawn picture yet (Allscreen's Marker, Fill and Text):
-    /// a symbol stands in, its right end where a picture's tip would be.
-    static let symbols: [String: String] = [
-        "tool-marker": "highlighter", "tool-fill": "drop.fill", "tool-text": "textformat",
-    ]
-
-    /// A tool's picture from the asset catalogue, or its stand-in symbol.
-    static func image(named name: String) -> UIImage? {
-        if let image = UIImage(named: name) { return image }
-        guard let key = symbols.keys.first(where: { name.hasPrefix($0) }), let symbol = symbols[key],
-              let s = UIImage(systemName: symbol,
-                              withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .regular))?
-                .withTintColor(.label, renderingMode: .alwaysOriginal) else { return nil }
-        let size = CGSize(width: 48, height: 32)
-        return UIGraphicsImageRenderer(size: size).image { _ in
-            s.draw(at: CGPoint(x: size.width - s.size.width - 2, y: (size.height - s.size.height) / 2))
-        }
-    }
+    /// A tool's picture from the asset catalogue.
+    static func image(named name: String) -> UIImage? { UIImage(named: name) }
 
     /// The grade (and, for a water-soluble lead, a drop before it) on the
     /// barrel, ending a little short of `barrelEnd`, in type sized to the

@@ -687,6 +687,47 @@ func pullScenario(pullOnly: Bool = false) -> [Action] {
 // MARK: - main
 
 let args = CommandLine.arguments
+/// The review sheet's six rows (A-F): oil 100% and 20% paint, ink 100%
+/// and 0%, marker age 0 and 100. Left: a stroke that eases in and out and
+/// rests a moment before lifting; right: one that eases in and is lifted
+/// on the move, its pressure falling.
+func reviewScenario() -> [Action] {
+    var a: [Action] = []
+    let rows: [(ToolKind, Float)] = [(.oil, 1), (.oil, 0.2), (.ink, 1), (.ink, 0), (.marker, 1), (.marker, 0)]
+    func ease(_ t: Float) -> Float { t * t * (3 - 2 * t) }
+    func easeIn(_ t: Float) -> Float { t < 0.3 ? t * t / 0.6 : 0.15 + (t - 0.3) / 0.7 * 0.85 }
+    for (i, row) in rows.enumerated() {
+        let y = 75 + Float(i) * 150
+        func spec(_ path: @escaping (Float) -> SIMD2<Float>, _ p: @escaping (Float) -> Float, _ d: Double,
+                  pause: (Float, Double)?) -> StrokeSpec {
+            var s = StrokeSpec(tool: row.0, radius: 30, duration: d, path: path, pressure: p, pause: pause)
+            switch row.0 {
+            case .ink:
+                s.load = InkAmount.load(row.1); s.water = InkAmount.water(row.1); s.presence = InkAmount.presence(row.1)
+            default: s.load = row.1
+            }
+            s.color = black
+            return s
+        }
+        // Dry ink runs out sooner: its strokes are shorter, to show the lift.
+        let reach: Float = row.0 == .ink && row.1 == 0 ? 0.8 : 1
+        let l = line(SIMD2(70, y), SIMD2(70 + 570 * reach, y + 8)), r = line(SIMD2(730, y + 6), SIMD2(730 + 600 * reach, y - 4))
+        // Left: eased in and out, then held 0.3 s with the hand's tremor
+        // (a fraction of a pixel; the Pencil keeps reporting while held).
+        a.append(.stroke(spec({ t in
+            let u = min(t / 0.75, 1)
+            let w = max(t - 0.7, 0) * 20
+            return l(ease(u)) + SIMD2(0.5 * sin(t * 311) * min(w, 1), 0.5 * cos(t * 217 + 1) * min(w, 1))
+        }, { t in 0.25 + 0.5 * min(t * 5, 1) }, 1.4, pause: nil)))
+        a.append(.stroke(spec({ t in r(easeIn(t)) }, { t in 0.25 + 0.5 * min(t * 5, 1) * (1 - 0.8 * max(t - 0.75, 0) / 0.25) },
+                              0.8, pause: nil)))
+        a.append(.wait(0.2))
+    }
+    a.append(.wait(1.5))
+    a.append(.snapshot(0))
+    return a
+}
+
 guard args.count >= 3 else {
     print("usage: strokegen <ink|wash|pencil|oil|mixed|papertest|swatch|flow> <out.dabs> [pencil|water fraction] [presence]")
     exit(1)
@@ -715,6 +756,7 @@ case "papers": sim.run(paperSwitchScenario())
 case "stamps": sim.run(stampScenario())
 case "print": sim.run(printScenario())
 case "markers": sim.run(markerScenario())
+case "review": sim.run(reviewScenario())
 case "pull": sim.run(pullScenario())
 case "pullonly": sim.run(pullScenario(pullOnly: true))
 case "trim": sim.run(trimScenario(trimmed: args.count > 3 && args[3] == "trimmed", sim: sim))

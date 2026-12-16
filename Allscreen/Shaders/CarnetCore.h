@@ -1006,10 +1006,14 @@ SPL_INLINE InkDeposit inkBrushDeposit(float2 x, CarnetDab d, CarnetToolParams T,
 
     // A moving brush transfers a film per unit distance. Dwell adds a
     // pressure-dependent bead. Both use the remaining charge, so an empty
-    // brush cannot keep laying down pigment indefinitely.
+    // brush cannot keep laying down pigment indefinitely. Allscreen: only
+    // a wet brush beads where it rests; a dry one held still (moving less
+    // than a dab's spacing) leaves no more than its hairs already printed,
+    // so there is no blot where it lifts.
     float flood = inkFlood(T);
     float travel = 0.62f * min(d.ds / r, 1.0f);
-    float dwell = (7.0f + 23.0f * p) * d.dt * (1.0f + INK_FLOOD_BEAD * flood);
+    float wetHold = mix((1.0f - dryness) * (1.0f - dryness), 1.0f, saturate(d.ds / (0.34f * r)));
+    float dwell = (7.0f + 23.0f * p) * d.dt * (1.0f + INK_FLOOD_BEAD * flood) * wetHold;
     float room = saturate(1.0f - existing / (INK_HCAP * (0.48f + wash) * (1.0f + INK_FLOOD_DEPTH * flood)));
     float transfer = (travel + dwell) * charge * prof * mask;
 
@@ -1824,33 +1828,40 @@ SPL_INLINE PencilOut pencilDab(float2 x, CarnetDab d, CarnetToolParams T, float 
 }
 
 // ---------------------------------------------------------------------------
-// Allscreen's marker: a poster marker's round felt nib laying opaque ink.
+// Allscreen's marker: a poster marker's chisel felt nib laying opaque ink.
 // Its ink goes straight into the stain (as the stamp's does), already
 // dry, and where the line crosses itself or other ink it does not get
 // darker (k_marker keeps the denser of the two).
 //
-// The felt holds ink and passes it on. Soaked, it lays a solid line of
-// even width (firm felt: pressing barely widens it) whose edge wicks a
-// little way along the paper's fibres, more when the nib goes slowly.
-// Starved, the line breaks up: streaks run along the stroke where the
-// felt's fibre lanes run dry (they hold their places across the nib and
-// drift apart and rejoin slowly along it), short skips where the nib
-// jumps the paper's tooth, and a ragged rim, since the nib's rim presses
-// less than its middle. The stroke engine keeps how wet the nib is
+// The nib is a chisel: a flat face MARKER_CHISEL as thick as it is wide.
+// Held as a marker is held, its face sits flat on the paper, so its broad
+// edge lies across the way the barrel leans (the Pencil's azimuth): a line
+// drawn across that edge is broad and one drawn along it thin, and every
+// stroke starts and ends on the edge's straight, slanted cut. Its corners
+// are a little worn. The edge of the line is never ruled: it follows the
+// paper's fibres and wanders a little with the hand.
+//
+// The felt holds ink and passes it on. Soaked, it lays a solid line,
+// pressed lightly at its edges, so the paper's tooth shows through there
+// in specks, more when the nib goes quickly. Starved, the line breaks up:
+// streaks run along the stroke where the felt's fibre lanes run dry (they
+// hold their places across the nib and drift apart and rejoin slowly
+// along it), short skips where the nib jumps the paper's tooth, and a
+// ragged rim. The stroke engine keeps how wet the nib is
 // (CarnetDab.reservoir: StrokeEngine's marker nib): a stroke drains it
 // with distance and the barrel refills it with time, the faster the
 // fresher the marker (CarnetToolParams.load: 1 new .. 0 dried out; the
 // app's Age is 1 - load). A quick stroke also outruns the felt's flow.
 //
-// The ends: the nib lands soaked, so a stroke opens on a solid round cap;
-// its contact eases in as it lands and out as it lifts, so a stroke
-// landed or flicked off on the move narrows and breaks into streaks at
-// that end. Held still, a fresh nib bleeds into the paper: a blot that
-// grows with the time held (CarnetDab.pad1, seconds), its edge feathered
-// along the fibres.
+// The ends: a nib landed or lifted on the move meets the paper with its
+// edge first, so that end is thin and breaks into streaks. Held still, a
+// fresh nib bleeds into the paper, spreading round the chisel's print with
+// the time held (CarnetDab.pad1, seconds) and filling its streaks; an old
+// one gives up only a little more ink, so its ends stay streaked.
 // ---------------------------------------------------------------------------
-SPL_CONSTANT float MARKER_BLEED      = 0.35f;  // blot growth, nib radii after 1 s held (fresh marker)
-SPL_CONSTANT float MARKER_BLEED_TIME = 4.0f;   // s held after which the blot grows no more (StrokeEngine.markerBleedMax)
+SPL_CONSTANT float MARKER_CHISEL     = 0.32f;  // the chisel's thickness, share of its width
+SPL_CONSTANT float MARKER_BLEED      = 0.22f;  // bleed, nib half-widths after 1 s held (fresh marker)
+SPL_CONSTANT float MARKER_BLEED_TIME = 4.0f;   // s held after which it spreads no more (StrokeEngine.markerBleedMax)
 
 // How fully the nib meets the paper: it eases in as the tip lands and out
 // as it lifts (pressure near zero).
@@ -1859,10 +1870,57 @@ SPL_INLINE float markerContact(float pressure)
     return smoothstep(0.0f, 0.22f, saturate(pressure));
 }
 
-SPL_INLINE float markerRadius(float R, float pressure)
+// The chisel's half extents in canvas px: along its broad edge (x) and
+// across it (y). Firm felt: pressing barely widens it; meeting the paper
+// with its edge first, it is thin.
+SPL_INLINE float2 markerHalf(float R, float pressure)
 {
     float p = saturate(pressure);
-    return max(R * (0.9f + 0.1f * p) * (0.62f + 0.38f * markerContact(p)), 0.6f);
+    float c = markerContact(p);
+    float w = R * (0.93f + 0.07f * p) * (0.8f + 0.2f * c);
+    float t = R * MARKER_CHISEL * (0.85f + 0.25f * p) * (0.4f + 0.6f * c);
+    return f2(max(w, 0.6f), max(t, 0.5f));
+}
+
+// The chisel's broad edge (unit vector): across the barrel's lean.
+SPL_INLINE float2 markerEdge(CarnetDab d)
+{
+    float l = length(d.azimuth);
+    float2 az = l > 1e-3f ? d.azimuth / l : f2(0.7071f, 0.7071f);
+    return f2(-az.y, az.x);
+}
+
+// A rectangle's signed distance (half extents h) at nib-frame offset (u, w).
+SPL_INLINE float markerBox(float u, float w, float2 h)
+{
+    float fu = abs(u) - h.x, fw = abs(w) - h.y;
+    return fu > 0.0f && fw > 0.0f ? sqrt(fu * fu + fw * fw) : max(fu, fw);
+}
+
+// Signed distance (canvas px, < 0 inside) from x to the chisel (half
+// extents h, broad edge e) swept from a to b, its corners rounded by rc:
+// the least over the sweep of the distance to the chisel there. That is
+// a convex function of the sweep's parameter, least at an end, where the
+// distance along one of the chisel's axes is least, or where the two
+// axes' distances cross; those are tried.
+SPL_INLINE float markerSweep(float2 x, float2 a, float2 b, float2 e, float2 h, float rc)
+{
+    float2 n = f2(-e.y, e.x);
+    float2 hr = max(h - f2(rc, rc), f2(0.0f, 0.0f));
+    float2 rel = x - a, ab = b - a;
+    float Ae = dot(rel, e), Be = dot(ab, e), An = dot(rel, n), Bn = dot(ab, n);
+    float best = min(markerBox(Ae, An, hr), markerBox(Ae - Be, An - Bn, hr));
+    float t;
+    if (abs(Be) > 1e-6f) { t = saturate(Ae / Be); best = min(best, markerBox(Ae - t * Be, An - t * Bn, hr)); }
+    if (abs(Bn) > 1e-6f) { t = saturate(An / Bn); best = min(best, markerBox(Ae - t * Be, An - t * Bn, hr)); }
+    for (int i = 0; i < 4; ++i) {
+        float s1 = (i & 1) ? 1.0f : -1.0f, s2 = (i & 2) ? 1.0f : -1.0f;
+        float den = s1 * Be - s2 * Bn;
+        if (abs(den) < 1e-6f) continue;
+        t = saturate((s1 * Ae - s2 * An - hr.x + hr.y) / den);
+        best = min(best, markerBox(Ae - t * Be, An - t * Bn, hr));
+    }
+    return best - rc;
 }
 
 // How starved of ink the nib is as it lays this dab: 0, soaked (a solid
@@ -1885,15 +1943,17 @@ SPL_INLINE float markerStarve(CarnetDab d, CarnetToolParams T)
             + 0.7f * lag
             + 0.75f * graze
             - 0.1f * p;
-    // Held still, the felt gives up what it has: a soaked blot.
-    return saturate(s) * exp(-3.0f * max(d.pad1, 0.0f));
+    // Held still, the felt gives up what it has: a fresh one soaks its
+    // print solid, an old one gives a little more.
+    float held = 1.0f - exp(-3.0f * clamp(d.pad1, 0.0f, MARKER_BLEED_TIME));
+    return saturate(s) * (1.0f - held * (0.2f + 0.8f * fresh * fresh));
 }
 
 // Where a starved nib still lays ink (higher: sooner). `v` canvas px across
-// the stroke from its centre line, `s` along it, `r` the nib's radius;
-// `res` canvas px per reference px. Without a heading (the first touch)
-// the felt's face lands flat: a mottle, no lanes; `v` is then the distance
-// from the nib's centre. Roughly -1 .. 0.7 (quantiles: markerThreshold).
+// the stroke from its centre line, `s` along it, `r` the line's half
+// width there; `res` canvas px per reference px. Without a heading (the
+// first touch) the felt's face lands flat: a mottle, no lanes. Roughly
+// -1 .. 0.7 (quantiles: markerThreshold).
 SPL_INLINE float markerTexture(float2 x, float v, float s, float r, uint seed, float res, bool heading)
 {
     float k = 1.0f / max(res, 0.25f);
@@ -1925,42 +1985,57 @@ SPL_INLINE float markerThreshold(float starve)
     return mix(0.274f, 0.9f, (s - 0.95f) / 0.05f);
 }
 
-// How much of a pixel (its centre x) one dab covers: the nib swept from
-// where the last dab was (d.ds back along d.dir) to this one, so the
-// line's edge stays smooth however far apart the dabs fall, then thinned
-// to the streaks a starved nib leaves. The texture is read across and
-// along the stroke's own line, not round the swept nib's ends, so the
-// overlapping dabs of one stroke agree on it.
+// How much of a pixel (its centre x) one dab covers: the chisel swept
+// from where the last dab was (d.ds back along d.dir) to this one, so the
+// line's edge stays straight however far apart the dabs fall, its edge
+// roughened, then thinned to the specks and streaks of a pressed edge and
+// a starved nib. The texture and the edge's roughness are read across and
+// along the stroke's own line or from the canvas, not round each dab, so
+// the overlapping dabs of one stroke agree on them.
 SPL_INLINE float markerCover(float2 x, CarnetDab d, CarnetToolParams T, float res)
 {
     float fresh = saturate(T.load);
-    float r = markerRadius(T.radius, d.pressure);
+    float2 h = markerHalf(T.radius, d.pressure);
+    float2 e = markerEdge(d);
     float held = clamp(d.pad1, 0.0f, MARKER_BLEED_TIME);
-    float blot = r * MARKER_BLEED * fresh * sqrt(held);
+    float blot = h.x * MARKER_BLEED * fresh * sqrt(held);
     // A fresh nib moving slowly has time to wick into the paper.
     float pace = max(d.speed, 0.0f) / max(T.radius, 1.0f);
-    float wick = r * 0.08f * fresh * (1.0f - smoothstep(2.0f, 12.0f, pace));
+    float wick = h.x * 0.05f * fresh * (1.0f - smoothstep(2.0f, 12.0f, pace));
     float2 b = d.pos;
     float2 a = b - d.dir * max(d.ds, 0.0f);
-    float2 ab = b - a;
-    float len2 = dot(ab, ab);
-    float t = len2 > 1e-6f ? saturate(dot(x - a, ab) / len2) : 1.0f;
-    float dist = length(x - (a + ab * t));
+    float dist = markerSweep(x, a, b, e, h, 0.3f * h.y);
     float k = 1.0f / max(res, 0.25f);
-    // The edge follows the paper's fibres, more round a blot.
+    // The edge follows the paper's fibres, more round a bleed, wanders with
+    // the hand and the worn felt, and has bumps and bites a few hundredths
+    // of the nib's width (the same for every dab: read from the canvas).
+    uint hs = hashU(uint(d.seed * 65535.0f) + 0x77U);
     float fibres = fbm(x * (k / 2.4f), 2, 0x51bU);
-    float edge = (0.5f * res * (0.35f + 0.65f * fresh) + 0.35f * blot) * fibres;
-    float shape = saturate(r + blot + wick + 0.5f - (dist - edge));
+    float wander = fbm(x / max(0.8f * T.radius, 3.0f), 2, hs);
+    float bumps = fbm(x / max(0.18f * T.radius, 1.5f), 2, hs + 31U);
+    float edge = (0.5f * res * (0.35f + 0.65f * fresh) + 0.35f * blot) * fibres
+               + h.x * (0.05f * wander + 0.045f * bumps);
+    // Landing, a fresh nib floods a little ink where it first touches,
+    // in an uneven lip.
+    float pool = h.y * 0.45f * fresh * (1.0f - smoothstep(0.0f, 2.5f * h.y, d.travel)) * saturate(0.6f + bumps);
+    float shape = saturate(0.5f - (dist - blot - wick - pool - edge) / max(res, 1.0f));
     if (shape <= 0.0f) return 0.0f;
-    float starve = markerStarve(d, T);
-    if (starve <= 0.0f) return shape;
-    // Before the nib has a heading (the first touch) it has no lanes.
+    // Across the line: how wide it is here, so its edges can be found.
+    float2 across = f2(-d.dir.y, d.dir.x);
+    float2 nn = f2(-e.y, e.x);
     bool heading = d.ds > 0.0f || d.travel > 0.0f;
-    float v = heading ? dot(x - b, f2(-d.dir.y, d.dir.x)) : dist;
+    float halfW = heading ? h.x * abs(dot(e, across)) + h.y * abs(dot(nn, across)) : h.x;
+    float v = heading ? dot(x - b, across) : length(x - b);
+    // The felt presses lightly at the line's edges: there the paper's
+    // tooth shows in specks, more at pace.
+    float rimZone = smoothstep(0.78f, 1.0f, abs(v) / max(halfW, 0.5f));
+    float lag = pace / (pace + 150.0f);
+    float starve = max(markerStarve(d, T), rimZone * (0.12f + 0.5f * lag));
+    if (starve <= 0.0f) return shape;
     float s = d.travel + dot(x - b, d.dir);
-    float f = markerTexture(x, v, s, r, hashU(uint(d.seed * 65535.0f) + 0x3a7U), res, heading);
-    float e = markerThreshold(starve);
-    return shape * smoothstep(e - 0.06f, e + 0.06f, f);
+    float f = markerTexture(x, v, s, halfW, hashU(uint(d.seed * 65535.0f) + 0x3a7U), res, heading);
+    float th = markerThreshold(starve);
+    return shape * smoothstep(th - 0.06f, th + 0.06f, f);
 }
 
 // The marker's ink as optical density, from its colour (black: about 4.6).
@@ -2112,20 +2187,38 @@ SPL_INLINE float oilContact(float2 uv, CarnetDab d, CarnetToolParams T, float pa
     float p = saturate(d.pressure);
     float rf = oilFootprint(p);
     float2 q = uv / rf;
-    // Filbert: a little shorter along the stroke than across, by a slightly
-    // different amount each time the brush is loaded.
+    // Allscreen's flat: a little shorter along the stroke than across, by a
+    // slightly different amount each time the brush is loaded, its front
+    // and back squared off (a flat's chisel edge, not a filbert's dome), so
+    // where it lifts the stroke ends square, ragged by its bristles.
     float aspect = 0.80f + 0.10f * h01(hashU(uint(d.seed * 65535.0f) + 31U));
-    float e = sq(q.x / aspect) + sq(q.y);
-    if (e >= 1.0f) return 0.0f;
-    float shape = 1.0f - smoothstep(0.90f, 1.0f, sqrt(e));
+    float side = 1.0f - sq(q.y);
+    if (side <= 0.0f) return 0.0f;
+    // Its bristles are not all the same length: each reaches a little
+    // more or less far, in clumps, so its front and back edge are ragged.
+    uint hs = uint(d.seed * 65535.0f);
+    float hairs = T.bristles * 1.5f;
+    float hair = h01(hashU(uint(int(floor((q.y * 0.5f + 0.5f) * hairs)) + 4096) * 2654435761U + hs));
+    float clump = h01(hashU(uint(int(floor((q.y * 0.5f + 0.5f) * 6.0f)) + 977) * 2246822519U + hs));
+    float chord = aspect * sqrt(sqrt(side)) * (0.84f + 0.09f * hair + 0.07f * clump);   // half its length here
+    float a = abs(q.x) / chord;
+    if (a >= 1.0f) return 0.0f;
+    // Along each chord the exchange tapers smoothly over many dabs' spacing,
+    // so the dabs overlapping a point add up evenly: a hard front and back
+    // edge left each dab's outline as an arc where the brush ran dry.
+    float shape = saturate(1.3f * (1.0f - smoothstep(0.35f, 1.0f, a)))
+                * (1.0f - smoothstep(0.90f, 1.0f, abs(q.y)));
     // A starving brush splits into clumps: only the stronger bristles still
     // carry paint, so the stroke breaks up instead of fading evenly.
-    float carry = p * (0.4f + 0.6f * saturate(brushVol * 1.6f));
+    // Lifting (Allscreen; StrokeEngine.liftOil): the weaker bristles let
+    // go first and the rest touch only the tops of the tooth.
+    float lift = saturate(d.pad1);
+    float carry = p * (0.4f + 0.6f * saturate(brushVol * 1.6f)) * (1.0f - 0.85f * lift);
     float bristle = oilBristles(q, T.bristles, d.seed, carry, d.travel / max(T.radius, 1.0f));
     // Light, dry strokes only touch the tops of the tooth; paint on the
     // canvas or on the brush fills the gaps.
     float tooth = 0.5f + (paperH - 0.5f) * S.tooth;
-    float level = 0.80f - 1.25f * p - 0.9f * min(brushVol, 1.0f);
+    float level = 0.80f - 1.25f * p - 0.9f * min(brushVol, 1.0f) + 1.3f * lift;
     float top = tooth + surfacePaint * 1.5f;
     float gate = smoothstep(level - 0.15f, level + 0.15f, top);
     return shape * bristle * gate;
@@ -2140,6 +2233,7 @@ SPL_INLINE float oilContact(float2 uv, CarnetDab d, CarnetToolParams T, float pa
 SPL_CONSTANT float SOLVENT_WET   = 4.5f;   // wet paint lifted per unit of work
 SPL_CONSTANT float SOLVENT_DRY   = 0.75f;  // dried paint lifted per unit of work
 SPL_CONSTANT float SOLVENT_GLAZE = 0.35f;  // share of the lifted paint's cover left as a glaze
+SPL_CONSTANT float SOLVENT_TAPER = 1.45f;  // work per contact, for the flat's tapered contact (oilContact)
 
 // Work the solvent does at canvas point x (brush space uv) this dab.
 SPL_INLINE float solventWork(float2 x, float2 uv, CarnetDab d, CarnetToolParams T, float paperH,
@@ -2156,7 +2250,9 @@ SPL_INLINE float solventWork(float2 x, float2 uv, CarnetDab d, CarnetToolParams 
     float pool = saturate(0.55f + 1.25f * fbm(x * scale, 3, 4409U) + 0.85f * fbm(x * scale * 1.7f, 2, s + 91U));
     float travel = min(d.ds / (R * oilFootprint(p)), 1.0f);
     float dwell = 1.5f * max(d.dt, 0.0f);
-    return k * pool * (0.35f + 0.65f * p) * (travel + dwell);
+    // (The flat's contact tapers along the stroke: SOLVENT_TAPER makes up
+    // the work its taper leaves out, as the filbert's hard edge did not.)
+    return SOLVENT_TAPER * k * pool * (0.35f + 0.65f * p) * (travel + dwell);
 }
 
 struct SolventOut {
