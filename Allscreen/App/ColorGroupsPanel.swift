@@ -178,7 +178,7 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
         let g = groups[section]
         let id = g.id
         let header = GroupHeaderView()
-        header.show(name: g.name, hidden: g.hidden, color: LayerStack.color(of: g.isFolder ? g : nil))
+        header.show(hidden: g.hidden, color: LayerStack.color(of: g.isFolder ? g : nil))
         header.onEye = { [weak self] in self?.onAction?(.toggleHidden(id)) }
         header.onColor = { [weak self, weak header] in
             guard let self = self, let header = header else { return }
@@ -189,9 +189,6 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
             UIAction(title: "New Layer", image: UIImage(systemName: "plus")) { [weak self] _ in
                 self?.onAction?(.newLayer(group: id))
             },
-            UIAction(title: "Rename…", image: UIImage(systemName: "pencil")) { [weak self] _ in
-                self?.rename(id, g.name)
-            },
             UIAction(title: "Move Up", image: UIImage(systemName: "arrow.up"),
                      attributes: section == 0 ? .disabled : []) { [weak self] _ in
                 self?.onAction?(.shiftGroup(id, up: true))
@@ -201,7 +198,7 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
                 self?.onAction?(.shiftGroup(id, up: false))
             },
             UIAction(title: "Delete Group", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
-                self?.confirmDelete(id, "Delete “\(g.name)” and its layers?")
+                self?.confirmDelete(id, "Delete this colour group and its layers?")
             },
         ])
         return header
@@ -278,7 +275,7 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
         let start = LayerStack.color(of: g)
         let picker = GroupColorViewController(color: UIColor(red: CGFloat(start.x), green: CGFloat(start.y),
                                                              blue: CGFloat(start.z), alpha: 1),
-                                              title: g.name)
+                                              title: "Group Colour")
         picker.onChange = { [weak self] rgb in self?.onAction?(.setColor(group, rgb, final: false)) }
         picker.onDone = { [weak self] rgb in self?.onAction?(.setColor(group, rgb, final: true)) }
         presentPicker(picker, from: source)
@@ -381,14 +378,14 @@ final class ColorDot: UIControl {
     override var isHighlighted: Bool { didSet { dot.alpha = isHighlighted ? 0.6 : 1 } }
 }
 
-/// A group's heading: eye, name, menu; its colour dot at the right.
+/// A group's heading: eye, its colour, menu. Its name (Colour 1, ...)
+/// is kept for Photoshop files, not shown: the colour says which it is.
 private final class GroupHeaderView: UIView {
     var onEye: (() -> Void)?
     var onColor: (() -> Void)?
     let dot = ColorDot()
     let menu = UIButton(type: .system)
     private let eye = UIButton(type: .system)
-    private let name = UILabel()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -398,9 +395,7 @@ private final class GroupHeaderView: UIView {
         menu.setImage(UIImage(systemName: "ellipsis.circle"), for: .normal)
         menu.showsMenuAsPrimaryAction = true
         menu.accessibilityLabel = "Group"
-        name.font = .systemFont(ofSize: 15, weight: .semibold)
-        name.textColor = .label
-        let row = UIStackView(arrangedSubviews: [eye, name, menu, UIView(), dot])
+        let row = UIStackView(arrangedSubviews: [eye, dot, menu, UIView()])
         row.spacing = 8
         row.alignment = .center
         row.translatesAutoresizingMaskIntoConstraints = false
@@ -418,9 +413,8 @@ private final class GroupHeaderView: UIView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    func show(name text: String, hidden: Bool, color: SIMD3<Float>) {
-        name.text = text
-        name.alpha = hidden ? 0.45 : 1
+    func show(hidden: Bool, color: SIMD3<Float>) {
+        dot.alpha = hidden ? 0.45 : 1
         eye.setImage(UIImage(systemName: hidden ? "eye.slash" : "eye"), for: .normal)
         eye.accessibilityLabel = hidden ? "Show group" : "Hide group"
         dot.color = color

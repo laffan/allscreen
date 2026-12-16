@@ -74,6 +74,8 @@ struct LayerStack: Codable {
     /// ("in" or "cm").
     var dpi: Float? = nil
     var units: String? = nil
+    /// The guides dragged out of the rulers (PageGuides), nil: none yet.
+    var guides: [PageGuide]? = nil
 
     // MARK: Reading the tree
 

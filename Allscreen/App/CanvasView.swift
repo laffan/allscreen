@@ -80,6 +80,11 @@ final class CanvasView: MTKView {
     /// which the layer can't take. Once a touch.
     var onBlockedStroke: (() -> Void)?
     private var blockedReported = false
+    /// The move tool on a picture or text layer: the drag moves the layer
+    /// (view points), not the marks.
+    enum LayerDrag { case began, moved, ended, cancelled }
+    var onLayerDrag: ((LayerDrag, CGPoint) -> Void)?
+    private var layerDragging = false
     /// The Text tool: a tap goes to `onTextTap` (view points), to set new
     /// text there or edit the text under it, and draws nothing.
     var textMode = false
@@ -238,6 +243,11 @@ final class CanvasView: MTKView {
         if !moveMode && !cutMode, let r = renderer,
            !r.isInsideFrame(viewPoint: t.location(in: self), scale: contentScaleFactor) { return }
         activeTouch = t
+        if moveMode && layerTapMode {
+            layerDragging = true
+            onLayerDrag?(.began, t.location(in: self))
+            return
+        }
         if layerTapMode || textMode {
             tapStart = t.location(in: self)
             blockedReported = false
@@ -262,6 +272,10 @@ final class CanvasView: MTKView {
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let t = activeTouch, touches.contains(t) else { return }
+        if layerDragging {
+            onLayerDrag?(.moved, t.location(in: self))
+            return
+        }
         if let start = tapStart {
             // A stroke, not a tap, on a layer that isn't drawn on (a finger
             // never draws, so it isn't told).
@@ -295,6 +309,12 @@ final class CanvasView: MTKView {
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let t = activeTouch, touches.contains(t) else { return }
+        if layerDragging {
+            layerDragging = false
+            activeTouch = nil
+            onLayerDrag?(.ended, t.location(in: self))
+            return
+        }
         if let start = tapStart {
             let p = t.location(in: self)
             tapStart = nil
@@ -340,6 +360,12 @@ final class CanvasView: MTKView {
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let t = activeTouch, touches.contains(t) else { return }
+        if layerDragging {
+            layerDragging = false
+            activeTouch = nil
+            onLayerDrag?(.cancelled, t.location(in: self))
+            return
+        }
         if tapStart != nil {
             tapStart = nil
             activeTouch = nil
@@ -412,6 +438,9 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
     /// outside it, off its handles, as if to draw. The layer can't be drawn
     /// on, so nothing moves (a finger dragged there still moves it).
     var onBlockedStroke: (() -> Void)?
+    /// The move tool is chosen: any drag off the handles moves the layer,
+    /// the Pencil's too.
+    var moveTool = false
     /// The one-finger drag, and whether its touch would draw.
     private var dragGesture: UIPanGestureRecognizer?
     private var dragDraws = false
@@ -1596,7 +1625,7 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
             // outside still places it (see tapped). For a layer, the
             // Pencil outside is a stroke the layer can't take.
             let at = grabKind(at: grabStart)
-            if at == nil, editingLayer, dragDraws {
+            if at == nil, editingLayer, dragDraws, !moveTool {
                 grab = nil
                 onBlockedStroke?()
                 return

@@ -225,6 +225,10 @@ final class CanvasViewController: UIViewController {
     private var cutButton = UIButton()
     private let pieceOverlay = PieceOverlay()
     private let guideOverlay = GuideOverlay()
+    /// The rulers and the guides dragged out of them (the sidebar's Guides).
+    private let pageRulers = PageRulers()
+    private var guidesButton = UIButton()
+    private static let guidesShownKey = "pageGuidesShown"
     /// The ruler (the sidebar's Ruler shows and hides it).
     private let rulerOverlay = RulerOverlay()
     private var rulerButton = UIButton()
@@ -331,6 +335,7 @@ final class CanvasViewController: UIViewController {
         cv.onCut = { [weak self] outline in self?.cut(outline) }
         cv.onLayerTap = { [weak self] _ in self?.beginLayerTransform() }
         cv.onBlockedStroke = { [weak self] in self?.warnBlockedStroke() }
+        cv.onLayerDrag = { [weak self] phase, p in self?.layerDragged(phase, at: p) }
         pieceOverlay.onBlockedStroke = { [weak self] in self?.warnBlockedStroke() }
         cv.onTextTap = { [weak self] p in self?.textTap(at: p) }
         pieceOverlay.onEditText = { [weak self] in self?.editTextFromFrame() }
@@ -369,12 +374,14 @@ final class CanvasViewController: UIViewController {
         r.onViewChanged = { [weak self] in
             if Thread.isMainThread {
                 self?.guideOverlay.refresh()
+                self?.pageRulers.refresh()
                 self?.updateViewControls()
                 self?.updateStampSide()
                 self?.textEditor.refresh()
             } else {
                 DispatchQueue.main.async {
                     self?.guideOverlay.refresh()
+                    self?.pageRulers.refresh()
                     self?.updateViewControls()
                     self?.updateStampSide()
                     self?.textEditor.refresh()
@@ -400,6 +407,22 @@ final class CanvasViewController: UIViewController {
         stampOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         stampOverlay.onPrint = { [weak self] p, angle in self?.printStamp(at: p, angle: angle) }
         // Under the piece's frame, which takes every touch while it is up.
+        pageRulers.frame = cv.bounds
+        pageRulers.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        pageRulers.isHidden = !UserDefaults.standard.bool(forKey: Self.guidesShownKey)
+        pageRulers.toView = { [weak self] p in
+            guard let self = self, let r = self.renderer, let cv = self.canvasView else { return .zero }
+            return r.viewPoint(fromCanvasPoint: p * self.canvasPerProjectPixel, scale: cv.contentScaleFactor)
+        }
+        pageRulers.toPage = { [weak self] p in
+            guard let self = self, let r = self.renderer, let cv = self.canvasView else { return .zero }
+            return r.canvasPoint(fromViewPoint: p, scale: cv.contentScaleFactor) / self.canvasPerProjectPixel
+        }
+        pageRulers.onGuidesChanged = { [weak self] guides in self?.saveGuides(guides) }
+        // A finger on a guide drags it before the page slides.
+        let guideDrag = pageRulers.install(on: cv)
+        panGesture?.require(toFail: guideDrag)
+        cv.addSubview(pageRulers)
         cv.addSubview(guideOverlay)
         cv.addSubview(rulerOverlay)
         cv.addSubview(stampOverlay)
@@ -466,9 +489,14 @@ final class CanvasViewController: UIViewController {
         // The page starts at the sidebar column's right edge (the tools'
         // tips stop just short of it). A fixed figure: where the sidebar
         // has slid to changes nothing here.
-        let top = buttons.maxY + buttons.minY
-        let left: CGFloat = Self.sidebarWidth
-        r.setDisplayInsets(top: max(top, m), left: max(left, m), bottom: m, right: m, scale: cv.contentScaleFactor)
+        let top = max(buttons.maxY + buttons.minY, m)
+        let left = max(Self.sidebarWidth, m)
+        // The rulers, when shown, sit at the area's top left; the page fits
+        // inside them.
+        let rule = pageRulers.isHidden ? 0 : PageRulers.thickness
+        pageRulers.origin = CGPoint(x: left, y: top)
+        r.setDisplayInsets(top: top + rule, left: left + rule, bottom: m, right: m, scale: cv.contentScaleFactor)
+        pageRulers.refresh()
         r.cornerRadius = 0
     }
 
@@ -745,6 +773,14 @@ final class CanvasViewController: UIViewController {
         zoomB.addAction(UIAction { [weak self] _ in self?.toggleZoom() }, for: .touchUpInside)
         zoomButton = zoomB
         Self.squareOffCorners(zoomB)
+        let guidesB = makeSidebarIcon("squareshape.split.2x2.dotted", label: "Guides")
+        if guidesB.configuration?.image == nil {
+            guidesB.configuration?.image = UIImage(systemName: "rectangle.split.3x3")
+        }
+        guidesB.accessibilityHint = "Shows or hides the rulers and guides. Drag out of a ruler to make a guide"
+        guidesB.addAction(UIAction { [weak self] _ in self?.toggleGuides() }, for: .touchUpInside)
+        guidesButton = guidesB
+        Self.squareOffCorners(guidesB)
         let cutB = makeArtButton(label: "Cut")
         cutB.accessibilityHint = "Draw around marks to cut them out, then move, turn or scale them"
         cutB.addAction(UIAction { [weak self] _ in self?.selectCut() }, for: .touchUpInside)
@@ -947,7 +983,7 @@ final class CanvasViewController: UIViewController {
             recentBrushButton.heightAnchor.constraint(equalToConstant: Self.recentBrushRowHeight),
             addRow.widthAnchor.constraint(equalToConstant: Self.sidebarWidth),
         ])
-        let navStack = UIStackView(arrangedSubviews: [addRow, moveB, zoomB, recentBrushButton])
+        let navStack = UIStackView(arrangedSubviews: [addRow, moveB, zoomB, guidesButton, recentBrushButton])
         navStack.axis = .vertical
         navStack.alignment = .center
         navStack.spacing = 8
@@ -1692,10 +1728,68 @@ final class CanvasViewController: UIViewController {
 
     /// The move tool: the brush stays selected underneath, its settings
     /// put away until a brush is chosen again.
+    /// Move: the open layer's drawing (or picture, or text) moves with a
+    /// drag. No brush is selected meanwhile; Move again goes back to the
+    /// brush.
     private func selectMove() {
+        if moveMode {
+            selectTool(currentTool)
+            return
+        }
         setMode(move: true, cut: false)
         placeTray()
         updateToolPalette()
+    }
+
+    /// The move tool on a picture or text layer: the drag floats the layer
+    /// (as its transform frame does) and puts it down where it is left.
+    /// The layer is floated in the background, so the drag is caught up
+    /// with once it is.
+    private var layerDrag: (start: CGPoint, now: CGPoint, ended: Bool, pose: Renderer.PiecePose?)?
+
+    private func layerDragged(_ phase: CanvasView.LayerDrag, at p: CGPoint) {
+        switch phase {
+        case .began:
+            layerDrag = (p, p, false, nil)
+            if layerTransform != nil {
+                applyLayerDrag()
+            } else {
+                beginLayerTransform { [weak self] in self?.applyLayerDrag() }
+            }
+        case .moved:
+            layerDrag?.now = p
+            applyLayerDrag()
+        case .ended:
+            layerDrag?.now = p
+            layerDrag?.ended = true
+            applyLayerDrag()
+        case .cancelled:
+            let back = layerDrag?.start ?? p
+            layerDrag?.now = back
+            layerDrag?.ended = true
+            applyLayerDrag()
+        }
+    }
+
+    private func applyLayerDrag() {
+        guard var d = layerDrag, layerTransform != nil, let r = renderer, r.pieceIsLayer,
+              let cv = canvasView else { return }
+        if d.pose == nil {
+            d.pose = r.piecePose
+            r.notePieceEdit()
+        }
+        guard let start = d.pose else { return }
+        let k = cv.contentScaleFactor
+        var pose = start
+        pose.center = start.center + r.canvasPoint(fromViewPoint: d.now, scale: k)
+            - r.canvasPoint(fromViewPoint: d.start, scale: k)
+        r.setPiecePose(pose)
+        pieceOverlay.pieceChanged()
+        layerDrag = d
+        if d.ended {
+            layerDrag = nil
+            finishPlacing(apply: true)
+        }
     }
 
     /// The scissors: as Move, the brush stays selected underneath.
@@ -1813,6 +1907,7 @@ final class CanvasViewController: UIViewController {
         stampMode = stamp
         textMode = text
         canvasView?.moveMode = move
+        pieceOverlay.moveTool = move
         canvasView?.cutMode = cut
         canvasView?.textMode = text
         // The stamp takes the Pencil: it moves and prints the stamp.
@@ -1938,7 +2033,7 @@ final class CanvasViewController: UIViewController {
 
     /// The open picture layer floats in the frame, to be moved, turned or
     /// scaled; Done (or a tap off it) puts it down there.
-    private func beginLayerTransform() {
+    private func beginLayerTransform(then ready: (() -> Void)? = nil) {
         guard let r = renderer, let cv = canvasView, editsEnabled, canvasShowing, !placing, !opening,
               presentedViewController == nil, !cv.isDrawing, !r.isRedrawing, !r.isPlacing,
               layerTransform == nil, layerPicturePending == nil,
@@ -1953,6 +2048,7 @@ final class CanvasViewController: UIViewController {
             self.startPlacing()
             // Its own picture comes out from under the piece.
             self.applyLayers()
+            ready?()
         }
     }
 
@@ -2588,16 +2684,17 @@ final class CanvasViewController: UIViewController {
     /// The brush palette fills the current tool's button.
     private func updateToolPalette() {
         let buttons: [(ToolKind?, UIButton)] = paletteButtons.map { ($0.key, $0.value) } +
-            [(nil, moveButton), (nil, cutButton), (nil, stampButton), (nil, textButton)]
+            [(nil, moveButton), (nil, cutButton), (nil, stampButton), (nil, textButton), (nil, guidesButton)]
         rulerButton.accessibilityTraits = rulerOverlay.isShown ? [.button, .selected] : .button
         for (kind, b) in buttons {
-            let on = b === moveButton ? moveMode : b === cutButton ? cutMode : b === stampButton ? stampMode
+            let on = b === moveButton ? moveMode : b === guidesButton ? !pageRulers.isHidden
+                : b === cutButton ? cutMode : b === stampButton ? stampMode
                 : b === textButton ? textMode
                 : (brushActive && kind == currentTool)
             b.accessibilityTraits = on ? [.button, .selected] : .button
-            if b === moveButton {
-                // Move has no picture: its icon on a blue fill, rounded by
-                // its mask (SidebarButton).
+            if b === moveButton || b === guidesButton {
+                // Move and Guides have no picture: an icon on a blue fill,
+                // rounded by its mask (SidebarButton).
                 var config = b.configuration
                 config?.background.backgroundColor = .clear
                 config?.baseForegroundColor = on ? UIColor.white : UIColor.label
@@ -2739,6 +2836,43 @@ final class CanvasViewController: UIViewController {
         updateLayerTapMode()
         applyLayers()
         showTextFrame()
+        loadGuides()
+    }
+
+    // MARK: - Rulers and guides
+
+    /// Canvas pixels in one of the project's pixels.
+    private var canvasPerProjectPixel: Float {
+        guard let r = renderer, let s = currentStack, s.width > 0 else { return 1 }
+        return Float(r.latestDocument.canvasSize.width) / Float(s.width)
+    }
+
+    /// The open project's guides, units and size, for the rulers.
+    private func loadGuides() {
+        guard let s = currentStack else {
+            pageRulers.guides = []
+            return
+        }
+        pageRulers.guides = s.guides ?? []
+        pageRulers.pageSize = SIMD2<Float>(Float(s.width), Float(s.height))
+        pageRulers.pixelsPerInch = s.resolution
+        pageRulers.units = s.printUnits
+        pageRulers.refresh()
+    }
+
+    private func saveGuides(_ guides: [PageGuide]) {
+        guard var s = currentStack else { return }
+        s.guides = guides
+        library.writeStack(s)
+    }
+
+    /// The sidebar's Guides: the rulers and guides show or hide (the page
+    /// makes room for the rulers).
+    private func toggleGuides() {
+        pageRulers.isHidden.toggle()
+        UserDefaults.standard.set(!pageRulers.isHidden, forKey: Self.guidesShownKey)
+        updateCanvasInsets()
+        updateToolPalette()
     }
 
     /// A text layer, once open, shows its frame at once: its handles move,
@@ -3272,7 +3406,9 @@ final class CanvasViewController: UIViewController {
         let group = s.group(of: id)
         let c = LayerStack.color(of: group)
         var config = layersButton.configuration
-        config?.title = [group?.name, layer].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        // The group's colour and the layer's name (the group's own name
+        // is for Photoshop files).
+        config?.title = layer
         config?.image = UIImage(systemName: "circle.fill")?.withTintColor(
             UIColor(red: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1), renderingMode: .alwaysOriginal)
         layersButton.configuration = config
@@ -3292,8 +3428,8 @@ final class CanvasViewController: UIViewController {
 
     private func warnBlockedStroke() {
         UINotificationFeedbackGenerator().notificationOccurred(.warning)
-        let message = openPictureLayer?.isTextLayer == true ? "Text layer: can't draw here"
-            : "Image layer: can't draw here"
+        let layer = openPictureLayer?.isTextLayer == true ? "Text layer" : "Image layer"
+        let message = cutMode ? "\(layer): No lasso select" : "\(layer): can't draw here"
         UIAccessibility.post(notification: .announcement, argument: message)
         guard !layersButton.isHidden else { return }
         blockedFlash?.cancel()
