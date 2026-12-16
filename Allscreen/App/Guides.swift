@@ -584,11 +584,10 @@ final class RulerOverlay: UIView {
             twoFingerDipped = false
         }
         guard let start = twoFingerStart else { return }
-        // Turned about the fingers, holding at each 45° within 3°.
-        var a = start.angle + (twist.rotation - start.rotation)
-        let step = CGFloat.pi / 4
-        let near = (a / step).rounded() * step
-        if abs(a - near) < 3 * .pi / 180 { a = near }
+        // Turned about the fingers, holding at each 45° within 3° (with
+        // Shift, only in 45° steps).
+        let a = TurnSnap.held(start.angle + (twist.rotation - start.rotation),
+                              shift: TurnSnap.shift(twist) || TurnSnap.shift(g))
         let turn = a - start.angle
         let d = CGPoint(x: start.center.x - start.centroid.x, y: start.center.y - start.centroid.y)
         let rd = CGPoint(x: d.x * cos(turn) - d.y * sin(turn), y: d.x * sin(turn) + d.y * cos(turn))

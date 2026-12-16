@@ -300,7 +300,7 @@ enum Recents {
     static func loadBrushes() -> [ToolPreset] {
         guard let url = ToolPreset.settingsFile("RecentBrushes.json"), let data = try? Data(contentsOf: url),
               let list = try? JSONDecoder().decode([ToolPreset].self, from: data) else { return [] }
-        return Array(list.prefix(brushLimit))
+        return Array(list.filter(\.offered).prefix(brushLimit))
     }
 
     static func saveBrushes(_ list: [ToolPreset]) {
@@ -347,11 +347,10 @@ extension ToolPreset {
         case .oil:
             return "\(size) · Load \(pc(load)) · Density \(pc(paintDensity))"
         case .sponge:
-            let shapes = ["Round", "Square", "Torn"]
-            let s = shapes[min(max(Int((shape ?? 0).rounded()), 0), 2)]
-            return "\(size) · Absorb \(pc(load)) · Softness \(pc(paintDensity)) · \(s)"
+            // Taken out of the app (old presets of it are dropped on load).
+            return size
         case .marker:
-            return "\(size) · Age \(pc(1 - load))"
+            return "\(size) · Age \(pc(1 - load))" + ((chisel ?? false) ? " · Chisel" : "")
         }
     }
 }
@@ -388,17 +387,19 @@ struct ToolPreset: Codable, Equatable {
     var presence: Float
     var paintDensity: Float
     var color: [Float]         // sRGB 0...1, r g b
-    /// Sponge outline (0 round, 1 square, 2 torn); absent in older presets.
-    var shape: Float?
-    /// Sponge: the kept pattern (a stroke seed), or nil for a new one each press.
-    var patternSeed: Float?
     /// Pencil: a water-soluble lead; absent in older presets.
     var soluble: Bool?
     /// Pencil: its grade's hardness (PencilGrade); absent in older presets,
     /// which were the 4B the pencil was before grades.
     var hardness: Float?
+    /// Marker: a chisel nib; absent in older presets (a nib across the stroke).
+    var chisel: Bool? = nil
 
     var kind: ToolKind { ToolKind(rawValue: tool) ?? .ink }
+
+    /// A tool the app still offers: the sponge was taken out (its strokes
+    /// in a drawing still redraw), so its presets and recents are dropped.
+    var offered: Bool { kind != .sponge }
 
     var uiColor: UIColor {
         let c = color + [0, 0, 0]
@@ -428,11 +429,11 @@ struct ToolPreset: Codable, Equatable {
         let decoder = JSONDecoder()
         if let url = settingsFile("Presets.json"), let data = try? Data(contentsOf: url),
            let list = try? decoder.decode([ToolPreset].self, from: data) {
-            return list
+            return list.filter(\.offered)
         }
         guard let data = UserDefaults.standard.data(forKey: key),
               let list = try? decoder.decode([ToolPreset].self, from: data) else { return [] }
-        return list
+        return list.filter(\.offered)
     }
 
     static func save(_ list: [ToolPreset]) {
@@ -450,10 +451,7 @@ struct ToolPreset: Codable, Equatable {
     /// `paper` (the current paper, at about one canvas pixel to a screen
     /// pixel) when it is given.
     /// Each stroke looks like its medium (see `mediumStroke`): pencil grain,
-    /// a dried ink stroke, oil's bristle ridges. The sponge, which has no
-    /// colour, is a grey band with holes, fine for a soft kitchen sponge and
-    /// coarse and lumpy for a hard sea sponge, its ends round, square or
-    /// torn like the sponge, with a pin when it keeps its pattern.
+    /// a dried ink stroke, oil's bristle ridges.
     func icon(displayScale: CGFloat, reach: CGFloat = 0, paper: CGImage? = nil) -> UIImage {
         let width = max(CGFloat(radius) * 2 / max(displayScale, 1), 0.5)
         // The stroke runs from width/2 + 3 in from the left; its cap (as
@@ -466,55 +464,31 @@ struct ToolPreset: Codable, Equatable {
             let inset = width / 2 + 3
             let mid = size.height / 2
             let bend = min(3, size.height * 0.1)
-            if kind != .sponge {
-                let onPaper = paper != nil && (kind == .pencil || kind == .ink)
-                if onPaper, let paper = paper {
-                    // The strip, square at the screen's edge, rounded at
-                    // its right end; the paper's pixels tile it.
-                    let strip = CGRect(x: 0, y: 1, width: size.width, height: size.height - 2)
-                    let px = 1 / max(format.scale, 1)
-                    let tile = CGRect(x: 0, y: 0, width: CGFloat(paper.width) * px, height: CGFloat(paper.height) * px)
-                    g.saveGState()
-                    UIBezierPath(roundedRect: strip, byRoundingCorners: [.topRight, .bottomRight],
-                                 cornerRadii: CGSize(width: 4, height: 4)).addClip()
-                    // Upright: this context runs top down, Core Graphics
-                    // images bottom up (the paper's light comes from above).
-                    g.translateBy(x: 0, y: size.height)
-                    g.scaleBy(x: 1, y: -1)
-                    g.draw(paper, in: tile, byTiling: true)
-                    g.restoreGState()
-                }
-                if let stroke = mediumStroke(size: size, scale: max(format.scale, 1), width: width, inset: inset,
-                                             mid: mid, bend: bend, band: !onPaper) {
-                    stroke.draw(in: CGRect(origin: .zero, size: size))
-                }
-                if kind == .pencil, soluble == true, let drop = UIImage(systemName: "drop.fill")?
-                    .withTintColor(.systemBlue, renderingMode: .alwaysOriginal) {
-                    let side = min(10, size.height * 0.45)
-                    drop.draw(in: CGRect(x: size.width - side - 1, y: 1, width: side * 0.75, height: side))
-                }
-                return
+            let onPaper = paper != nil && (kind == .pencil || kind == .ink)
+            if onPaper, let paper = paper {
+                // The strip, square at the screen's edge, rounded at
+                // its right end; the paper's pixels tile it.
+                let strip = CGRect(x: 0, y: 1, width: size.width, height: size.height - 2)
+                let px = 1 / max(format.scale, 1)
+                let tile = CGRect(x: 0, y: 0, width: CGFloat(paper.width) * px, height: CGFloat(paper.height) * px)
+                g.saveGState()
+                UIBezierPath(roundedRect: strip, byRoundingCorners: [.topRight, .bottomRight],
+                             cornerRadii: CGSize(width: 4, height: 4)).addClip()
+                // Upright: this context runs top down, Core Graphics
+                // images bottom up (the paper's light comes from above).
+                g.translateBy(x: 0, y: size.height)
+                g.scaleBy(x: 1, y: -1)
+                g.draw(paper, in: tile, byTiling: true)
+                g.restoreGState()
             }
-            let path = UIBezierPath()
-            path.move(to: CGPoint(x: inset, y: mid + bend * 0.7))
-            path.addCurve(to: CGPoint(x: size.width - inset, y: mid - bend * 0.7),
-                          controlPoint1: CGPoint(x: size.width * 0.4, y: mid - bend),
-                          controlPoint2: CGPoint(x: size.width * 0.6, y: mid + bend))
-            let outline = Int((self.shape ?? 0).rounded())
-            path.lineCapStyle = outline == 1 ? .square : outline == 2 ? .butt : .round
-            // A faint outline keeps the band visible on the panel.
-            g.setStrokeColor(UIColor.separator.cgColor)
-            path.lineWidth = width + 1.5
-            path.stroke()
-            g.setStrokeColor(UIColor.systemGray.withAlphaComponent(0.7).cgColor)
-            path.lineWidth = width
-            path.stroke()
-            punchSpongeHoles(in: g, size: size, displayScale: displayScale)
-            if outline == 2 { tearEdges(in: g, size: size, band: width, inset: inset) }
-            if patternSeed != nil, let pin = UIImage(systemName: "pin.fill")?
-                .withTintColor(.secondaryLabel, renderingMode: .alwaysOriginal) {
+            if let stroke = mediumStroke(size: size, scale: max(format.scale, 1), width: width, inset: inset,
+                                         mid: mid, bend: bend, band: !onPaper) {
+                stroke.draw(in: CGRect(origin: .zero, size: size))
+            }
+            if kind == .pencil, soluble == true, let drop = UIImage(systemName: "drop.fill")?
+                .withTintColor(.systemBlue, renderingMode: .alwaysOriginal) {
                 let side = min(10, size.height * 0.45)
-                pin.draw(in: CGRect(x: size.width - side - 1, y: 1, width: side, height: side))
+                drop.draw(in: CGRect(x: size.width - side - 1, y: 1, width: side * 0.75, height: side))
             }
         }
     }
@@ -618,75 +592,6 @@ struct ToolPreset: Codable, Equatable {
         return UIImage(cgImage: image, scale: scale, orientation: .up)
     }
 
-    /// Ragged bites out of the band's edges and ends, for a torn sponge.
-    private func tearEdges(in g: CGContext, size: CGSize, band: CGFloat, inset: CGFloat) {
-        var seed = UInt64(abs(radius * 733).rounded()) &+ 0x7F4A7C15
-        func rnd() -> CGFloat {
-            seed = seed &* 6364136223846793005 &+ 1442695040888963407
-            return CGFloat(Double(seed >> 33) / Double(1 << 31))
-        }
-        g.setBlendMode(.clear)
-        let mid = size.height / 2
-        let n = 14
-        for i in 0..<n {
-            let x = inset + (size.width - 2 * inset) * (CGFloat(i) + rnd()) / CGFloat(n)
-            let top = rnd() > 0.5
-            let depth = band * (0.08 + 0.22 * rnd())
-            let w = band * (0.15 + 0.3 * rnd())
-            let edge = top ? mid - band / 2 - 2 : mid + band / 2 + 2
-            let into = top ? edge + depth + 2 : edge - depth - 2
-            let tri = UIBezierPath()
-            tri.move(to: CGPoint(x: x - w, y: edge))
-            tri.addLine(to: CGPoint(x: x, y: into))
-            tri.addLine(to: CGPoint(x: x + w, y: edge))
-            tri.close()
-            tri.fill()
-        }
-        // Torn ends: notches into each end.
-        for end in [inset, size.width - inset] {
-            let dir: CGFloat = end == inset ? 1 : -1
-            for _ in 0..<3 {
-                let y = mid + (rnd() - 0.5) * band
-                let d = band * (0.1 + 0.25 * rnd())
-                let h = band * (0.1 + 0.15 * rnd())
-                let tri = UIBezierPath()
-                tri.move(to: CGPoint(x: end - dir * 2, y: y - h))
-                tri.addLine(to: CGPoint(x: end + dir * d, y: y))
-                tri.addLine(to: CGPoint(x: end - dir * 2, y: y + h))
-                tri.close()
-                tri.fill()
-            }
-        }
-        g.setBlendMode(.normal)
-    }
-
-    /// Holes through the sponge band, at the sizes the sponge prints them:
-    /// a cell of about 3 px for a soft kitchen sponge (softness 1) and 9 px,
-    /// gathered into lumps, for a hard sea sponge (softness 0).
-    private func punchSpongeHoles(in g: CGContext, size: CGSize, displayScale: CGFloat) {
-        let soft = CGFloat(min(max(paintDensity, 0), 1))
-        let px = 1 / max(displayScale, 1)
-        let cell = (9 - 5.8 * soft) * px                 // hole spacing, points
-        var seed = UInt64(abs(radius * 1000).rounded()) &+ UInt64(soft * 977) &+ 0x9E3779B9
-        func rnd() -> CGFloat {
-            seed = seed &* 6364136223846793005 &+ 1442695040888963407
-            return CGFloat(Double(seed >> 33) / Double(1 << 31))
-        }
-        g.setBlendMode(.clear)
-        let lumps = (0..<6).map { _ in (CGPoint(x: rnd() * size.width, y: rnd() * size.height), (0.25 + rnd() * 0.35) * size.height) }
-        let n = Int(min(12000, size.width * size.height / (cell * cell)))
-        for _ in 0..<n {
-            let p = CGPoint(x: rnd() * size.width, y: rnd() * size.height)
-            // The sea sponge's lumps: fewer, larger holes away from them.
-            var r = cell * (0.25 + 0.25 * rnd())
-            if soft < 1 {
-                let near = lumps.contains { hypot(p.x - $0.0.x, p.y - $0.0.y) < $0.1 }
-                if !near && rnd() > soft { r *= 1.8 }
-            }
-            g.fillEllipse(in: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r))
-        }
-        g.setBlendMode(.normal)
-    }
 }
 
 /// Sidebar icons drawn here rather than taken from SF Symbols.
@@ -728,61 +633,23 @@ enum SidebarIcons {
                        decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 
-    /// A kitchen sponge seen from the side and a little above: a block of
-    /// sponge with round pores, a scouring pad on top. A template image,
-    /// so it takes the button's colour.
-    static func sponge(pointSize: CGFloat = 26) -> UIImage {
-        let w = pointSize * 1.25, h = pointSize
-        let format = UIGraphicsImageRendererFormat.preferred()
-        format.opaque = false
-        let image = UIGraphicsImageRenderer(size: CGSize(width: w, height: h), format: format).image { ctx in
-            let g = ctx.cgContext
-            UIColor.black.setFill()
-            // Sponge block: the front face and the top face in perspective.
-            let front = CGRect(x: w * 0.04, y: h * 0.40, width: w * 0.80, height: h * 0.50)
-            let depth = CGPoint(x: w * 0.12, y: -h * 0.16)
-            let top = UIBezierPath()
-            top.move(to: CGPoint(x: front.minX, y: front.minY))
-            top.addLine(to: CGPoint(x: front.minX + depth.x, y: front.minY + depth.y))
-            top.addLine(to: CGPoint(x: front.maxX + depth.x, y: front.minY + depth.y))
-            top.addLine(to: CGPoint(x: front.maxX, y: front.minY))
-            top.close()
-            let side = UIBezierPath()
-            side.move(to: CGPoint(x: front.maxX, y: front.minY))
-            side.addLine(to: CGPoint(x: front.maxX + depth.x, y: front.minY + depth.y))
-            side.addLine(to: CGPoint(x: front.maxX + depth.x, y: front.maxY + depth.y))
-            side.addLine(to: CGPoint(x: front.maxX, y: front.maxY))
-            side.close()
-            UIBezierPath(roundedRect: front, cornerRadius: h * 0.07).fill()
-            top.fill()
-            side.fill()
-            // The scouring pad: a band across the top of the block, set off
-            // from the sponge by a gap.
-            let gapY = front.minY + front.height * 0.30
-            g.setBlendMode(.clear)
-            g.setLineWidth(max(h * 0.05, 1))
-            g.move(to: CGPoint(x: front.minX - 1, y: gapY))
-            g.addLine(to: CGPoint(x: front.maxX, y: gapY))
-            g.addLine(to: CGPoint(x: front.maxX + depth.x + 1, y: gapY + depth.y))
-            g.strokePath()
-            // Pores in the sponge below the pad, of a few sizes.
-            let pores: [(CGFloat, CGFloat, CGFloat)] = [
-                (0.13, 0.65, 0.045), (0.28, 0.71, 0.035), (0.44, 0.64, 0.050), (0.60, 0.74, 0.040),
-                (0.74, 0.65, 0.032), (0.19, 0.80, 0.035), (0.36, 0.81, 0.045), (0.52, 0.82, 0.030),
-                (0.70, 0.81, 0.042), (0.92, 0.60, 0.028), (0.92, 0.74, 0.028),
-            ]
-            for (px, py, r) in pores {
-                g.fillEllipse(in: CGRect(x: w * px - r * h, y: h * py - r * h, width: 2 * r * h, height: 2 * r * h))
-            }
-            g.setBlendMode(.normal)
-        }
-        return image.withRenderingMode(.alwaysTemplate)
+    /// A drop of water, filled with a check mark when on, outlined when off.
+    /// The marker's chisel toggle: a chisel's slanted face (a check on it
+    /// when on), as the soluble toggle's drop.
+    static func chisel(on: Bool, pointSize: CGFloat = 17) -> UIImage? {
+        toggled(on ? "parallelogram.fill" : "parallelogram", fallback: on ? "rectangle.fill" : "rectangle",
+                on: on, pointSize: pointSize)
     }
 
-    /// A drop of water, filled with a check mark when on, outlined when off.
     static func soluble(on: Bool, pointSize: CGFloat = 17) -> UIImage? {
+        toggled(on ? "drop.fill" : "drop", fallback: nil, on: on, pointSize: pointSize)
+    }
+
+    /// A toggle's symbol, with a green check on it when on.
+    private static func toggled(_ symbol: String, fallback: String?, on: Bool, pointSize: CGFloat) -> UIImage? {
         let config = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .regular)
-        guard let drop = UIImage(systemName: on ? "drop.fill" : "drop", withConfiguration: config) else { return nil }
+        guard let drop = UIImage(systemName: symbol, withConfiguration: config)
+                ?? fallback.flatMap({ UIImage(systemName: $0, withConfiguration: config) }) else { return nil }
         guard on, let check = UIImage(systemName: "checkmark.circle.fill",
                                        withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize * 0.55,
                                                                                       weight: .bold)) else { return drop }
@@ -1067,7 +934,7 @@ final class JiggleList: UIView {
 }
 
 /// The tools as pictures (Allscreen/Assets.xcassets/Tools, cut from the sheets
-/// in art/ by art/extract_tools.py): each brush, the pencil and the sponge
+/// in art/ by art/extract_tools.py): each brush and the pencil
 /// at several sizes, smallest first, and the craft knife for Cut. Each is
 /// drawn at the size whose tip is as wide as the brush's mark (`pick`). The
 /// pencil's lead and the brushes' bristles take the tool's colour, through
@@ -1094,7 +961,7 @@ enum ToolArt {
             Look(grade: PencilGrade.name(of: hardness), soluble: soluble)
         }
 
-        /// The look of `kind` with these settings (nil for the sponge,
+        /// The look of `kind` with these settings (nil for the marker,
         /// whose picture shows none).
         static func of(_ kind: ToolKind, load: Float, water: Float, density: Float,
                        hardness: Float?, soluble: Bool) -> Look? {
@@ -1126,7 +993,6 @@ enum ToolArt {
         .pencil: [2.0, 3.6, 5.8, 8.0, 13.2],
         .ink: [5.46, 7.54, 9.36, 11.96, 15.34, 18.2, 22.62, 27.04, 33.02, 42.12, 52.78],
         .oil: [4.4, 6.8, 9.2, 13.4, 17.6, 23.0, 27.8, 35.0, 50.2],
-        .sponge: [22.27, 31.11, 39.61, 52.53, 70.38],
     ]
     // END GENERATED
 
@@ -1144,8 +1010,7 @@ enum ToolArt {
     /// screen, in points), and the scale that makes its tip that wide, as
     /// far as the limits above allow. The picture is never drawn so small
     /// that it stops short of the screen's edge, `reach` points left of
-    /// its tip (this holds the sponge, which isn't lengthened, a little
-    /// larger).
+    /// its tip.
     static func pick(_ kind: ToolKind, width: CGFloat, reach: CGFloat = 76) -> (index: Int, scale: CGFloat) {
         guard let t = tips[kind] ?? drawnTips[kind], !t.isEmpty else { return (0, 1) }
         let w = max(width, 0.25)

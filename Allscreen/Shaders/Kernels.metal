@@ -1247,14 +1247,13 @@ kernel void k_placePiece(constant CarnetUniforms& U                   [[buffer(B
 }
 
 // ---------------------------------------------------------------------------
-// The stamp: one press of a rubber stamp, its ink laid into the stain as a
-// dye (see carnet::stampPrint). Over the tiles it covers.
+// The stamp: one press of a rubber stamp, its shape laid flat into the
+// stain as dry ink (see carnet::stampCover). Over the tiles it covers.
 // ---------------------------------------------------------------------------
 kernel void k_stamp(constant CarnetUniforms& U                  [[buffer(BUF_UNIFORMS)]],
                     constant CarnetStampUniforms& S              [[buffer(BUF_STAMP)]],
                     device const uint* tiles                    [[buffer(BUF_TILES)]],
                     texture2d<float, access::sample> face       [[texture(TEX_STAMP_FACE)]],
-                    texture2d<float, access::read> paper        [[texture(TEX_PAPER)]],
                     texture2d<float, access::read_write> stain  [[texture(TEX_STAIN)]],
                     uint2 tg [[threadgroup_position_in_grid]],
                     uint2 tid [[thread_position_in_threadgroup]],
@@ -1269,12 +1268,12 @@ kernel void k_stamp(constant CarnetUniforms& U                  [[buffer(BUF_UNI
     float2 cp = carnet::toF2(p) + 0.5f;
     float2 d = cp - S.center;
     float2 q = carnet::f2(dot(S.axisX, d), dot(S.axisY, d)) + S.size * 0.5f;
-    // The rubber's reach: a few reference pixels past its edge (spill).
+    // The face's reach: a little past its edge (its taps).
     float reach = 3.0f * S.faceScale;
     if (q.x < -reach || q.y < -reach || q.x > S.size.x + reach || q.y > S.size.y + reach) return;
     float2 uv = q / S.size;
     // The face over the pixel (2 x 2 taps, so a large face shrunk onto the
-    // canvas does not alias), and round it, 2.5 reference pixels out.
+    // canvas does not alias).
     float2 px = carnet::f2(length(S.axisX), length(S.axisY)) / S.size * 0.25f;
     float f = 0.25f * (face.sample(s, uv + carnet::f2(-px.x, -px.y)).x + face.sample(s, uv + carnet::f2(px.x, -px.y)).x
                      + face.sample(s, uv + carnet::f2(-px.x, px.y)).x + face.sample(s, uv + carnet::f2(px.x, px.y)).x);
@@ -1289,22 +1288,16 @@ kernel void k_stamp(constant CarnetUniforms& U                  [[buffer(BUF_UNI
         stain.write(carnet::roundHalf(carnet::f4(max(st.xyz, od), st.w)), cf);
         return;
     }
-    float2 r = carnet::f2(2.5f, 2.5f) * S.faceScale / S.size;
-    float near = 0.0f;
-    for (int k = 0; k < 8; ++k) {
-        float a = float(k) * 0.785398f;
-        near += face.sample(s, uv + carnet::f2(cos(a) * r.x, sin(a) * r.y)).x;
-    }
-    near = 0.5f * f + 0.5f * near / 8.0f;
-    if (f <= 0.0f && near <= 0.0f) return;
+    // A stamp: its shape, flat, as dry ink thin enough at its edge to
+    // print as it covers (as the marker's); where ink is already as dense
+    // nothing changes.
+    float m = carnet::stampCover(f);
+    if (m <= 0.0f) return;
     uint2 c = carnet::toU2(p);
-    float4 pa = paper.read(c);
-    carnet::StampInk ink = carnet::stampPrint(f, near, uv, cp / S.refScale, pa.x, U.surface.tooth,
-                                            S.ink, S.tilt, S.seed);
-    if (ink.cover <= 0.0f) return;
-    float k = ink.cover * ink.strength;
     float4 st = stain.read(c);
-    stain.write(carnet::roundHalf(carnet::f4(st.xyz + S.density.xyz * k, st.w + S.density.w * k)), c);
+    float3 od = carnet::markerPrintDensity(S.density.xyz, m);
+    if (od.x <= st.x && od.y <= st.y && od.z <= st.z) return;
+    stain.write(carnet::roundHalf(carnet::f4(max(st.xyz, od), st.w)), c);
 }
 
 // ---------------------------------------------------------------------------

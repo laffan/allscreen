@@ -1833,13 +1833,16 @@ SPL_INLINE PencilOut pencilDab(float2 x, CarnetDab d, CarnetToolParams T, float 
 // dry, and where the line crosses itself or other ink it does not get
 // darker (k_marker keeps the denser of the two).
 //
-// The nib is a chisel: a flat face MARKER_CHISEL as thick as it is wide.
-// Held as a marker is held, its face sits flat on the paper, so its broad
-// edge lies across the way the barrel leans (the Pencil's azimuth): a line
-// drawn across that edge is broad and one drawn along it thin, and every
-// stroke starts and ends on the edge's straight, slanted cut. Its corners
-// are a little worn. The edge of the line is never ruled: it follows the
-// paper's fibres and wanders a little with the hand.
+// The nib is a broad felt face MARKER_CHISEL as thick as it is wide, its
+// corners a little worn. By default (CarnetToolParams.chisel 0) it sits
+// square across the stroke, so a line keeps its width and starts and
+// ends flat, those ends frayed along the felt's lanes rather than cut.
+// As a chisel (chisel 1), held as a marker is held, its face sits flat on
+// the paper, so its broad edge lies across the way the barrel leans (the
+// Pencil's azimuth): a line drawn across that edge is broad and one drawn
+// along it thin, and every stroke starts and ends on the edge's slanted
+// cut. The edge of the line is never ruled: it follows the paper's fibres
+// and wanders a little with the hand.
 //
 // The felt holds ink and passes it on. Soaked, it lays a solid line,
 // pressed lightly at its edges, so the paper's tooth shows through there
@@ -1882,9 +1885,11 @@ SPL_INLINE float2 markerHalf(float R, float pressure)
     return f2(max(w, 0.6f), max(t, 0.5f));
 }
 
-// The chisel's broad edge (unit vector): across the barrel's lean.
-SPL_INLINE float2 markerEdge(CarnetDab d)
+// The nib's broad edge (unit vector): across the stroke, or for a chisel
+// across the barrel's lean.
+SPL_INLINE float2 markerEdge(CarnetDab d, CarnetToolParams T)
 {
+    if (T.chisel < 0.5f) return f2(-d.dir.y, d.dir.x);
     float l = length(d.azimuth);
     float2 az = l > 1e-3f ? d.azimuth / l : f2(0.7071f, 0.7071f);
     return f2(-az.y, az.x);
@@ -1996,7 +2001,7 @@ SPL_INLINE float markerCover(float2 x, CarnetDab d, CarnetToolParams T, float re
 {
     float fresh = saturate(T.load);
     float2 h = markerHalf(T.radius, d.pressure);
-    float2 e = markerEdge(d);
+    float2 e = markerEdge(d, T);
     float held = clamp(d.pad1, 0.0f, MARKER_BLEED_TIME);
     float blot = h.x * MARKER_BLEED * fresh * sqrt(held);
     // A fresh nib moving slowly has time to wick into the paper.
@@ -2031,6 +2036,19 @@ SPL_INLINE float markerCover(float2 x, CarnetDab d, CarnetToolParams T, float re
     float rimZone = smoothstep(0.78f, 1.0f, abs(v) / max(halfW, 0.5f));
     float lag = pace / (pace + 150.0f);
     float starve = max(markerStarve(d, T), rimZone * (0.12f + 0.5f * lag));
+    // Square across the stroke, its ends are frayed, not cut: the felt's
+    // lanes start and stop unevenly over the first part of the line and
+    // at this dab's front (which the next dabs cover, so only the last
+    // one's stays). Held still, the ink fills them in.
+    if (T.chisel < 0.5f && heading) {
+        float along = dot(x - b, d.dir);
+        float reachF = max(0.6f * h.x, 3.0f * res);
+        float fromStart = d.travel + along + h.y;
+        float toFront = h.y - along;
+        float fray = max(1.0f - smoothstep(0.0f, reachF, fromStart),
+                         0.8f * (1.0f - smoothstep(0.0f, 0.6f * reachF, toFront)));
+        starve = max(starve, 0.8f * fray * exp(-3.0f * held));
+    }
     if (starve <= 0.0f) return shape;
     float s = d.travel + dot(x - b, d.dir);
     float f = markerTexture(x, v, s, halfW, hashU(uint(d.seed * 65535.0f) + 0x3a7U), res, heading);
@@ -3245,71 +3263,17 @@ SPL_INLINE float tearLeft(float2 q, float3 a, float3 b)
 // ---------------------------------------------------------------------------
 // Rubber stamps (k_stamp)
 // ---------------------------------------------------------------------------
-// A rubber stamp dabbed on an ink pad and pressed by hand. What a real
-// print shows, and where each comes from here:
-//   * the rubber meets only the paper's high points: in the hollows of a
-//     rough paper the ink is missing, as specks that follow the grain;
-//     more of them with little ink or a light press (relief vs. squeeze);
-//   * the pad never inks the rubber evenly: broad lighter and darker
-//     clouds, and the pad's own finer grain;
-//   * a hand never presses quite flat: one side of the print lighter than
-//     the other (tilt), and the block's outer edge lighter still;
-//   * ink gathers along the rubber's edges (a darker rim to each shape)
-//     and, from a wet pad, squeezes out a hair past them;
-//   * grit: the rubber's edges a little ragged, specks of missing ink and
-//     tiny dense dots, from dust and the rubber's own texture.
-struct StampInk {
-    float cover;      // share of the pixel the ink reaches, 0..1
-    float strength;   // how much dye it leaves there (1: a full, even print)
-};
+// Allscreen prints a stamp clean: the rubber's shape laid flat at full
+// strength, as a layer for a screen. Carnet's print (ink missing in the
+// paper's hollows, the pad's clouds, a tilted press, grit) read as noise
+// there, so none of it is kept.
 
-// face: the rubber here (0..1, sampled at the pixel); faceNear: the rubber
-// averaged over a few reference pixels round it; uv: the place on the
-// face (0..1); ref: the pixel in reference pixels (so the grit keeps its
-// size at any canvas scale); paperH, tooth: the paper's relief here and
-// its tooth; ink, tilt, seed: see CarnetStampUniforms.
-SPL_INLINE StampInk stampPrint(float face, float faceNear, float2 uv, float2 ref, float paperH, float tooth,
-                               float ink, float2 tilt, float seed)
+// face: the rubber over the pixel (0..1, averaged over it). What share of
+// the pixel the ink covers: the rubber where it stands, its edge kept
+// smooth over a pixel, grey in the picture rounded to rubber or none.
+SPL_INLINE float stampCover(float face)
 {
-    uint s = uint(seed * 16777216.0f);
-    StampInk out;
-    out.cover = 0.0f;
-    out.strength = 0.0f;
-    float2 c = uv - 0.5f;
-    // The press: leaning across the face, a little uneven, and lighter
-    // toward the block's outer edge, where the rubber lifts first.
-    float rim = max(abs(c.x), abs(c.y));
-    float press = 1.0f + dot(c, tilt) * 2.0f + 0.16f * gnoise(uv * 2.1f, s + 11u)
-                - 0.3f * smoothstep(0.36f, 0.5f, rim);
-    // The ink the pad left on the rubber: clouds across the face and the
-    // pad's finer grain.
-    float load = ink * (1.0f + 0.5f * fbm(uv * 3.6f, 3, s + 23u)) * (1.0f + 0.2f * gnoise(uv * 34.0f, s + 31u));
-    load = max(load, 0.0f);
-    // Grit at the paper's own scale: a fine noise and a per-pixel speck.
-    float speck = h01(hash2i(int(floor(ref.x * 0.8f)), int(floor(ref.y * 0.8f)), s + 47u));
-    // The speck is kept small: on smooth paper a strong per-pixel term
-    // reads as digital noise, where real grit clumps.
-    float grit = 0.5f * gnoise(ref * 0.55f, s + 41u) + 0.4f * gnoise(ref * 0.17f, s + 43u)
-               + 0.2f * (speck - 0.5f);
-    // The rubber's edge, a little ragged.
-    float rubber = smoothstep(0.25f, 0.75f, face + 0.22f * grit * (1.0f - abs(face * 2.0f - 1.0f)));
-    // How far into the paper's grain the rubber reaches: more ink and a
-    // harder press go deeper. Hollows below that stay bare.
-    float squeeze = 0.5f * press + 0.5f * min(load, 1.4f);
-    float relief = (paperH - 0.5f) * (0.5f + tooth);
-    float floorH = 0.16f - 0.42f * squeeze;
-    float contact = smoothstep(floorH - 0.06f, floorH + 0.06f, relief + 0.06f * grit);
-    // Starved of ink: patches where the rubber held too little to print.
-    float fed = smoothstep(0.12f, 0.38f, load * press + 0.22f * grit);
-    // Ink squeezed out past the rubber's edge by a wet pad.
-    float spill = max(faceNear - face, 0.0f) * smoothstep(0.6f, 1.1f, ink) * 0.55f;
-    out.cover = clamp(rubber * contact * fed + spill * contact, 0.0f, 1.0f);
-    // Dye per covered pixel: less where the rubber held less, more along
-    // the shapes' edges where ink gathers, and the odd dense dot.
-    float gather = clamp((face - faceNear) * 3.0f, 0.0f, 1.0f) * min(ink, 1.0f);
-    float dense = speck > 0.996f - 0.006f * ink ? 0.7f : 0.0f;
-    out.strength = (0.35f + 0.65f * clamp(load * press, 0.0f, 1.2f)) * (1.0f + 0.55f * gather + dense);
-    return out;
+    return smoothstep(0.2f, 0.8f, face);
 }
 
 } // namespace carnet

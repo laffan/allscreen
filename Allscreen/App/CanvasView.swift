@@ -13,6 +13,33 @@
 import MetalKit
 import UIKit
 
+/// Turning with Shift held on a hardware keyboard: in 45° steps only.
+/// Shift is read from the gesture's or touch's event, and from the key
+/// presses the canvas's controller sees (CanvasViewController.pressesBegan),
+/// in case an event doesn't carry it.
+enum TurnSnap {
+    static let step = CGFloat.pi / 4
+    /// Shift is down (kept by the controller from key presses).
+    static var shiftHeld = false
+
+    static func shift(_ g: UIGestureRecognizer?) -> Bool {
+        shiftHeld || (g?.modifierFlags.contains(.shift) ?? false)
+    }
+
+    static func shift(_ e: UIEvent?) -> Bool {
+        shiftHeld || (e?.modifierFlags.contains(.shift) ?? false)
+    }
+
+    /// `a` (radians) on the nearest 45° step.
+    static func stepped(_ a: CGFloat) -> CGFloat { (a / step).rounded() * step }
+
+    /// `a` held at each 45° within 3°, or (Shift) on the nearest step.
+    static func held(_ a: CGFloat, shift: Bool) -> CGFloat {
+        let near = stepped(a)
+        return shift || abs(a - near) < 3 * .pi / 180 ? near : a
+    }
+}
+
 final class CanvasView: MTKView {
 
     weak var renderer: Renderer?
@@ -49,6 +76,10 @@ final class CanvasView: MTKView {
     /// points), whatever the tool, and draws nothing.
     var layerTapMode = false
     var onLayerTap: ((CGPoint) -> Void)?
+    /// In `layerTapMode`: the Pencil (or a pointer) moved on as if to draw,
+    /// which the layer can't take. Once a touch.
+    var onBlockedStroke: (() -> Void)?
+    private var blockedReported = false
     /// The Text tool: a tap goes to `onTextTap` (view points), to set new
     /// text there or edit the text under it, and draws nothing.
     var textMode = false
@@ -119,6 +150,16 @@ final class CanvasView: MTKView {
 
     required init(coder: NSCoder) {
         fatalError("init(coder:) is not used")
+    }
+
+    /// A touch that would draw: the Pencil, or a mouse or trackpad (in the
+    /// simulator, anything).
+    static func draws(_ t: UITouch) -> Bool {
+        #if targetEnvironment(simulator)
+        return true
+        #else
+        return t.type == .pencil || t.type == .indirectPointer
+        #endif
     }
 
     private func accepts(_ t: UITouch) -> Bool {
@@ -199,6 +240,7 @@ final class CanvasView: MTKView {
         activeTouch = t
         if layerTapMode || textMode {
             tapStart = t.location(in: self)
+            blockedReported = false
             return
         }
         if moveMode {
@@ -220,7 +262,17 @@ final class CanvasView: MTKView {
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let t = activeTouch, touches.contains(t) else { return }
-        if tapStart != nil { return }
+        if let start = tapStart {
+            // A stroke, not a tap, on a layer that isn't drawn on (a finger
+            // never draws, so it isn't told).
+            let p = t.location(in: self)
+            if layerTapMode, !textMode, !blockedReported, Self.draws(t),
+               hypot(p.x - start.x, p.y - start.y) >= 12 {
+                blockedReported = true
+                onBlockedStroke?()
+            }
+            return
+        }
         if let start = moveStart {
             let p = t.location(in: self)
             let shift = CGPoint(x: p.x - start.x, y: p.y - start.y)
@@ -356,6 +408,13 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
     var onRedo: (() -> Void)?
     /// Edit Text was pressed (a text layer in the frame).
     var onEditText: (() -> Void)?
+    /// A layer's frame (a picture or text layer): the Pencil dragged from
+    /// outside it, off its handles, as if to draw. The layer can't be drawn
+    /// on, so nothing moves (a finger dragged there still moves it).
+    var onBlockedStroke: (() -> Void)?
+    /// The one-finger drag, and whether its touch would draw.
+    private var dragGesture: UIPanGestureRecognizer?
+    private var dragDraws = false
 
     private let tray = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
     private let handleArea = UIView()
@@ -537,6 +596,7 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         undoTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         redoTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         gestures = [drag, pinch, twist, tap, undoTap, redoTap]
+        dragGesture = drag
 
         cancelButton.addAction(UIAction { [weak self] _ in self?.onCancel?() }, for: .touchUpInside)
         guideButton.addAction(UIAction { [weak self] _ in self?.onGuide?() }, for: .touchUpInside)
@@ -1533,8 +1593,15 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
             grabStart = CGPoint(x: p.x - t.x, y: p.y - t.y)
             // Anywhere off the handles moves it, outside it too (a small
             // piece is hard to take hold of between its handles). A tap
-            // outside still places it (see tapped).
-            grab = grabKind(at: grabStart) ?? .move
+            // outside still places it (see tapped). For a layer, the
+            // Pencil outside is a stroke the layer can't take.
+            let at = grabKind(at: grabStart)
+            if at == nil, editingLayer, dragDraws {
+                grab = nil
+                onBlockedStroke?()
+                return
+            }
+            grab = at ?? .move
             startPose = r.piecePose
             startGrid = r.pieceStyle?.grid
             startCrop = r.pieceFrame
@@ -1556,6 +1623,8 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
             case .turn:
                 let a0 = atan2(grabStart.y - c.y, grabStart.x - c.x), a1 = atan2(p.y - c.y, p.x - c.x)
                 pose.rotation = start.rotation + Float(a1 - a0)
+                // Shift: on the page's 45° steps.
+                if TurnSnap.shift(g) { pose.rotation = Float(TurnSnap.stepped(CGFloat(pose.rotation))) }
                 pose = posed(pose, boxAt: pivot)
             case .crop(let side):
                 dragCrop(side: side, by: CGPoint(x: p.x - grabStart.x, y: p.y - grabStart.y))
@@ -1704,6 +1773,9 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         var pose = start.pose
         pose.scale = start.pose.scale * Float(pinch.scale)
         pose.rotation = start.pose.rotation + Float(twist.rotation)
+        if TurnSnap.shift(twist) || TurnSnap.shift(g) {
+            pose.rotation = Float(TurnSnap.stepped(CGFloat(pose.rotation)))
+        }
         // About the frame's middle (the crop's), carried with the fingers.
         pose = posed(pose, boxAt: boxCenter(start.pose) + canvasPoint(centroid) - canvasPoint(start.centroid))
         r.setPiecePose(pose)
@@ -1740,7 +1812,9 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         // The tray and panel take their own touches.
         if let v = touch.view, v.isDescendant(of: tray) || v.isDescendant(of: panel) { return false }
-        return !(touch.view is UIControl) && !(touch.view?.superview is UIControl)
+        let takes = !(touch.view is UIControl) && !(touch.view?.superview is UIControl)
+        if takes, g === dragGesture { dragDraws = CanvasView.draws(touch) }
+        return takes
     }
 }
 

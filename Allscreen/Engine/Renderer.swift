@@ -35,6 +35,9 @@ struct ToolState {
     var shape: Float = 0
     /// Pencil: a water-soluble lead, whose marks water dissolves.
     var soluble = false
+    /// Marker: a chisel nib, following the Pencil's lean; otherwise the
+    /// nib sits square across the stroke.
+    var chisel = false
     /// Pencil: its grade (0 = 8B ... 1 = 6H); nil draws as the pencil did
     /// before grades (strokes older versions recorded).
     var hardness: Float? = PencilGrade.defaultHardness
@@ -71,6 +74,7 @@ struct ToolState {
         p.shape = kind == .sponge ? shape : 0
         p.erase = erases ? 1 : 0
         p.hardness = kind == .pencil ? (hardness ?? -1) : 0
+        p.chisel = kind == .marker && chisel ? 1 : 0
         return p
     }
 
@@ -97,13 +101,13 @@ struct ToolState {
         RecordedTool(kind: kind, radius: radius, load: load, water: water, presence: presence,
                      paintDensity: paintDensity, color: color, seed: seed, shape: shape,
                      soluble: kind == .pencil && soluble, erase: erases,
-                     hardness: kind == .pencil ? hardness : nil)
+                     hardness: kind == .pencil ? hardness : nil, chisel: kind == .marker && chisel)
     }
 
     init(kind: ToolKind, radius: Float, load: Float, water: Float = 0, presence: Float = 0.5,
          paintDensity: Float = 0.5, color: SIMD3<Float>, resScale: Float = 1, density: Float = 1,
          seed: Float = 0.5, shape: Float = 0, soluble: Bool = false, erase: Bool = false,
-         hardness: Float? = PencilGrade.defaultHardness) {
+         hardness: Float? = PencilGrade.defaultHardness, chisel: Bool = false) {
         self.kind = kind
         self.radius = radius
         self.load = load
@@ -118,12 +122,13 @@ struct ToolState {
         self.soluble = soluble
         self.erase = erase
         self.hardness = hardness
+        self.chisel = chisel
     }
 
     init(_ r: RecordedTool, for doc: StrokeDocument) {
         self.init(kind: r.kind, radius: r.radius, load: r.load, water: r.water, presence: r.presence,
                   paintDensity: r.paintDensity, color: r.color, resScale: doc.scale, density: doc.density, seed: r.seed,
-                  shape: r.shape, soluble: r.soluble, erase: r.erase, hardness: r.hardness)
+                  shape: r.shape, soluble: r.soluble, erase: r.erase, hardness: r.hardness, chisel: r.chisel)
     }
 }
 
@@ -4667,14 +4672,15 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     /// The stamp: one undo level opens, the ink dries (wet paint stays
-    /// wet), and the rubber's ink goes into the stain where it touches the
-    /// paper (k_stamp).
+    /// wet), and the rubber's shape goes into the stain, flat (k_stamp).
+    /// The press's ink, lean and seed are kept in the document but no
+    /// longer change the print.
     private func encodeStamp(_ cb: MTLCommandBuffer, compute: inout MTLComputeCommandEncoder?, _ s: StampPress,
                              face: MTLTexture) {
         guard canvasWidth > 0, s.side > 0, s.side.isFinite, s.rotation.isFinite,
               s.center.x.isFinite, s.center.y.isFinite else { return }
         openUndoLevel()
-        // The turned square, and a little past it for ink squeezed out.
+        // The turned square, and a little past it for its edge.
         let reach = s.side * 0.5 * (abs(cos(s.rotation)) + abs(sin(s.rotation))) + 4 * s.refScale + 2
         let rect = PixelRect(x0: max(0, Int((s.center.x - reach).rounded(.down))),
                              y0: max(0, Int((s.center.y - reach).rounded(.down))),
@@ -4707,7 +4713,6 @@ final class Renderer: NSObject, MTKViewDelegate {
         S.faceScale = Float(face.width) / (s.side / s.refScale)
         enc.setBytes(&S, length: MemoryLayout<CarnetStampUniforms>.stride, index: Int(BUF_STAMP))
         enc.setTexture(face, index: Int(TEX_STAMP_FACE))
-        enc.setTexture(paper, index: Int(TEX_PAPER))
         enc.setTexture(stain, index: Int(TEX_STAIN))
         upload(tiles, to: enc, index: Int(BUF_TILES))
         dispatchTileRows(enc, "k_stamp", count: tiles.count)

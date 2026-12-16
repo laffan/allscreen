@@ -33,6 +33,9 @@ public struct RecordedTool {
     public var shape: Float
     /// Pencil: a water-soluble lead.
     public var soluble: Bool
+    /// Marker: a chisel nib (Allscreen); otherwise its nib sits square
+    /// across the stroke.
+    public var chisel: Bool
     /// The other end of the tool (a double tap on the Pencil's barrel):
     /// the pencil and ink brush erase, the oil brush carries solvent.
     public var erase: Bool
@@ -42,7 +45,7 @@ public struct RecordedTool {
 
     public init(kind: ToolKind, radius: Float, load: Float, water: Float, presence: Float,
                 paintDensity: Float = 0.5, color: SIMD3<Float>, seed: Float, shape: Float = 0,
-                soluble: Bool = false, erase: Bool = false, hardness: Float? = nil) {
+                soluble: Bool = false, erase: Bool = false, hardness: Float? = nil, chisel: Bool = false) {
         self.kind = kind
         self.radius = radius
         self.load = load
@@ -55,6 +58,7 @@ public struct RecordedTool {
         self.soluble = soluble
         self.erase = erase
         self.hardness = kind == .pencil ? hardness.map { min(max($0, 0), 1) } : nil
+        self.chisel = kind == .marker && chisel
     }
 }
 
@@ -1100,7 +1104,7 @@ extension StrokeDocument {
                 w.u8(UInt8(t.kind.rawValue))
                 for v in [t.radius, t.load, t.water, t.presence, t.hardness ?? t.paintDensity,
                           t.color.x, t.color.y, t.color.z, t.seed, t.shape] { w.f32(v) }
-                w.u8((t.soluble ? 1 : 0) | (t.erase ? 2 : 0) | (t.hardness != nil ? 4 : 0))
+                w.u8((t.soluble ? 1 : 0) | (t.erase ? 2 : 0) | (t.hardness != nil ? 4 : 0) | (t.chisel ? 8 : 0))
                 if let r = s.resume { w.u8(1); w.f32(r.reservoir); w.f32(r.travel) } else { w.u8(0) }
                 w.u32(UInt32(s.samples.count))
                 for p in s.samples {
@@ -1207,7 +1211,7 @@ extension StrokeDocument {
                 let tool = RecordedTool(kind: kind, radius: v[0], load: v[1], water: v[2], presence: v[3],
                                         paintDensity: graded ? 0.5 : v[4], color: SIMD3(v[5], v[6], v[7]),
                                         seed: v[8], shape: v[9], soluble: flags & 1 != 0, erase: flags & 2 != 0,
-                                        hardness: graded ? v[4] : nil)
+                                        hardness: graded ? v[4] : nil, chisel: flags & 8 != 0)
                 var resume: StrokeResume?
                 if try r.u8() != 0 { resume = StrokeResume(reservoir: try r.f32(), travel: try r.f32()) }
                 let n = Int(try r.u32())

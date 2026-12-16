@@ -218,7 +218,7 @@ typedef struct {
     float paintDensity;     // oil: 0 = soft paint that levels smooth .. 1 = stiff impasto
     float shape;            // sponge: outline, 0 = roughly round, 1 = roughly square, 2 = torn
     float erase;            // 1: the pencil and ink take away instead of laying down, the oil brush carries solvent
-    float padT1;
+    float chisel;           // marker (Allscreen): 1 = a chisel nib following the pencil's lean, 0 = square across the stroke
     float hardness;         // pencil grade, 0 = 8B .. 1 = 6H (carnet::pencilGrade); below 0 the pencil
                             // as it was before grades (strokes older versions recorded)
     float padT3;
@@ -410,7 +410,8 @@ typedef struct {
 // ---------------------------------------------------------------------------
 // A rubber stamp pressed on the page (k_stamp). Canvas pixel p -> face
 // pixel (dot(axisX, p - center), dot(axisY, p - center)) + size / 2, as for
-// a piece; the face is TEX_STAMP_FACE. See carnet::stampPrint for the look.
+// a piece; the face is TEX_STAMP_FACE. See carnet::stampCover for the look
+// (flat: ink, tilt and seed are Carnet's and no longer change the print).
 // ---------------------------------------------------------------------------
 typedef struct {
     simd_float2 center;      // canvas pixels: the middle of the face

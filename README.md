@@ -36,21 +36,24 @@ The sidebar holds the brush tools and the selection, stamp and text tools. Hold 
 | --- | --- |
 | **Ink** | Carnet's ink brush, fully opaque in print. Its load, water and hair presence are joined in one **Ink** setting. A full brush lays wet ink that flows and pools; near 100% it floods, leaving more liquid than the paper takes, which spreads, beads where the brush rests and stays wet longer. While a pool is wet, a later ink stroke through it pulls the liquid along with it, like a stick dragged through spilt ink; a drier brush pulls a cleaner trail, a full one mostly adds to the flood. A dry one drags, and its hairs show. |
 | **Pencil** | Graphite with less paper grain than Carnet's, for cleaner screens. |
-| **Marker** | A poster marker's chisel felt nib laying opaque ink. The chisel's broad edge lies across the way the Pencil leans, as a real one sits flat on the paper: a line drawn across the edge is broad, one drawn along it thin, and every stroke starts and ends on the edge's slanted cut. Its **Age** setting is how dried out it is. A fresh marker lays a solid line whose edge follows the paper's fibres and wanders a little, with specks of paper along its edges and a small lip of ink where it lands. An old one streaks along the stroke, breaks at its rim and skips on the paper's tooth, more the faster it moves. A stroke drains the nib and a pause refills it. Ends landed or lifted on the move thin and streak. Held still, a fresh nib bleeds into the paper round its print; an old one stays streaked. |
+| **Marker** | A poster marker's felt nib laying opaque ink. By default the nib's broad edge lies square across the stroke, so every line is the same width and starts and ends flat, with frayed, fibrous ends rather than a hard cut. The **Chisel** switch makes it a chisel nib instead: its broad edge lies across the way the Pencil leans, as a real one sits flat on the paper, so a line drawn across the edge is broad, one drawn along it thin, and every stroke starts and ends on the edge's slanted cut. Its **Age** setting is how dried out it is. A fresh marker lays a solid line whose edge follows the paper's fibres and wanders a little, with specks of paper along its edges and a small lip of ink where it lands. An old one streaks along the stroke, breaks at its rim and skips on the paper's tooth, more the faster it moves. A stroke drains the nib and a pause refills it. Ends landed or lifted on the move thin and streak. Held still, a fresh nib bleeds into the paper round its print; an old one stays streaked. |
 | **Oil** | Heavy paint that keeps its strokes, with no highlights or shadows, from a flat brush: its ends are square and ragged with its bristles, and lifted on the move it frays into streaks. |
-| **Sponge** | Drinks wet ink and smudges marks, as in Carnet. |
 | **Cut** | Draw around marks to float them. Then move, turn, scale, repeat, tear, copy, remove, or **Fill** the outline with ink (the bucket). Colour tools such as Tint are gone. |
 | **Ruler** | Carnet's guides: ruler, circle, square and curve. |
-| **Stamp** | Carnet's stamps, which always print at full ink. |
+| **Stamp** | Carnet's stamps, printed clean: the stamp's shape laid flat at full ink, without the paper's grain, the pad's clouds or grit. |
 | **Text** | Tap to set text, or tap text to edit it. Once a text layer is set or opened, its frame shows: drag its handles to move, scale or turn it (the text is set again at the new size), or use Edit Text. Put down with Done or a tap off it; with another tool, a tap on the canvas brings the frame back. See below. |
 
-The tool icons are placeholders (SF Symbols) until drawn art is added.
+Carnet's sponge is not offered. The engine still has it, so a drawing with sponge strokes from before it was taken out redraws as it was.
 
 ### Image layers
 
 A pasted or dropped image becomes a layer of its own, like a Photoshop smart object. The original is kept at its own resolution, up to 16 megapixels. The layer is drawn from it wherever the image is placed, so moving, turning and scaling never wear it down. Its ink is the image's darkness, or its alpha where it has transparency.
 
 An image layer is not painted on. Tap the canvas while it is open to float it in the transform frame, which offers only Cancel and Done. Merge Down draws it, at the canvas's resolution, into the layer below.
+
+Image and text layers can't be drawn on. A Pencil stroke on one, or dragged from outside its transform frame, does nothing to the layer: the colour groups button turns red for a moment and says so, with a warning tap. A finger dragged outside the frame still moves the layer.
+
+In the transform frame, and when turning the stamp, a guide or a piece in the stamp editor, holding **Shift** on a hardware keyboard turns in 45° steps only. Without Shift, the stamp and guides still hold briefly at each 45°.
 
 ### Text layers
 

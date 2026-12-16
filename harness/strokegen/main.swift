@@ -691,9 +691,13 @@ let args = CommandLine.arguments
 /// and 0%, marker age 0 and 100. Left: a stroke that eases in and out and
 /// rests a moment before lifting; right: one that eases in and is lifted
 /// on the move, its pressure falling.
-func reviewScenario() -> [Action] {
+/// `markers`: instead, the marker fresh and old, across the stroke and as
+/// a chisel (whose toggle travels in the water field, see run.cpp).
+func reviewScenario(markers: Bool = false) -> [Action] {
     var a: [Action] = []
-    let rows: [(ToolKind, Float)] = [(.oil, 1), (.oil, 0.2), (.ink, 1), (.ink, 0), (.marker, 1), (.marker, 0)]
+    let rows: [(ToolKind, Float, Bool)] = markers
+        ? [(.marker, 1, false), (.marker, 0, false), (.marker, 1, true), (.marker, 0, true)]
+        : [(.oil, 1, false), (.oil, 0.2, false), (.ink, 1, false), (.ink, 0, false), (.marker, 1, false), (.marker, 0, false)]
     func ease(_ t: Float) -> Float { t * t * (3 - 2 * t) }
     func easeIn(_ t: Float) -> Float { t < 0.3 ? t * t / 0.6 : 0.15 + (t - 0.3) / 0.7 * 0.85 }
     for (i, row) in rows.enumerated() {
@@ -704,6 +708,7 @@ func reviewScenario() -> [Action] {
             switch row.0 {
             case .ink:
                 s.load = InkAmount.load(row.1); s.water = InkAmount.water(row.1); s.presence = InkAmount.presence(row.1)
+            case .marker: s.load = row.1; s.water = row.2 ? 1 : 0
             default: s.load = row.1
             }
             s.color = black
@@ -757,6 +762,7 @@ case "stamps": sim.run(stampScenario())
 case "print": sim.run(printScenario())
 case "markers": sim.run(markerScenario())
 case "review": sim.run(reviewScenario())
+case "review-markers": sim.run(reviewScenario(markers: true))
 case "pull": sim.run(pullScenario())
 case "pullonly": sim.run(pullScenario(pullOnly: true))
 case "trim": sim.run(trimScenario(trimmed: args.count > 3 && args[3] == "trimmed", sim: sim))

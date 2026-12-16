@@ -32,28 +32,24 @@ final class CanvasViewController: UIViewController {
         var water: Float = 0
         var presence: Float = 0.5
         var paintDensity: Float = 0.5
-        /// Sponge outline: 0 = roughly round, 1 = roughly square, 2 = torn.
-        var shape: Float = 0
-        /// Sponge: the pattern kept from one press to the next, or nil.
-        var keptSeed: Float?
         /// Pencil: a water-soluble lead.
         var soluble = false
+        /// Marker: a chisel nib, following the Pencil's lean; otherwise the
+        /// nib sits square across the stroke.
+        var chisel = false
         /// Pencil: its grade's hardness (PencilGrade), 0 = 8B ... 1 = 6H.
         var hardness: Float = PencilGrade.defaultHardness
         var color: UIColor
     }
 
-    private static let spongeShapes: [(name: String, symbol: String)] = [
-        ("Round", "circle.fill"), ("Square", "square.fill"), ("Torn", "seal.fill"),
-    ]
-
     private var renderer: Renderer?
     private var canvasView: CanvasView?
 
     private static let toolNames: [ToolKind: String] = [.ink: "Ink brush", .pencil: "Pencil", .oil: "Oil",
-                                                        .sponge: "Sponge", .marker: "Marker"]
-    /// The tools, top to bottom in the sidebar.
-    private static let toolOrder: [ToolKind] = [.pencil, .ink, .marker, .oil, .sponge]
+                                                        .marker: "Marker"]
+    /// The tools, top to bottom in the sidebar. (The sponge was taken out;
+    /// the engine keeps it so drawings with its strokes still redraw.)
+    private static let toolOrder: [ToolKind] = [.pencil, .ink, .marker, .oil]
     /// The brush palette's buttons, one per tool.
     private var paletteButtons: [ToolKind: UIButton] = [:]
     /// The other end of the current tool, picked with a double tap on the
@@ -70,11 +66,10 @@ final class CanvasViewController: UIViewController {
     private let densityScrub = ScrubControl(title: "Density")
     /// Pencil: its grade, soft (8B) to hard (6H), in steps of one grade.
     private let gradeScrub = ScrubControl(title: "Grade")
-    // Sponge: its outline, and whether each press keeps the same pattern.
-    private let shapeButton = UIButton(type: .system)
-    private let keepPatternButton = UIButton(type: .system)
     // Pencil: a water-soluble lead.
     private let solubleButton = UIButton(type: .system)
+    // Marker: a chisel nib.
+    private let chiselButton = UIButton(type: .system)
     // Ink: how long a typical stroke stays wet, and Dry (everything, now).
     private let dryTimeScrub = ScrubControl(title: "Dry time")
     private let dryButton = UIButton(type: .system)
@@ -264,11 +259,6 @@ final class CanvasViewController: UIViewController {
         // The marker's `load` is how fresh it is (1 new); the tray shows
         // it as Age (1 - load). It starts a little used.
         .marker: ToolPrefs(radius: BrushSize.radius(ofIndex: 2, .marker), load: 0.85, color: .black),
-        // Load is how fast the sponge drinks (Absorb); it has no colour.
-        // Its paint density is its softness: 1 a soft kitchen sponge, 0 a
-        // hard sea sponge.
-        .sponge: ToolPrefs(radius: BrushSize.radius(ofIndex: 2, .sponge), load: 0.8, paintDensity: 0.7,
-                           color: CanvasViewController.srgb(255, 255, 255)),
     ]
 
     private static func srgb(_ r: Int, _ g: Int, _ b: Int) -> UIColor {
@@ -340,6 +330,8 @@ final class CanvasViewController: UIViewController {
         zoomGestures = [pan, twist]
         cv.onCut = { [weak self] outline in self?.cut(outline) }
         cv.onLayerTap = { [weak self] _ in self?.beginLayerTransform() }
+        cv.onBlockedStroke = { [weak self] in self?.warnBlockedStroke() }
+        pieceOverlay.onBlockedStroke = { [weak self] in self?.warnBlockedStroke() }
         cv.onTextTap = { [weak self] p in self?.textTap(at: p) }
         pieceOverlay.onEditText = { [weak self] in self?.editTextFromFrame() }
         textEditor.frame = cv.bounds
@@ -632,11 +624,11 @@ final class CanvasViewController: UIViewController {
             let pick = ToolArt.pick(kind, width: markWidth(radius: b.radius))
             let c = b.color + [0, 0, 0]
             let image = ToolArt.strip(ToolArt.name(kind, index: pick.index), width: reach, tipInset: Self.tipIn,
-                                      color: kind == .sponge ? nil : SIMD3<Float>(c[0], c[1], c[2]),
+                                      color: SIMD3<Float>(c[0], c[1], c[2]),
                                       flipped: false, scale: pick.scale, look: ToolArt.Look.of(b))
             return RecentBrushesViewController.Row(image: image, title: Self.toolNames[kind] ?? "Tool",
                                                    summary: b.summary,
-                                                   color: kind == .sponge ? nil : b.uiColor,
+                                                   color: b.uiColor,
                                                    saved: presets.contains(b))
         }
         let list = RecentBrushesViewController(rows: rows)
@@ -852,7 +844,6 @@ final class CanvasViewController: UIViewController {
         // now, paint included.
         dryTimeScrub.format = { [weak self] v in self?.dryTimeText(self?.dryTime(forSlider: v) ?? 0) ?? "" }
         dryTimeScrub.addTarget(self, action: #selector(dryTimeChanged), for: .editingDidEnd)
-        buildSpongeOptions()
         buildSmallButton(dryButton, title: "Dry", image: "sun.max.fill")
         dryButton.accessibilityLabel = "Dry"
         dryButton.accessibilityHint = "Dries all ink and paint now."
@@ -861,10 +852,14 @@ final class CanvasViewController: UIViewController {
         solubleButton.accessibilityLabel = "Water soluble"
         solubleButton.accessibilityHint = "Water dissolves the pencil's marks, like a watercolour pencil."
         solubleButton.addAction(UIAction { [weak self] _ in self?.toggleSoluble() }, for: .touchUpInside)
+        buildSmallButton(chiselButton, title: "Chisel", image: nil)
+        chiselButton.accessibilityLabel = "Chisel nib"
+        chiselButton.accessibilityHint = "A chisel nib, its broad edge across the way the Pencil leans: lines broad or thin by direction, with slanted ends. Off, the nib sits square across the stroke."
+        chiselButton.addAction(UIAction { [weak self] _ in self?.toggleChisel() }, for: .touchUpInside)
         buildStampOptions()
         // The tray is as wide as the tool's button, less a sliver each side.
-        for v in [sizeScrub, gradeScrub, loadScrub, densityScrub, shapeButton, keepPatternButton,
-                  solubleButton, dryTimeScrub, dryButton, stampScrub] as [UIView] {
+        for v in [sizeScrub, gradeScrub, loadScrub, densityScrub,
+                  solubleButton, chiselButton, dryTimeScrub, dryButton, stampScrub] as [UIView] {
             v.widthAnchor.constraint(equalToConstant: Self.toolButtonWidth - 4).isActive = true
             toolOptions.addArrangedSubview(v)
         }
@@ -1140,7 +1135,7 @@ final class CanvasViewController: UIViewController {
     /// Draws each pictured button for what it shows now: the tool's size
     /// picture whose tip is as wide as its mark (drawn a little larger or
     /// smaller to match, see ToolArt.pick), its tip in its colour (not the
-    /// sponge's) as its settings have it (ToolArt.Look), turned round while
+    /// marker's) as its settings have it (ToolArt.Look), turned round while
     /// its other end is in use, and pulled out when selected. Only the
     /// ones that changed are drawn again.
     private func refreshToolArt() {
@@ -1151,7 +1146,7 @@ final class CanvasViewController: UIViewController {
             let on = brushActive && kind == currentTool
             let flipped = on && erasing && Self.eraseSymbols[kind] != nil
             items.append((b, ToolArt.name(kind, index: pick.index),
-                          kind == .sponge || kind == .marker ? nil : Self.srgb(p.color),
+                          kind == .marker ? nil : Self.srgb(p.color),
                           flipped, on, pick.scale, look(kind, p)))
         }
         items.append((cutButton, "tool-cut", nil, false, cutMode, 1, nil))
@@ -1411,17 +1406,6 @@ final class CanvasViewController: UIViewController {
         })
     }
 
-    /// The sponge's own settings: a menu of outlines, and a toggle that
-    /// keeps the pattern of the last press for every press after it. Each
-    /// press otherwise forms a new sponge face and outline.
-    private func buildSpongeOptions() {
-        for b in [shapeButton, keepPatternButton] { buildSmallButton(b, title: nil, image: nil) }
-        shapeButton.showsMenuAsPrimaryAction = true
-        shapeButton.accessibilityLabel = "Sponge Shape"
-        keepPatternButton.accessibilityLabel = "Keep Pattern"
-        keepPatternButton.addAction(UIAction { [weak self] _ in self?.toggleKeepPattern() }, for: .touchUpInside)
-    }
-
     /// A settings button: a small icon over a caption.
     private func buildSmallButton(_ b: UIButton, title: String?, image: String?) {
         var config = UIButton.Configuration.plain()
@@ -1448,6 +1432,22 @@ final class CanvasViewController: UIViewController {
         solubleButton.accessibilityValue = on ? "On" : "Off"
     }
 
+    /// The marker's chisel toggle: a chisel's face, checked when on.
+    private func updateChiselOption() {
+        let on = prefs[.marker]?.chisel ?? false
+        chiselButton.configuration?.image = SidebarIcons.chisel(on: on)
+        chiselButton.configuration?.baseForegroundColor = on ? UIColor.tintColor : UIColor.secondaryLabel
+        chiselButton.accessibilityValue = on ? "On" : "Off"
+    }
+
+    private func toggleChisel() {
+        guard var p = prefs[.marker] else { return }
+        p.chisel.toggle()
+        prefs[.marker] = p
+        updateChiselOption()
+        pushTool()
+    }
+
     private func toggleSoluble() {
         guard var p = prefs[.pencil] else { return }
         p.soluble.toggle()
@@ -1456,54 +1456,17 @@ final class CanvasViewController: UIViewController {
         pushTool()
     }
 
-    private func updateSpongeOptions() {
-        guard let p = prefs[.sponge] else { return }
-        let i = min(max(Int(p.shape.rounded()), 0), Self.spongeShapes.count - 1)
-        shapeButton.configuration?.title = Self.spongeShapes[i].name
-        shapeButton.configuration?.image = UIImage(systemName: Self.spongeShapes[i].symbol)
-        shapeButton.accessibilityValue = Self.spongeShapes[i].name
-        shapeButton.menu = UIMenu(title: "Sponge Shape", children: Self.spongeShapes.enumerated().map { j, s in
-            UIAction(title: s.name, image: UIImage(systemName: s.symbol), state: j == i ? .on : .off) { [weak self] _ in
-                self?.setSpongeShape(Float(j))
-            }
-        })
-        let kept = p.keptSeed != nil
-        keepPatternButton.configuration?.title = "Keep pattern"
-        keepPatternButton.configuration?.image = UIImage(systemName: kept ? "pin.fill" : "pin")
-        keepPatternButton.configuration?.baseForegroundColor = kept ? UIColor.tintColor : UIColor.secondaryLabel
-        keepPatternButton.accessibilityValue = kept ? "On" : "Off"
-    }
-
-    private func setSpongeShape(_ shape: Float) {
-        guard var p = prefs[.sponge] else { return }
-        p.shape = shape
-        prefs[.sponge] = p
-        updateSpongeOptions()
-        pushTool()
-    }
-
-    /// On: every press after this one has the last press's face and outline
-    /// (a fresh one if the sponge has not been used yet). Off: new each press.
-    private func toggleKeepPattern() {
-        guard var p = prefs[.sponge] else { return }
-        p.keptSeed = p.keptSeed == nil ? (renderer?.lastSpongeSeed ?? Float.random(in: 0..<1)) : nil
-        prefs[.sponge] = p
-        updateSpongeOptions()
-        pushTool()
-    }
-
     // MARK: - Presets
 
     /// A tool's current settings as a preset.
     private func preset(of kind: ToolKind) -> ToolPreset? {
         guard let p = prefs[kind] else { return nil }
-        let sponge = kind == .sponge
         return ToolPreset(tool: kind.rawValue, radius: p.radius, load: p.load, water: p.water,
                           presence: p.presence, paintDensity: p.paintDensity,
                           color: ToolPreset.components(of: p.color),
-                          shape: sponge ? p.shape : nil, patternSeed: sponge ? p.keptSeed : nil,
                           soluble: kind == .pencil ? p.soluble : nil,
-                          hardness: kind == .pencil ? p.hardness : nil)
+                          hardness: kind == .pencil ? p.hardness : nil,
+                          chisel: kind == .marker ? p.chisel : nil)
     }
 
     private func savePreset() {
@@ -1518,6 +1481,7 @@ final class CanvasViewController: UIViewController {
     /// Takes up a preset (or a recent brush): its brush with its settings,
     /// which fold away under the brush's picture, leaving its presets.
     private func applyPreset(_ preset: ToolPreset) {
+        guard prefs[preset.kind] != nil else { return }
         setPrefs(from: preset)
         optionsCollapsed = true
         selectTool(preset.kind)
@@ -1532,10 +1496,7 @@ final class CanvasViewController: UIViewController {
         p.water = preset.water
         p.presence = preset.presence
         p.paintDensity = preset.paintDensity
-        if kind == .sponge {
-            p.shape = preset.shape ?? 0
-            p.keptSeed = preset.patternSeed
-        }
+        if kind == .marker { p.chisel = preset.chisel ?? false }
         if kind == .pencil {
             p.soluble = preset.soluble ?? false
             p.hardness = PencilGrade.snapped(preset.hardness ?? PencilGrade.defaultHardness)
@@ -1611,7 +1572,7 @@ final class CanvasViewController: UIViewController {
                 let c = preset.color + [0, 0, 0]
                 config.image = ToolArt.strip(ToolArt.name(kind, index: pick.index), width: Self.sidebarWidth,
                                              tipInset: Self.tipIn,
-                                             color: kind == .sponge ? nil : SIMD3<Float>(c[0], c[1], c[2]),
+                                             color: SIMD3<Float>(c[0], c[1], c[2]),
                                              flipped: false, scale: pick.scale, look: ToolArt.Look.of(preset))?
                     .withRenderingMode(.alwaysOriginal)
                 config.contentInsets = .zero
@@ -1700,7 +1661,7 @@ final class CanvasViewController: UIViewController {
         updateToolPalette()
         guard let p = prefs[kind] else { return }
         sizeScrub.value = BrushSize.value(ofRadius: p.radius, kind)
-        loadScrub.title = kind == .oil ? "Paint" : kind == .sponge ? "Absorb" : kind == .ink ? "Ink"
+        loadScrub.title = kind == .oil ? "Paint" : kind == .ink ? "Ink"
             : kind == .marker ? "Age" : "Load"
         loadScrub.accessibilityHint = kind == .ink
             ? "Slide up for a full, wet brush, down for a drier one whose hairs show."
@@ -1718,13 +1679,11 @@ final class CanvasViewController: UIViewController {
         sizeScrub.isHidden = !brush
         gradeScrub.isHidden = kind != .pencil
         loadScrub.isHidden = !brush || kind == .pencil
-        densityScrub.title = kind == .sponge ? "Softness" : "Density"
-        densityScrub.isHidden = kind != .oil && kind != .sponge
-        shapeButton.isHidden = kind != .sponge
-        keepPatternButton.isHidden = kind != .sponge
-        updateSpongeOptions()
+        densityScrub.isHidden = kind != .oil
         solubleButton.isHidden = kind != .pencil
         updateSolubleOption()
+        chiselButton.isHidden = kind != .marker
+        updateChiselOption()
         dryTimeScrub.isHidden = kind != .ink
         dryButton.isHidden = kind != .ink
         stampScrub.isHidden = brush
@@ -2514,6 +2473,36 @@ final class CanvasViewController: UIViewController {
 
     override var canBecomeFirstResponder: Bool { true }
 
+    // Shift on a hardware keyboard, kept for turning in 45° steps
+    // (TurnSnap), for any touch whose event doesn't carry it.
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        noteShift(presses, event: event, down: true)
+        super.pressesBegan(presses, with: event)
+    }
+
+    override func pressesChanged(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        noteShift(presses, event: event, down: true)
+        super.pressesChanged(presses, with: event)
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        noteShift(presses, event: event, down: false)
+        super.pressesEnded(presses, with: event)
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        noteShift(presses, event: event, down: false)
+        super.pressesCancelled(presses, with: event)
+    }
+
+    private func noteShift(_ presses: Set<UIPress>, event: UIPressesEvent?, down: Bool) {
+        if let e = event { TurnSnap.shiftHeld = e.modifierFlags.contains(.shift) }
+        for p in presses {
+            guard let code = p.key?.keyCode else { continue }
+            if code == .keyboardLeftShift || code == .keyboardRightShift { TurnSnap.shiftHeld = down }
+        }
+    }
+
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         if action == #selector(paste(_:)) {
             return editsEnabled && canvasShowing && UIPasteboard.general.hasImages
@@ -2570,14 +2559,14 @@ final class CanvasViewController: UIViewController {
         guard let p = prefs[currentTool] else { return }
         // The ink brush's one setting, Ink, sets its load, water and hairs.
         let ink = currentTool == .ink
-        var t = ToolState(kind: currentTool, radius: p.radius, load: ink ? InkAmount.load(p.load) : p.load,
+        let t = ToolState(kind: currentTool, radius: p.radius, load: ink ? InkAmount.load(p.load) : p.load,
                           water: ink ? InkAmount.water(p.load) : p.water,
                           presence: ink ? InkAmount.presence(p.load) : p.presence, paintDensity: p.paintDensity,
-                          color: Self.linear(p.color), shape: p.shape,
+                          color: Self.linear(p.color),
                           soluble: currentTool == .pencil && p.soluble,
                           erase: erasing && Self.eraseSymbols[currentTool] != nil,
-                          hardness: currentTool == .pencil ? p.hardness : nil)
-        t.keptSeed = currentTool == .sponge ? p.keptSeed : nil
+                          hardness: currentTool == .pencil ? p.hardness : nil,
+                          chisel: currentTool == .marker && p.chisel)
         renderer?.tool = t
         // The tool's picture follows its size and colour.
         refreshToolArt()
@@ -3089,6 +3078,8 @@ final class CanvasViewController: UIViewController {
     }
 
     @objc private func appWillPause() {
+        // A Shift let go while away isn't seen.
+        TurnSnap.shiftHeld = false
         autosave(force: true)
         library.flush()
         // The canvas is read back from the GPU first; finish in the background.
@@ -3292,6 +3283,45 @@ final class CanvasViewController: UIViewController {
             view.setNeedsLayout()
         }
         layersPanel?.reload()
+    }
+
+    /// A stroke on a text or image layer, which isn't drawn on: the colour
+    /// groups button turns red and says so for a moment, with a warning
+    /// tap. The stroke is felt and refused, not lost without a word.
+    private var blockedFlash: DispatchWorkItem?
+
+    private func warnBlockedStroke() {
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        let message = openPictureLayer?.isTextLayer == true ? "Text layer: can't draw here"
+            : "Image layer: can't draw here"
+        UIAccessibility.post(notification: .announcement, argument: message)
+        guard !layersButton.isHidden else { return }
+        blockedFlash?.cancel()
+        UIView.transition(with: layersButton, duration: 0.12, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+            var config = self.layersButton.configuration
+            config?.baseBackgroundColor = .systemRed
+            config?.title = message
+            config?.image = UIImage(systemName: "exclamationmark.triangle.fill")?
+                .withTintColor(.white, renderingMode: .alwaysOriginal)
+            self.layersButton.configuration = config
+        }
+        let shake = CAKeyframeAnimation(keyPath: "transform.translation.x")
+        shake.values = [0, -6, 6, -4, 4, -2, 0]
+        shake.duration = 0.35
+        layersButton.layer.add(shake, forKey: "blocked")
+        let restore = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.blockedFlash = nil
+            UIView.transition(with: self.layersButton, duration: 0.3,
+                              options: [.transitionCrossDissolve, .allowUserInteraction]) {
+                var config = self.layersButton.configuration
+                config?.baseBackgroundColor = UIColor(white: 0.3, alpha: 1)
+                self.layersButton.configuration = config
+                self.refreshLayersButton()
+            }
+        }
+        blockedFlash = restore
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4, execute: restore)
     }
 
     @objc private func layersTapped() {

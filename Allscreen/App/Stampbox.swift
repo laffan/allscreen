@@ -9,7 +9,7 @@
 // StampOverlay is the stamp over the canvas while the tool is selected,
 // in the guides' blue: drag it, turn it (two fingers, or its knob), and
 // tap it to print it in the current colour (see Renderer.printStamp and
-// carnet::stampPrint for the print itself).
+// carnet::stampCover for the print itself).
 
 import UIKit
 
@@ -916,7 +916,8 @@ final class StampPad: UIView {
             return
         }
         if shape == .cut {
-            for c in event?.coalescedTouches(for: t) ?? [t] { moveCut(to: c.location(in: self)) }
+            let shift = TurnSnap.shift(event)
+            for c in event?.coalescedTouches(for: t) ?? [t] { moveCut(to: c.location(in: self), shift: shift) }
             return
         }
         if let a = shapeStart {
@@ -1389,7 +1390,7 @@ final class StampPad: UIView {
         }
     }
 
-    private func moveCut(to p: CGPoint) {
+    private func moveCut(to p: CGPoint, shift: Bool = false) {
         if hypot(p.x - dragStart.x, p.y - dragStart.y) > 4 { dragMoved = true }
         switch drag {
         case .lasso?:
@@ -1404,7 +1405,7 @@ final class StampPad: UIView {
             drawFloating()
         case .turn(let start, let from)?:
             guard var f = floating else { return }
-            f.angle = Self.held(start + atan2(p.y - f.center.y, p.x - f.center.x) - from)
+            f.angle = TurnSnap.held(start + atan2(p.y - f.center.y, p.x - f.center.x) - from, shift: shift)
             floating = f
             drawFloating()
         case nil:
@@ -1433,13 +1434,6 @@ final class StampPad: UIView {
         case nil:
             break
         }
-    }
-
-    /// Holds at each 45° within 3°.
-    private static func held(_ a: CGFloat) -> CGFloat {
-        let step = CGFloat.pi / 4
-        let near = (a / step).rounded() * step
-        return abs(a - near) < 3 * .pi / 180 ? near : a
     }
 
     /// The part inside `polygon` (points) comes off the face and floats.
@@ -1847,9 +1841,7 @@ final class StampOverlay: UIView, UIGestureRecognizerDelegate {
             }
         case .changed, .ended:
             if let t = turning, let c = stampCenter {
-                var a = t.start + atan2(p.y - c.y, p.x - c.x) - t.from
-                a = Self.held(a)
-                angle = a
+                angle = TurnSnap.held(t.start + atan2(p.y - c.y, p.x - c.x) - t.from, shift: TurnSnap.shift(g))
                 showAngle()
             } else if let o = dragOffset {
                 stampCenter = clamped(CGPoint(x: p.x + o.x, y: p.y + o.y))
@@ -1865,13 +1857,6 @@ final class StampOverlay: UIView, UIGestureRecognizerDelegate {
         turning = nil
         dragOffset = nil
         angleLabel.isHidden = true
-    }
-
-    /// Holds at each 45° within 3°.
-    private static func held(_ a: CGFloat) -> CGFloat {
-        let step = CGFloat.pi / 4
-        let near = (a / step).rounded() * step
-        return abs(a - near) < 3 * .pi / 180 ? near : a
     }
 
     private func showAngle() {
@@ -1912,7 +1897,7 @@ final class StampOverlay: UIView, UIGestureRecognizerDelegate {
             twoDipped = false
         }
         guard let s = twoStart else { return }
-        let a = Self.held(s.angle + (twist.rotation - s.rotation))
+        let a = TurnSnap.held(s.angle + (twist.rotation - s.rotation), shift: TurnSnap.shift(twist) || TurnSnap.shift(g))
         let turn = a - s.angle
         let d = CGPoint(x: s.center.x - s.centroid.x, y: s.center.y - s.centroid.y)
         let rd = CGPoint(x: d.x * cos(turn) - d.y * sin(turn), y: d.x * sin(turn) + d.y * cos(turn))

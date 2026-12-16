@@ -235,6 +235,10 @@ public struct UIKeyModifierFlags: OptionSet { public let rawValue: Int; public i
   public static let alphaShift = UIKeyModifierFlags(rawValue: 1 << 16); public static let shift = UIKeyModifierFlags(rawValue: 1 << 17)
   public static let control = UIKeyModifierFlags(rawValue: 1 << 18); public static let alternate = UIKeyModifierFlags(rawValue: 1 << 19)
   public static let command = UIKeyModifierFlags(rawValue: 1 << 20); public static let numericPad = UIKeyModifierFlags(rawValue: 1 << 21) }
+public class UIPressesEvent: UIEvent {}
+public enum UIKeyboardHIDUsage: Int { case keyboardLeftShift = 225, keyboardRightShift = 229, keyboardA = 4 }
+public class UIKey: NSObject { public var keyCode: UIKeyboardHIDUsage { .keyboardA }; public var modifierFlags: UIKeyModifierFlags { [] } }
+public class UIPress: NSObject { public var key: UIKey? { nil } }
 public class UIEvent: NSObject {
   public enum EventType: Int { case touches, motion, remoteControl, presses, scroll, hover, transform }
   public struct ButtonMask: OptionSet { public let rawValue: Int; public init(rawValue: Int) { self.rawValue = rawValue }
@@ -291,6 +295,10 @@ open class UIResponder: NSObject {
   open func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {}
   open func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {}
   open func touchesEstimatedPropertiesUpdated(_ touches: Set<UITouch>) {}
+  open func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {}
+  open func pressesChanged(_ presses: Set<UIPress>, with event: UIPressesEvent?) {}
+  open func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {}
+  open func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {}
   open var next: UIResponder? { nil }; open var canBecomeFirstResponder: Bool { false }; open var canResignFirstResponder: Bool { true }
   open var isFirstResponder: Bool { false }
   @discardableResult open func becomeFirstResponder() -> Bool { false }; @discardableResult open func resignFirstResponder() -> Bool { true }

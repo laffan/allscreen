@@ -1263,21 +1263,12 @@ void Engine::stamp(const Tex4& face, const CarnetStampUniforms& S)
             float2 px = f2(carnet::length(S.axisX), carnet::length(S.axisY)) / S.size * 0.25f;
             float fc = 0.25f * (sampleZero(uv + f2(-px.x, -px.y)) + sampleZero(uv + f2(px.x, -px.y))
                               + sampleZero(uv + f2(-px.x, px.y)) + sampleZero(uv + f2(px.x, px.y)));
-            float2 r = f2(2.5f, 2.5f) * S.faceScale / S.size;
-            float nearF = 0.0f;
-            for (int k = 0; k < 8; ++k) {
-                float a = float(k) * 0.785398f;
-                nearF += sampleZero(uv + f2(std::cos(a) * r.x, std::sin(a) * r.y));
-            }
-            nearF = 0.5f * fc + 0.5f * nearF / 8.0f;
-            if (fc <= 0.0f && nearF <= 0.0f) continue;
-            float4 pa = paper.read(x, y);
-            carnet::StampInk ink = carnet::stampPrint(fc, nearF, uv, cp / S.refScale, pa.x, U.surface.tooth,
-                                                    S.ink, S.tilt, S.seed);
-            if (ink.cover <= 0.0f) continue;
-            float k = ink.cover * ink.strength;
+            float m = carnet::stampCover(fc);
+            if (m <= 0.0f) continue;
             float4 st = stain.read(x, y);
-            stain.write(carnet::roundHalf(f4(st.x + S.density.x * k, st.y + S.density.y * k,
-                                            st.z + S.density.z * k, st.w + S.density.w * k)), x, y);
+            float3 od = carnet::markerPrintDensity(f3(S.density.x, S.density.y, S.density.z), m);
+            if (od.x <= st.x && od.y <= st.y && od.z <= st.z) continue;
+            stain.write(carnet::roundHalf(f4(std::max(st.x, od.x), std::max(st.y, od.y),
+                                            std::max(st.z, od.z), st.w)), x, y);
         }
 }
