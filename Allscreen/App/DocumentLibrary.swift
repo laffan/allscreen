@@ -237,9 +237,17 @@ final class DocumentLibrary {
         let target = url(id, "jpg")
         queue.async {
             try? jpeg.write(to: target, options: .atomic)
-            if let done = done { DispatchQueue.main.async(execute: done) }
+            DispatchQueue.main.async {
+                self.thumbnailWritten[id] = Date()
+                done?()
+            }
         }
     }
+
+    /// When each thumbnail was last written (this run; main thread), so a
+    /// thumbnail kept for showing is read again once it is newer, even
+    /// when its project's date has not moved (a cropped copy's).
+    private(set) var thumbnailWritten: [UUID: Date] = [:]
 
     /// A new, empty layer of a layered scrap, its drawing saved: `doc`
     /// (made by the renderer, of the scrap's size) goes in `slot`.
@@ -521,7 +529,10 @@ final class DocumentLibrary {
             guard let image = Self.image(bgra: bgra, width: width, height: height),
                   let jpeg = UIImage(cgImage: image).jpegData(compressionQuality: 0.8) else { return }
             try? jpeg.write(to: target, options: .atomic)
-            if let done = done { DispatchQueue.main.async(execute: done) }
+            DispatchQueue.main.async {
+                self.thumbnailWritten[id] = Date()
+                done?()
+            }
         }
     }
 
@@ -861,6 +872,8 @@ final class DocumentLibrary {
                     self.entries[i].width = crop.width
                     self.entries[i].height = crop.height
                     self.entries[i].modified = s.modified
+                    // The grid's list, with the new shape.
+                    self.rebuildItems()
                     let entry = self.entries[i], target = self.url(id, "json")
                     self.queue.async {
                         if let data = try? JSONEncoder().encode(entry) { try? data.write(to: target, options: .atomic) }

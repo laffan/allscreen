@@ -201,6 +201,26 @@ static void clipped_layer(void) {
             const uint8_t *a = r.layers[1].rgba;
             CHECK(a[3] == 255 && a[7] == 255 && a[11] == 0 && a[15] == 0);
             CHECK(r.layers[1].clipping == 0);
+            CHECK(r.layers[0].opacity == 255);
+        } else {
+            CHECK(0);
+        }
+        psd_free(&r);
+    }
+    psd_free_bytes(bytes);
+    // The base as a mask (fill opacity 0): it reads back at opacity 0,
+    // its alpha still clipping the layer over it.
+    d.layers[0].maskOnly = 1;
+    bytes = psd_write(&d, &n);
+    CHECK(bytes != NULL);
+    ok = bytes && psd_read(bytes, n, &r, err, sizeof err);
+    CHECK(ok);
+    if (ok) {
+        CHECK(r.layerCount == 2);
+        if (r.layerCount == 2 && r.layers[1].rgba && r.layers[1].width == 4) {
+            const uint8_t *a = r.layers[1].rgba;
+            CHECK(a[3] == 255 && a[7] == 255 && a[11] == 0 && a[15] == 0);
+            CHECK(r.layers[0].opacity == 0 && r.layers[1].opacity == 255);
         } else {
             CHECK(0);
         }

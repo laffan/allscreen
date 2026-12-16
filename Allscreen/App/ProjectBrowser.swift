@@ -190,10 +190,13 @@ final class ProjectBrowserViewController: UIViewController, UICollectionViewData
         }
     }
 
+    /// A project's thumbnail, read again once the project or the
+    /// thumbnail itself is newer than the one kept.
     private func thumbnail(_ e: DocumentLibrary.Entry) -> UIImage? {
-        if let t = thumbs[e.id], t.0 >= e.modified { return t.1 }
+        let stamp = max(e.modified, library.thumbnailWritten[e.id] ?? .distantPast)
+        if let t = thumbs[e.id], t.0 >= stamp { return t.1 }
         guard let image = library.thumbnail(e.id) else { return nil }
-        thumbs[e.id] = (e.modified, image)
+        thumbs[e.id] = (stamp, image)
         return image
     }
 

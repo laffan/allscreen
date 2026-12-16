@@ -16,7 +16,8 @@ import UniformTypeIdentifiers
 /// Over the canvas while text is set: a text view where the text sits on
 /// the canvas, at the canvas's zoom and turn, in its group's color,
 /// outlined; a bar with Text Options, Cancel and Done. A tap off the text
-/// is Done.
+/// is Done. While its lines wrap, handles on the box's sides drag the
+/// width they wrap at.
 final class TextEditorOverlay: UIView, UITextViewDelegate {
     /// Done (or a tap off the text): the text as set.
     var onDone: ((TextLayer) -> Void)?
@@ -25,6 +26,9 @@ final class TextEditorOverlay: UIView, UITextViewDelegate {
     var onOptions: ((UIView) -> Void)?
     /// A canvas point (canvas pixels) where the canvas view shows it.
     var mapping: ((SIMD2<Float>) -> CGPoint)?
+    /// The page's width, canvas pixels: text typed or pasted on past
+    /// twice it wraps at it (TextLayers.runsOffPage).
+    var pageWidth: Float = 0
 
     /// The text as set so far (nil when not setting text).
     private(set) var text: TextLayer?
@@ -38,6 +42,11 @@ final class TextEditorOverlay: UIView, UITextViewDelegate {
     private let optionsButton = UIButton(type: .system)
     private let cancelButton = UIButton(type: .system)
     private let doneButton = UIButton(type: .system)
+    /// The box's left and right sides while lines wrap: dragged, the
+    /// width they wrap at.
+    private let wrapHandles = [UIView(), UIView()]
+    /// The text as a wrap handle's drag began.
+    private var wrapDragStart: TextLayer?
     /// Done was pressed: the text stays on screen, still, until its
     /// picture is under it (end()).
     private var frozen = false
@@ -64,6 +73,22 @@ final class TextEditorOverlay: UIView, UITextViewDelegate {
         textView.delegate = self
         box.addSubview(textView)
         addSubview(box)
+        for (i, handle) in wrapHandles.enumerated() {
+            handle.frame = CGRect(x: 0, y: 0, width: 36, height: 52)
+            handle.isHidden = true
+            handle.tag = i
+            let pill = UIView(frame: CGRect(x: 13, y: 12, width: 10, height: 28))
+            pill.backgroundColor = .white
+            pill.layer.cornerRadius = 5
+            pill.layer.borderColor = UIColor.systemBlue.cgColor
+            pill.layer.borderWidth = 1.5
+            pill.isUserInteractionEnabled = false
+            handle.addSubview(pill)
+            handle.isAccessibilityElement = true
+            handle.accessibilityLabel = i == 0 ? "Wrap width, left side" : "Wrap width, right side"
+            handle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(wrapHandleDragged(_:))))
+            addSubview(handle)
+        }
 
         func setUp(_ b: UIButton, symbol: String?, title: String?, label: String, filled: Bool = false) {
             var c = filled ? UIButton.Configuration.filled() : UIButton.Configuration.plain()
@@ -182,6 +207,38 @@ final class TextEditorOverlay: UIView, UITextViewDelegate {
         textView.textContainer.size = CGSize(width: t.wrap == nil ? w + 0.5 : w, height: .greatestFiniteMagnitude)
         outline.path = UIBezierPath(rect: box.bounds.insetBy(dx: -4, dy: -4)).cgPath
         outline.frame = box.bounds
+        for (i, handle) in wrapHandles.enumerated() {
+            handle.isHidden = t.wrap == nil || frozen
+            handle.transform = .identity
+            handle.center = box.convert(CGPoint(x: i == 0 ? -4 : w + 4, y: h / 2), to: self)
+            handle.transform = CGAffineTransform(rotationAngle: angle)
+        }
+    }
+
+    /// A wrap handle dragged: lines wrap at the box's new width, its
+    /// other side and its top staying put.
+    @objc private func wrapHandleDragged(_ g: UIPanGestureRecognizer) {
+        guard isEditing, let handle = g.view else { return }
+        switch g.state {
+        case .began:
+            wrapDragStart = text
+        case .changed, .ended:
+            guard let start = wrapDragStart, start.wrap != nil, var now = text else { return }
+            let scale = max(k * CGFloat(start.placement.scale), 0.0001)
+            // The drag along the box's width, in the text's own pixels.
+            let d = g.translation(in: self)
+            let angle = atan2(box.transform.b, box.transform.a)
+            let along = Float((d.x * cos(angle) + d.y * sin(angle)) / scale)
+            let left = handle.tag == 0
+            let typed = now.text
+            now = TextLayers.rewrapped(start, width: start.boxSize.x + (left ? -along : along), keepingLeft: !left)
+            now.text = typed
+            text = now
+            refresh()
+            if g.state == .ended { wrapDragStart = nil }
+        default:
+            wrapDragStart = nil
+        }
     }
 
     private func attributes() -> [NSAttributedString.Key: Any] {
@@ -191,8 +248,13 @@ final class TextEditorOverlay: UIView, UITextViewDelegate {
 
     func textViewDidChange(_ textView: UITextView) {
         guard var t = text else { return }
+        // (Text already that wide, its wrapping turned off, stays so.)
+        let wasOff = TextLayers.runsOffPage(t, pageWidth: pageWidth)
         t.text = textView.text ?? ""
-        text = TextLayers.remeasured(t)
+        t = TextLayers.remeasured(t)
+        // A paragraph or two pasted in wraps at the page's width.
+        if !wasOff, TextLayers.runsOffPage(t, pageWidth: pageWidth) { t = TextLayers.wrapped(t, pageWidth: pageWidth) }
+        text = t
         refresh()
     }
 
@@ -205,6 +267,7 @@ final class TextEditorOverlay: UIView, UITextViewDelegate {
         let p = g.location(in: box)
         if box.bounds.insetBy(dx: -12, dy: -12).contains(p) { return }
         if tray.frame.contains(g.location(in: self)) { return }
+        if wrapHandles.contains(where: { !$0.isHidden && $0.frame.contains(g.location(in: self)) }) { return }
         done()
     }
 
@@ -237,6 +300,7 @@ final class TextEditorOverlay: UIView, UITextViewDelegate {
         textView.selectedRange = NSRange(location: 0, length: 0)
         tray.isHidden = true
         outline.isHidden = true
+        for handle in wrapHandles { handle.isHidden = true }
         isUserInteractionEnabled = false
     }
 
@@ -246,6 +310,8 @@ final class TextEditorOverlay: UIView, UITextViewDelegate {
         text = nil
         frozen = false
         isHidden = true
+        wrapDragStart = nil
+        for handle in wrapHandles { handle.isHidden = true }
         textView.attributedText = nil
     }
 }
@@ -259,6 +325,8 @@ final class TextOptionsViewController: UITableViewController {
     private var text: TextLayer
     private let dpi: Float
     private let units: PrintUnits
+    /// The page's width, canvas pixels: what Wrap Lines wraps at first.
+    private let pageWidth: Float
 
     private let sizeField = UITextField()
     private let sizeStepper = UIStepper()
@@ -274,10 +342,11 @@ final class TextOptionsViewController: UITableViewController {
     private let wrapSwitch = UISwitch()
     private let widthField = UITextField()
 
-    init(text: TextLayer, dpi: Float, units: PrintUnits) {
+    init(text: TextLayer, dpi: Float, units: PrintUnits, pageWidth: Float) {
         self.text = text
         self.dpi = dpi
         self.units = units
+        self.pageWidth = pageWidth
         super.init(style: .insetGrouped)
         title = "Text Options"
         preferredContentSize = CGSize(width: 360, height: 470)
@@ -365,6 +434,7 @@ final class TextOptionsViewController: UITableViewController {
     }
 
     private static func number(_ v: Float) -> String {
+        guard v.isFinite, abs(v) < 1e9 else { return "" }
         let r = (v * 100).rounded() / 100
         return r == r.rounded() ? "\(Int(r))" : String(format: "%g", r)
     }
@@ -386,18 +456,26 @@ final class TextOptionsViewController: UITableViewController {
 
     private func wrapToggled() {
         if wrapSwitch.isOn {
-            // As wide as the text is now.
-            text.wrap = max(text.boxSize.x, text.size)
+            // As wide as the page, the box across it; its sides' handles
+            // (or Width) change that.
+            text = TextLayers.wrapped(text, pageWidth: pageWidth > 0 ? pageWidth : text.boxSize.x)
         } else {
             text.wrap = nil
         }
         changed()
-        tableView.reloadSections(IndexSet(integer: 2), with: .automatic)
+        // The Width row comes and goes (the switch's own row stays).
+        let width = IndexPath(row: 1, section: 2)
+        let shown = tableView.numberOfRows(inSection: 2) == 2
+        if text.wrap != nil, !shown {
+            tableView.insertRows(at: [width], with: .automatic)
+        } else if text.wrap == nil, shown {
+            tableView.deleteRows(at: [width], with: .automatic)
+        }
     }
 
     private func widthTyped() {
         if let v = Self.parse(widthField.text) {
-            text.wrap = max(v / units.perInch * dpi, text.size)
+            text.wrap = min(max(v / units.perInch * dpi, text.size), TextLayers.widestLine)
             changed()
         } else {
             showValues()

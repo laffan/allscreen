@@ -269,7 +269,9 @@ typedef struct {
                                // to x1, y1 (canvas pixels)
     simd_float4 layerClipParams; // x = 1: the open layer is clipped; y = how much of it shows where
                                  // the clipping layer has no ink (0.3 on screen, 0 in a picture)
-} CarnetUniforms;            // 384 bytes
+    simd_float4 patternSlide; // k_composite, a pattern layer: xy = canvas pixels its tile is shown
+                              // slid by with its design (read back by xy), while its frame is dragged
+} CarnetUniforms;            // 400 bytes
 
 // ---------------------------------------------------------------------------
 // Uniforms for drawing the composited canvas into the view.

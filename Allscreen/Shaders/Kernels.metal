@@ -1348,6 +1348,8 @@ static inline float printCoverageAt(uint2 c,
 
 // The same at canvas pixel p for a pattern layer: what its tile shows there
 // (U.patternRect; the canvas outside the tile holds no marks of its own).
+// While its frame is dragged with its design, the tile's marks are read
+// from where they lie, U.patternSlide.xy back.
 static inline float patternCoverageAt(int2 p, constant CarnetUniforms& U,
                                       texture2d<float, access::read> base,
                                       texture2d<float, access::read> surf,
@@ -1359,6 +1361,7 @@ static inline float patternCoverageAt(int2 p, constant CarnetUniforms& U,
         return printCoverageAt(carnet::toU2(clampToCanvas(p, U)), base, surf, oil, ink, stain);
     }
     float2 q = carnet::toF2(p) + carnet::f2(0.5f, 0.5f);
+    float2 slide = U.patternSlide.xy;
     if (int(U.patternParams.x) == CARNET_REPEAT_RADIAL) {
         // Copies may overlap: the darkest shows.
         float cov = 0.0f;
@@ -1366,13 +1369,13 @@ static inline float patternCoverageAt(int2 p, constant CarnetUniforms& U,
         for (int k = 0; k < n; k++) {
             float2 s = carnet::patternTurnBack(q, U.patternParams, k);
             if (!carnet::patternInside(s, U.patternRect)) continue;
-            int2 sp = carnet::i2(int(floor(s.x)), int(floor(s.y)));
+            int2 sp = carnet::i2(int(floor(s.x - slide.x)), int(floor(s.y - slide.y)));
             cov = max(cov, printCoverageAt(carnet::toU2(clampToCanvas(sp, U)), base, surf, oil, ink, stain));
         }
         return cov;
     }
     float2 s = carnet::patternSource(q, U.patternRect, U.patternParams);
-    int2 sp = carnet::i2(int(floor(s.x)), int(floor(s.y)));
+    int2 sp = carnet::i2(int(floor(s.x - slide.x)), int(floor(s.y - slide.y)));
     return printCoverageAt(carnet::toU2(clampToCanvas(sp, U)), base, surf, oil, ink, stain);
 }
 

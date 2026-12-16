@@ -29,9 +29,11 @@ final class PatternZoneOverlay: UIView, UIGestureRecognizerDelegate {
     var mode: PatternRepeat.Mode = .grid { didSet { if mode != oldValue { setNeedsDisplay() } } }
     var count = 6 { didSet { if count != oldValue { setNeedsDisplay() } } }
     /// The tile as a handle is dragged, and where it is let go (nil: the
-    /// drag was cancelled, the tile stays as it was).
-    var onChange: ((SIMD4<Float>) -> Void)?
-    var onCommit: ((SIMD4<Float>?) -> Void)?
+    /// drag was cancelled, the tile stays as it was). With a slide: the
+    /// tile was dragged whole, and its design goes with it that far
+    /// (canvas pixels).
+    var onChange: ((SIMD4<Float>, SIMD2<Float>?) -> Void)?
+    var onCommit: ((SIMD4<Float>?, SIMD2<Float>?) -> Void)?
     /// Whether a finger outside the tile moves it now (the controller says:
     /// a brush is the tool).
     var movesFromOutside: (() -> Bool)?
@@ -143,19 +145,27 @@ final class PatternZoneOverlay: UIView, UIGestureRecognizerDelegate {
             guard let d = dragging else { return }
             let next = moved(d, to: toCanvas(p))
             tile = next
-            onChange?(next)
+            onChange?(next, slide(d, next))
         case .ended:
             guard let d = dragging else { return }
             dragging = nil
             let next = moved(d, to: toCanvas(p))
             tile = next
-            onCommit?(next)
+            onCommit?(next, slide(d, next))
         default:
             guard let d = dragging else { return }
             dragging = nil
             tile = d.was
-            onCommit?(nil)
+            onCommit?(nil, nil)
         }
+    }
+
+    /// How far a drag of the whole tile has moved it (its design goes
+    /// with it); nil for a handle, which sizes it.
+    private func slide(_ d: (sides: SIMD2<Float>, start: SIMD2<Float>, was: SIMD4<Float>),
+                       _ next: SIMD4<Float>) -> SIMD2<Float>? {
+        guard d.sides == .zero else { return nil }
+        return SIMD2(next.x - d.was.x, next.y - d.was.y)
     }
 
     /// The tile as the drag `d` has it with the finger at `q` (canvas

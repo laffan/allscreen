@@ -31,6 +31,11 @@ open class NSMutableParagraphStyle: NSParagraphStyle {
   public var lineHeightMultiple: CGFloat = 0; public var minimumLineHeight: CGFloat = 0; public var maximumLineHeight: CGFloat = 0
   public var paragraphSpacing: CGFloat = 0; public var paragraphSpacingBefore: CGFloat = 0; public var firstLineHeadIndent: CGFloat = 0
   public var headIndent: CGFloat = 0; public var tailIndent: CGFloat = 0; public var hyphenationFactor: Float = 0 }
+open class NSTextAttachment: NSObject {
+  public init(image: UIImage) { super.init() }
+  open var bounds: CGRect = .zero
+}
+extension NSAttributedString { public convenience init(attachment: NSTextAttachment) { self.init(string: "\u{FFFC}") } }
 extension NSAttributedString.Key {
   public static let font = NSAttributedString.Key("NSFont"); public static let foregroundColor = NSAttributedString.Key("NSColor")
   public static let backgroundColor = NSAttributedString.Key("NSBackgroundColor"); public static let paragraphStyle = NSAttributedString.Key("NSParagraphStyle")

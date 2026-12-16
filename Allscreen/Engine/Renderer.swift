@@ -515,6 +515,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// While the tile's frame is dragged: the pattern shown (where it
     /// stands, moves and all), not yet drawn with.
     private var patternPreview: PatternRepeat?
+    /// While the frame is dragged whole: how far its design shows slid
+    /// with it (canvas pixels; see slidePattern).
+    private var patternSlide = SIMD2<Float>(0, 0)
     /// The pattern in canvas pixels, as the composite reads it and strokes
     /// are drawn into it.
     private(set) var tiling: PatternTiling?
@@ -554,13 +557,15 @@ final class Renderer: NSObject, MTKViewDelegate {
         var version: Date
     }
     private var layerInks: [UUID: LayerInk] = [:]
-    /// Clipping layers (as Photoshop's clipping masks): each clipped
-    /// layer under or over the open one and the layer clipping it, which
-    /// it shows only where that has ink. `openClipBase`: the layer
+    /// Clipping layers (masks): each clipped layer under or over the open
+    /// one and the layer clipping it, which it shows only where that has
+    /// ink; a layer clipping others is not drawn itself (but at 30% when
+    /// it is the open layer, `openMask`). `openClipBase`: the layer
     /// clipping the open one, which shows at 30% where that has no ink.
     private var layerClips: [UUID: UUID] = [:]
     private var openClipBase: UUID?
     private var openClipLayer: UUID?
+    private var openMask: UUID?
     private var layerClipPipeline: MTLRenderPipelineState?
     /// What lies under and over the open layer (nil: it is on its own),
     /// laid at the next refresh when changed.
@@ -881,14 +886,30 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// `under` and `over`); `openClip`: the layer clipping the open one.
     /// An open layer among `under` (a picture layer, drawn from its ink)
     /// that is clipped shows at 30% where its clipping layer has no ink.
+    /// A layer clipping others is a mask, not drawn itself, unless it is
+    /// open (`openMask`): then it shows at 30% (the caller gives the open
+    /// canvas that opacity), and its ink is taken again as it changes so
+    /// the layers clipped to it follow (refreshOpenMask).
     func showLayers(under: [LayerRun], over: [LayerRun], opacity: Float, clips: [UUID: UUID] = [:],
-                    openClip: (layer: UUID, base: UUID)? = nil) {
+                    openClip: (layer: UUID, base: UUID)? = nil, openMask: UUID? = nil) {
         layerRuns = (under, over)
         layerOpacity = min(max(opacity, 0), 1)
         layerClips = clips
         openClipBase = openClip?.base
         openClipLayer = openClip?.layer
+        self.openMask = openMask
         layerRunsChanged = true
+    }
+
+    /// The open layer, when it is a mask for layers kept here: its ink is
+    /// taken again once it has changed (between strokes, not mid-stroke),
+    /// so the layers clipped to it show where it now has ink.
+    private func refreshOpenMask() {
+        guard let id = openMask, layerRuns != nil, replay == nil, !strokes.isActive, !strokes.hasPendingDabs,
+              !hasPendingLoad, piece == nil, document.id == id else { return }
+        let version = document.modified
+        if let kept = layerInks[id], kept.version >= version { return }
+        takeLayerInk(id, version: version)
     }
 
     /// The canvas is a drawing on its own again.
@@ -1064,9 +1085,11 @@ final class Renderer: NSObject, MTKViewDelegate {
             e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
         // Clipped layers first: each one's ink where the layer clipping it
-        // has ink (none where that has none, or isn't kept yet).
+        // has ink (none where that has none, or isn't kept yet). The
+        // layers clipping them are masks, not drawn (the open one at 30%).
         var clippedInks: [UUID: (texture: MTLTexture, origin: SIMD2<Int>)] = [:]
         var clippedAway = Set<UUID>()
+        let masks = Set(layerClips.values)
         if !layerClips.isEmpty, let clipPipe = layerClipPipeline {
             for l in (runs.under + runs.over).flatMap({ $0.layers }) {
                 guard let b = layerClips[l.id] else { continue }
@@ -1101,9 +1124,10 @@ final class Renderer: NSObject, MTKViewDelegate {
             for run in list where run.opacity > 0 {
                 let inks: [(texture: MTLTexture, origin: SIMD2<Int>, opacity: Float)] = run.layers.compactMap { l in
                     guard l.opacity > 0, !clippedAway.contains(l.id) else { return nil }
+                    if masks.contains(l.id) && l.id != openMask { return nil }
                     if let c = clippedInks[l.id] { return (c.texture, c.origin, l.opacity) }
                     guard let k = layerInks[l.id], let tex = k.texture else { return nil }
-                    return (tex, k.origin, l.opacity)
+                    return (tex, k.origin, l.id == openMask ? l.opacity * 0.3 : l.opacity)
                 }
                 if inks.count == 1, let one = inks.first, let e = e {
                     draw(e, one.texture, at: one.origin, color: run.color, opacity: run.opacity * one.opacity)
@@ -1197,6 +1221,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             base = b
         }
         patternPreview = nil
+        patternSlide = .zero
         guard base != document.pattern else { updateTiling(); return }
         document.pattern = base
         document.modified = Date()
@@ -1205,11 +1230,38 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     /// While the tile's frame is dragged: the pattern shows as `current`
-    /// would make it (nil: as it is), without redrawing.
-    func previewPattern(_ current: PatternRepeat?) {
+    /// would make it (nil: as it is), without redrawing. `slide`: the
+    /// frame is dragged whole with its design, which shows moved with it
+    /// by that much (canvas pixels).
+    func previewPattern(_ current: PatternRepeat?, slide: SIMD2<Float> = .zero) {
         patternPreview = current
+        let next = current == nil ? SIMD2<Float>(0, 0) : slide
+        if next != patternSlide { patternSlide = next; needsFullComposite = true }
         updateTiling()
         needsPresent = true
+    }
+
+    /// The tile's frame was dragged whole by `d` (canvas pixels, keeping
+    /// it on the canvas): its design moves with it, as the move tool
+    /// moves the layer (recorded, so Undo puts it back).
+    func slidePattern(by d: SIMD2<Float>) {
+        guard replay == nil, canvasWidth > 0, piece == nil, moveShift == nil else {
+            previewPattern(nil)
+            return
+        }
+        if strokes.isActive { strokeEnded(nil) }
+        // The preview gives way in the refresh that makes the move.
+        patternPreview = nil
+        patternSlide = .zero
+        let step = d.rounded(.toNearestOrAwayFromZero)
+        guard step.x != 0 || step.y != 0 else {
+            updateTiling()
+            needsFullComposite = true
+            needsPresent = true
+            return
+        }
+        document.recordMove(step / document.scale, time: documentTime(CACurrentMediaTime()))
+        enqueue(.move(SIMD2<Int>(Int(step.x), Int(step.y))))
     }
 
     /// `force`: tell onPatternChanged even if it is the same (another
@@ -3569,6 +3621,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private func frame(_ view: MTKView, now: Double, present: Bool, waitForSlot: Bool) {
         let encodeStart = metrics == nil ? 0 : CACurrentMediaTime()
         if replay == nil { strokes.tick(now: now) }
+        refreshOpenMask()
         guard !edits.isEmpty || strokes.hasPendingDabs || needsPresent || needsFullComposite || layerRunsChanged ||
                 inkTiles.isActive || !fastCompositeLater.indices.isEmpty else { return }
 
@@ -4068,6 +4121,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         if let t = tiling {
             u.patternRect = t.rect
             u.patternParams = t.params
+            u.patternSlide = SIMD4<Float>(patternSlide.x, patternSlide.y, 0, 0)
         }
         return u
     }
@@ -4564,7 +4618,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         let layers = transparent ? nil : shownLayers
         if layers != nil {
             u.flags = Int32(CARNET_COMPOSITE_VIEW | CARNET_COMPOSITE_LAYERS)
-            u.layerOpacity = layerOpacity
+            // An open mask doesn't print (it shows at 30% on screen).
+            u.layerOpacity = openMask != nil && openMask == document.id ? 0 : layerOpacity
             // In a picture, it is clipped as it will print.
             clipOpenLayer(&u, outside: 0)
         }

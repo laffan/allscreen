@@ -55,6 +55,9 @@ final class CanvasView: MTKView {
     /// True while the Pencil is down on the canvas (a move-tool touch that
     /// has not moved yet does not count; see Renderer.isMoving).
     var isDrawing: Bool { activeTouch != nil && moveStart == nil }
+    /// The move tool's touch is dragging a picture or text layer (it
+    /// draws nothing: the layer floats and follows it).
+    var isDraggingLayer: Bool { activeTouch != nil && layerDragging }
 
     /// The Pencil marks nothing here (the scratch paper, while the move,
     /// cut or stamp tool is in use).

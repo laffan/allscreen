@@ -347,8 +347,9 @@ final class CanvasViewController: UIViewController {
         textEditor.frame = cv.bounds
         textEditor.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         textEditor.mapping = { [weak self] c in
-            guard let r = self?.renderer, let cv = self?.canvasView else { return .zero }
-            return r.viewPoint(fromCanvasPoint: c, scale: cv.contentScaleFactor)
+            // Text sits in project pixels (as picture layers do).
+            guard let self = self, let r = self.renderer, let cv = self.canvasView else { return .zero }
+            return r.viewPoint(fromCanvasPoint: c * self.canvasPerProjectPixel, scale: cv.contentScaleFactor)
         }
         textEditor.onDone = { [weak self] t in
             self?.finishText(t)
@@ -457,10 +458,11 @@ final class CanvasViewController: UIViewController {
             guard let r = self?.renderer, let cv = self?.canvasView else { return .zero }
             return r.canvasPoint(fromViewPoint: p, scale: cv.contentScaleFactor)
         }
-        patternZone.onChange = { [weak self] tile in self?.patternTileDragged(tile, done: false) }
-        patternZone.onCommit = { [weak self] tile in self?.patternTileDragged(tile, done: true) }
-        // One finger outside the tile moves it where it would slide the
-        // page: a brush is the tool, and the Pencil is not drawing.
+        patternZone.onChange = { [weak self] tile, slide in self?.patternTileDragged(tile, slide: slide, done: false) }
+        patternZone.onCommit = { [weak self] tile, slide in self?.patternTileDragged(tile, slide: slide, done: true) }
+        // One finger outside the tile moves it, with its design, where it
+        // would slide the page: a brush is the tool, and the Pencil is
+        // not drawing.
         patternZone.movesFromOutside = { [weak self] in
             guard let self = self else { return false }
             return !self.moveMode && !self.cutMode && !self.textMode && !self.stampMode && !self.placing
@@ -1807,7 +1809,7 @@ final class CanvasViewController: UIViewController {
             if layerTransform != nil {
                 applyLayerDrag()
             } else {
-                beginLayerTransform { [weak self] in self?.applyLayerDrag() }
+                floatForLayerDrag()
             }
         case .moved:
             layerDrag?.now = p
@@ -1822,6 +1824,22 @@ final class CanvasViewController: UIViewController {
             layerDrag?.ended = true
             applyLayerDrag()
         }
+    }
+
+    /// Floats the open picture or text layer for the move tool's drag.
+    /// Just put down (Move chosen while its frame was up), its picture is
+    /// still being drawn: it floats once that is done, and the drag so far
+    /// is caught up with.
+    private func floatForLayerDrag(tries: Int = 40) {
+        guard layerDrag != nil, layerTransform == nil, let r = renderer else { return }
+        if layerPicturePending != nil || (r.isPlacing && r.pieceIsLayer) {
+            guard tries > 0 else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                self?.floatForLayerDrag(tries: tries - 1)
+            }
+            return
+        }
+        beginLayerTransform { [weak self] in self?.applyLayerDrag() }
     }
 
     private func applyLayerDrag() {
@@ -2072,12 +2090,14 @@ final class CanvasViewController: UIViewController {
             done(false)
             return
         }
-        let size = own * place.scale
+        // Where it sits (project pixels) on this canvas.
+        let k = canvasPerProjectPixel
+        let size = own * place.scale * k, center = place.middle * k
         readInk(id) { [weak self] ink in
             guard let self = self, let r = self.renderer, r.latestDocument.id == id,
                   var stack = self.currentStack, stack.node(id)?.image != nil else { done(false); return }
             guard let ink = ink,
-                  r.placePicture(ink, center: place.middle, size: size, rotation: place.rotation) else {
+                  r.placePicture(ink, center: center, size: size, rotation: place.rotation) else {
                 self.showMessage("Can't Rasterize", "The image could not be drawn onto its layer.")
                 done(false)
                 return
@@ -2133,6 +2153,8 @@ final class CanvasViewController: UIViewController {
         let name = Self.unusedName("Image", in: s)
         let pixels = SIMD2<Float>(Float(width), Float(height))
         let pose = r.fittedPose(size: pixels, atViewPoint: point, scale: scale)
+        // (Canvas pixels; the layer keeps where it sits in project pixels.)
+        let k = canvasPerProjectPixel
         // The layer left is kept as ink, to show under the new one at once.
         keepOpenLayerInk()
         // (As finishing a placement may have changed it.)
@@ -2140,7 +2162,7 @@ final class CanvasViewController: UIViewController {
         let below = stack.slot(of: open.id) ?? LayerSlot(folder: stack.groups.first?.id, index: 0)
         let doc = r.newDocument(scale: docScale, name: name, size: size)
         let layer = ImageLayer(width: width, height: height,
-                               placement: LayerPlacement(center: pose.center, scale: pose.scale, rotation: 0))
+                               placement: LayerPlacement(center: pose.center / k, scale: pose.scale / k, rotation: 0))
         library.addImageLayer(doc, image: layer, original: original, to: stack.id, at: below)
         savedAt[doc.id] = doc.modified
         inkCache = (doc.id, ink)
@@ -2191,15 +2213,18 @@ final class CanvasViewController: UIViewController {
     /// The open picture layer floats in the frame, to be moved, turned or
     /// scaled; Done (or a tap off it) puts it down there.
     private func beginLayerTransform(then ready: (() -> Void)? = nil) {
+        // (The move tool's own drag floats it: that touch isn't drawing.)
         guard let r = renderer, let cv = canvasView, editsEnabled, canvasShowing, !placing, !opening,
-              presentedViewController == nil, !cv.isDrawing, !r.isRedrawing, !r.isPlacing,
+              presentedViewController == nil, !cv.isDrawing || cv.isDraggingLayer, !r.isRedrawing, !r.isPlacing,
               layerTransform == nil, layerPicturePending == nil,
               let node = openPictureLayer, let place = node.placement, let size = node.pictureSize else { return }
         let id = node.id
         readInk(id) { [weak self] ink in
             guard let self = self, let r = self.renderer, !self.placing, !r.isPlacing, self.layerTransform == nil,
                   r.latestDocument.id == id, let ink = ink else { return }
-            guard r.beginLayerPiece(ink, center: place.middle, size: size * place.scale,
+            // Project pixels to this canvas's.
+            let k = self.canvasPerProjectPixel
+            guard r.beginLayerPiece(ink, center: place.middle * k, size: size * place.scale * k,
                                     rotation: place.rotation) else { return }
             self.layerTransform = (id, ink, size)
             self.textSharpAt = 1
@@ -2219,10 +2244,12 @@ final class CanvasViewController: UIViewController {
     private func resharpenTextInFrame() {
         guard let lt = layerTransform, let r = renderer, let t = currentStack?.node(lt.id)?.text,
               let pl = r.layerPiecePlacement else { return }
-        let k = pl.size.x / max(lt.size.x, 1)
+        // (The piece is in canvas pixels, the layer in project pixels.)
+        let ck = canvasPerProjectPixel
+        let k = pl.size.x / max(lt.size.x * ck, 1)
         guard k > 0, abs(k / textSharpAt - 1) > 0.05 else { return }
         textSharpAt = k
-        let placed = TextLayers.placed(t, at: LayerPlacement(center: pl.center, scale: k, rotation: pl.rotation))
+        let placed = TextLayers.placed(t, at: LayerPlacement(center: pl.center / ck, scale: k, rotation: pl.rotation))
         let id = lt.id
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let ink = TextLayers.ink(placed)
@@ -2247,7 +2274,11 @@ final class CanvasViewController: UIViewController {
             applyLayers()
             return
         }
-        let placement = LayerPlacement(center: pl.center, scale: pl.size.x / max(lt.size.x, 1), rotation: pl.rotation)
+        // Where the piece was left (canvas pixels), as the layer keeps it
+        // (project pixels: the canvas can be smaller, to fit this iPad).
+        let ck = canvasPerProjectPixel
+        let placement = LayerPlacement(center: pl.center / ck, scale: pl.size.x / (max(lt.size.x, 1) * ck),
+                                       rotation: pl.rotation)
         layerPicturePending = lt.id
         pieceEnded()
         guard isNew || node.placement != placement else {
@@ -2325,7 +2356,8 @@ final class CanvasViewController: UIViewController {
         guard let r = renderer, let cv = canvasView, editsEnabled, canvasShowing, !placing, !opening,
               presentedViewController == nil, !textEditor.isEditing, textEdit == nil,
               let s = currentStack else { return }
-        let c = r.canvasPoint(fromViewPoint: viewPoint, scale: cv.contentScaleFactor)
+        // In project pixels, where text sits.
+        let c = r.canvasPoint(fromViewPoint: viewPoint, scale: cv.contentScaleFactor) / canvasPerProjectPixel
         if let id = textLayer(at: c, in: s) {
             if id == r.latestDocument.id {
                 beginLayerTransform()
@@ -2385,6 +2417,7 @@ final class CanvasViewController: UIViewController {
         let line = t.size * t.lineHeight
         t.placement = LayerPlacement(center: c + SIMD2<Float>(ax * box.x / 2, box.y / 2 - line / 2), scale: 1, rotation: 0)
         textEdit = (nil, nil)
+        textEditor.pageWidth = Float(s.width)
         textEditor.begin(t, color: groupColor(of: r.latestDocument.id, in: s))
     }
 
@@ -2401,6 +2434,7 @@ final class CanvasViewController: UIViewController {
         textEdit = (id, t)
         textHidden = id
         applyLayers()
+        textEditor.pageWidth = Float(s.width)
         textEditor.begin(t, color: groupColor(of: id, in: s))
     }
 
@@ -2510,7 +2544,8 @@ final class CanvasViewController: UIViewController {
     /// Text Options for the text being set, in a popover from `source`.
     private func showTextOptions(from source: UIView) {
         guard presentedViewController == nil, let t = textEditor.text, let s = currentStack else { return }
-        let options = TextOptionsViewController(text: t, dpi: s.resolution, units: s.printUnits)
+        let options = TextOptionsViewController(text: t, dpi: s.resolution, units: s.printUnits,
+                                                pageWidth: Float(s.width))
         options.onChange = { [weak self] t in self?.textEditor.apply(t) }
         let nav = UINavigationController(rootViewController: options)
         nav.modalPresentationStyle = .popover
@@ -2802,6 +2837,17 @@ final class CanvasViewController: UIViewController {
         overlay.onCancel = { [weak self] in self?.endCrop() }
         overlay.onCrop = { [weak self] crop in self?.confirmCrop(crop) }
         overlay.onNew = { [weak self] crop in self?.cropProject(crop, asCopy: true) }
+        overlay.onEditSize = { [weak self, weak overlay] crop, at in
+            guard let self = self, let overlay = overlay, self.presentedViewController == nil else { return }
+            let sheet = CropSizeViewController(width: crop.width, height: crop.height, pageWidth: s.width,
+                                               pageHeight: s.height, dpi: dpi, units: units)
+            sheet.onSet = { [weak overlay] w, h in overlay?.setSize(width: w, height: h) }
+            sheet.modalPresentationStyle = .popover
+            sheet.popoverPresentationController?.sourceView = overlay
+            sheet.popoverPresentationController?.sourceRect = at
+            sheet.popoverPresentationController?.permittedArrowDirections = [.up, .down]
+            self.present(sheet, animated: true)
+        }
         cv.addSubview(overlay)
         cropOverlay = overlay
         updateCanvasGestures()
@@ -3342,11 +3388,21 @@ final class CanvasViewController: UIViewController {
     }
 
     /// A handle of the tile's frame moved (shown at once), or let go: the
-    /// layer is redrawn with the new tile. nil: put back.
-    private func patternTileDragged(_ tile: SIMD4<Float>?, done: Bool) {
+    /// layer is redrawn with the new tile. nil: put back. With a slide,
+    /// the frame was dragged whole: its design moves with it (as the move
+    /// tool moves the layer).
+    private func patternTileDragged(_ tile: SIMD4<Float>?, slide: SIMD2<Float>?, done: Bool) {
         guard let r = renderer else { return }
         guard let t = tile, let next = currentPattern(tile: t) else {
             r.previewPattern(nil)
+            return
+        }
+        if let d = slide {
+            if done {
+                r.slidePattern(by: d)
+            } else {
+                r.previewPattern(next, slide: d)
+            }
             return
         }
         if done {
@@ -4113,12 +4169,13 @@ final class CanvasViewController: UIViewController {
         // the (empty) canvas, unless it floats in the frame.
         let ownPicture = s.node(doc.id)?.isPictureLayer == true && layerTransform?.id != doc.id
             && layerPicturePending != doc.id && textHidden != doc.id
-        // Clipping layers clip the layers clipped to them, unless open
-        // (then those show whole); a layer clipped to a hidden one shows
-        // nowhere. The open layer, if clipped, shows faintly where its
-        // clipping layer has no ink.
+        // Clipping layers are masks: the layers clipped to them show only
+        // where they have ink, and they don't show themselves, but at 30%
+        // while open (the clipped layers then follow each change to it);
+        // a layer clipped to a hidden one shows nowhere. The open layer,
+        // if clipped, shows faintly where its clipping layer has no ink.
         let clips = s.clipBases
-        let clipping = clips.filter { $0.value != doc.id }
+        let openMask = clips.values.contains(doc.id) ? doc.id : nil
         let openClip = clips[doc.id].flatMap { s.isShown($0) ? (layer: doc.id, base: $0) : nil }
         let below = order[..<(ownPicture ? min(at + 1, order.count) : at)]
             .filter { $0.shown && !(s.isClippedAway($0.id, clips: clips) && $0.id != doc.id) }
@@ -4141,7 +4198,8 @@ final class CanvasViewController: UIViewController {
         let open = at < order.count ? order[at] : nil
         let opacity = open.map { $0.shown ? $0.opacity * groups[$0.group].opacity : 0 } ?? 0
         r.forgetLayerInks(keeping: Set(s.layerIDs))
-        r.showLayers(under: runs(below), over: runs(above), opacity: opacity, clips: clipping, openClip: openClip)
+        r.showLayers(under: runs(below), over: runs(above), opacity: opacity * (openMask != nil ? 0.3 : 1),
+                     clips: clips, openClip: openClip, openMask: openMask)
         // Ink not kept yet, or older than the layer's picture.
         let missing = (below + above).map { $0.id }.filter { id in
             guard let kept = r.layerInkVersion(id) else { return true }
@@ -4415,7 +4473,9 @@ final class CanvasViewController: UIViewController {
         }
         func draw(_ ink: CGImage?) {
             guard let r = renderer, r.latestDocument.id == target else { return }
-            if let ink = ink, !r.placePicture(ink, center: place.middle, size: size, rotation: place.rotation) {
+            // Project pixels to the canvas's below.
+            let k = canvasPerProjectPixel
+            if let ink = ink, !r.placePicture(ink, center: place.middle * k, size: size * k, rotation: place.rotation) {
                 showMessage("Can't Merge Down", "The layer could not be drawn onto the one below.")
                 return
             }

@@ -951,6 +951,16 @@ uint8_t *psd_write(const PSDDocument *doc, size_t *outLength) {
         for (size_t k = 0; k < units; ++k) w16(&w, u ? u[k] : 0);
         for (uint32_t k = body; k < padded; ++k) w8(&w, 0);
         free(u);
+        if (L->kind == PSD_LAYER_PIXELS && L->maskOnly) {
+            // Fill opacity 0: a mask for the layers clipped to it.
+            wkey(&w, "8BIM");
+            wkey(&w, "iOpa");
+            w32(&w, 4);
+            w8(&w, 0);
+            w8(&w, 0);
+            w8(&w, 0);
+            w8(&w, 0);
+        }
         if (L->kind != PSD_LAYER_PIXELS) {
             wkey(&w, "8BIM");
             wkey(&w, "lsct");

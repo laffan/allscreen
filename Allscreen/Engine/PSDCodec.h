@@ -49,6 +49,10 @@ typedef struct PSDLayer {
     /// Writing: 1 to clip the layer to the one under it (a clipping mask).
     /// Reading: 0; a clipped layer comes with its base's alpha applied.
     uint8_t clipping;
+    /// Writing: 1 for fill opacity 0 (its own pixels hidden, the layers
+    /// clipped to it still clipped by them). Reading: 0 (fill opacity is
+    /// folded into opacity).
+    uint8_t maskOnly;
     /// Blend mode key as four bytes, big-endian ('norm' = 0x6E6F726D).
     uint32_t blend;
 } PSDLayer;

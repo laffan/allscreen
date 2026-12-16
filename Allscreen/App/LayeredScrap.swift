@@ -43,8 +43,9 @@ struct LayerNode: Codable, Equatable {
     /// A text layer's text and setting (TextLayers): its picture is set
     /// from them, and it is not painted on.
     var text: TextLayer? = nil
-    /// A clipping layer (as a Photoshop clipping mask's base): the layers
-    /// clipped to it show only where it has ink (see LayerStack.clipBases).
+    /// A clipping layer (a mask): the layers clipped to it show only where
+    /// it has ink (see LayerStack.clipBases), and its own ink doesn't
+    /// print while any are.
     var clipping: Bool? = nil
     /// Clipped to the clipping layer under it (directly, or under the
     /// layers clipped to it), in its folder.
@@ -562,6 +563,9 @@ enum PSDFile {
         var rows: [OutRow]?
         /// A layer clipped to the one under it (a clipping mask).
         var clipped = false
+        /// A mask: written at fill opacity 0, so its own pixels don't show
+        /// while the layers clipped to it show only where they lie.
+        var maskOnly = false
     }
 
     /// Writes an 8-bit RGB .psd, `width` x `height`: the rows (top first)
@@ -592,6 +596,7 @@ enum PSDFile {
                 } else {
                     l.kind = UInt8(PSD_LAYER_PIXELS)
                     l.clipping = r.clipped ? 1 : 0
+                    l.maskOnly = r.maskOnly ? 1 : 0
                     if let image = r.picture {
                         var px = LayerPictures.pixels(image, width: width, height: height)
                         LayerPictures.unpremultiply(&px)
@@ -742,7 +747,8 @@ extension LayerPictures {
             guard g.shown || hidden else { return nil }
             var acc = [UInt8](repeating: 0, count: width * height)
             // Bottom first, so a clipping layer comes before the layers
-            // clipped to it, which show only where it has ink.
+            // clipped to it, which show only where it has ink. A clipping
+            // layer is a mask: its own ink doesn't print.
             var bases: [UUID: [UInt8]] = [:]
             let clipping = Set(clips.values)
             for l in g.layers {
@@ -753,7 +759,10 @@ extension LayerPictures {
                         guard let mask = bases[b] else { return }
                         Coverage.clip(&c, by: mask)
                     }
-                    if clipping.contains(l.id) { bases[l.id] = c }
+                    if clipping.contains(l.id) {
+                        bases[l.id] = c
+                        return
+                    }
                     Coverage.accumulate(&acc, c, opacity: l.opacity)
                 }
             }

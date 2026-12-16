@@ -68,21 +68,24 @@ enum ProjectExport {
             return LayerPictures.image(straight: rgba, width: w, height: h)
         }
         // Clipped layers stay clipped to their clipping layer (the layer
-        // under them, or the clipped layers under them), as Photoshop has it.
+        // under them, or the clipped layers under them), as Photoshop has
+        // it; a clipping layer is a mask, at fill opacity 0.
         let clips = s.clipBases
+        let masks = Set(clips.values)
         func rows(_ nodes: [LayerNode], color: SIMD3<Float>) -> [PSDFile.OutRow] {
             nodes.map { n in
                 PSDFile.OutRow(name: n.name, hidden: n.hidden, opacity: n.opacity, expanded: n.expanded,
                                picture: n.isFolder ? nil : tinted(n.id, color),
                                rows: n.isFolder ? rows(n.children, color: color) : nil,
-                               clipped: clips[n.id] != nil)
+                               clipped: clips[n.id] != nil, maskOnly: masks.contains(n.id))
             }
         }
         var out = s.rows.map { r -> PSDFile.OutRow in
             let color = LayerStack.color(of: r.isFolder ? r : nil)
             return PSDFile.OutRow(name: r.name, hidden: r.hidden, opacity: r.opacity, expanded: r.expanded,
                                   picture: r.isFolder ? nil : tinted(r.id, color),
-                                  rows: r.isFolder ? rows(r.children, color: color) : nil)
+                                  rows: r.isFolder ? rows(r.children, color: color) : nil,
+                                  clipped: clips[r.id] != nil, maskOnly: masks.contains(r.id))
         }
         // The canvas: one opaque color under everything.
         let c = s.paper

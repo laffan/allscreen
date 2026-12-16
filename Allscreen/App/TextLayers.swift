@@ -86,9 +86,19 @@ enum TextLayers {
         NSAttributedString(string: t.text.isEmpty ? " " : t.text, attributes: attributes(t, k: k, color: color))
     }
 
+    /// The widest unwrapped text is set (canvas pixels): far wider than
+    /// any page, and finite, so laying it out never meets an infinite width.
+    static let widestLine: Float = 1_000_000
+
     /// The width text is set in: the wrap width, or as wide as it comes.
     static func layoutWidth(_ t: TextLayer) -> CGFloat {
-        t.wrap.map { CGFloat(max($0, t.size)) } ?? CGFloat.greatestFiniteMagnitude
+        CGFloat(wrapWidth(t) ?? widestLine)
+    }
+
+    /// The wrap width as text is set at it: at least the type size, at
+    /// most widestLine (nil: unwrapped).
+    static func wrapWidth(_ t: TextLayer) -> Float? {
+        t.wrap.map { w in w.isFinite ? min(max(w, t.size), widestLine) : widestLine }
     }
 
     /// The set text's box, canvas pixels: the wrap width (or the longest
@@ -100,9 +110,11 @@ enum TextLayers {
         let s = NSAttributedString(string: text, attributes: attributes(t))
         let r = s.boundingRect(with: CGSize(width: layoutWidth(t), height: .greatestFiniteMagnitude),
                                options: [.usesLineFragmentOrigin], context: nil)
-        let w = t.wrap.map { max($0, t.size) } ?? Float(r.width.rounded(.up))
+        let w = wrapWidth(t) ?? Float(r.width.rounded(.up))
         let h = max(Float(r.height.rounded(.up)), t.size * t.lineHeight)
-        return SIMD2<Float>(max(w, 1), max(h, 1))
+        // (Never infinite or not a number, whatever the layout said.)
+        func sane(_ v: Float) -> Float { v.isFinite ? min(max(v, 1), widestLine * 10) : 1 }
+        return SIMD2<Float>(sane(w), sane(h))
     }
 
     /// `t` with its box measured again (after its text or setting changed),
@@ -120,6 +132,45 @@ enum TextLayers {
         out.placement = LayerPlacement(center: t.placement.middle + turned, scale: t.placement.scale,
                                        rotation: t.placement.rotation)
         return out
+    }
+
+    /// `t` wrapped at the page's width (`pageWidth`, canvas pixels): set
+    /// again with its box across the page when it is not turned (else
+    /// with its anchor kept, as remeasured keeps it).
+    static func wrapped(_ t: TextLayer, pageWidth: Float) -> TextLayer {
+        let k = max(t.placement.scale, 0.001)
+        var out = t
+        out.wrap = max(pageWidth / k, t.size)
+        out = remeasured(out)
+        let r = t.placement.rotation
+        if abs(sin(r)) < 1e-4, cos(r) > 0 {
+            out.placement = LayerPlacement(center: SIMD2<Float>(out.boxSize.x * k / 2, out.placement.middle.y),
+                                           scale: out.placement.scale, rotation: r)
+        }
+        return out
+    }
+
+    /// `t` wrapped at `width` (canvas pixels of its own, before its
+    /// scale), as a side of its box is dragged: the other side and the
+    /// top stay put.
+    static func rewrapped(_ t: TextLayer, width: Float, keepingLeft: Bool) -> TextLayer {
+        var out = t
+        out.wrap = min(max(width.isFinite ? width : t.boxSize.x, t.size), widestLine)
+        let old = t.boxSize, new = measure(out)
+        out.box = [new.x, new.y]
+        let sx: Float = keepingLeft ? 1 : -1
+        let d = SIMD2<Float>(sx * (new.x - old.x) / 2, (new.y - old.y) / 2) * t.placement.scale
+        let c = cos(t.placement.rotation), s = sin(t.placement.rotation)
+        let turned = SIMD2<Float>(c * d.x - s * d.y, s * d.x + c * d.y)
+        out.placement = LayerPlacement(center: t.placement.middle + turned, scale: t.placement.scale,
+                                       rotation: t.placement.rotation)
+        return out
+    }
+
+    /// Unwrapped text run on past twice the page's width (a paragraph or
+    /// two pasted in): it wraps at the page's width (`wrapped`).
+    static func runsOffPage(_ t: TextLayer, pageWidth: Float) -> Bool {
+        pageWidth > 0 && t.wrap == nil && t.boxSize.x * t.placement.scale > 2 * pageWidth
     }
 
     /// `t` placed as the frame left it: `placement`'s scale goes into the
@@ -141,7 +192,9 @@ enum TextLayers {
     /// pictureSize: what floats in the frame while it is moved.
     static func ink(_ t: TextLayer) -> CGImage? {
         let full = pictureSize(t)
-        let k = min(1, (Float(PictureLayers.maxSourcePixels) / max(full.x * full.y, 1)).squareRoot())
+        // At most maxSourcePixels in all, and no side longer than a texture's.
+        let k = min(1, (Float(PictureLayers.maxSourcePixels) / max(full.x * full.y, 1)).squareRoot(),
+                    16384 / max(full.x, full.y, 1))
         let w = max(1, Int((full.x * k).rounded(.up))), h = max(1, Int((full.y * k).rounded(.up)))
         guard let ctx = context(width: w, height: h) else { return nil }
         ctx.scaleBy(x: CGFloat(k), y: CGFloat(k))
@@ -201,7 +254,7 @@ enum TextLayers {
         defer { UIGraphicsPopContext() }
         let s = NSAttributedString(string: t.text, attributes: attributes(t))
         let b = t.boxSize
-        let width = t.wrap.map { CGFloat(max($0, t.size)) } ?? CGFloat(b.x) + 1
+        let width = wrapWidth(t).map { CGFloat($0) } ?? CGFloat(b.x) + 1
         s.draw(with: CGRect(x: origin.x, y: origin.y, width: width, height: CGFloat(b.y) * 4 + 1),
                options: [.usesLineFragmentOrigin], context: nil)
     }
