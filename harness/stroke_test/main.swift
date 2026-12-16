@@ -225,7 +225,7 @@ px.withUnsafeMutableBufferPointer { ImageExport.whiteToAlpha($0.baseAddress!, co
 require(px[3] == 0, "untouched paper exports transparent")
 require(px[7] == 127 && Int(px[4]) + 255 - Int(px[7]) == 128, "a glaze over white matches the composite")
 require(px[11] == 255 && px[8] == 255, "white paint stays opaque white")
-require(px[15] == 215 && Int(px[14]) + 255 - Int(px[15]) == 40, "colour is recovered from the darkest channel")
+require(px[15] == 215 && Int(px[14]) + 255 - Int(px[15]) == 40, "color is recovered from the darkest channel")
 // Each stroke can carry its own brush form; travel accumulates along it.
 let formed = StrokeEngine()
 formed.begin(StylusSample(position: SIMD2(0, 0), force: 0.3, altitude: 1.2, azimuth: SIMD2(1, 0), timestamp: 50),

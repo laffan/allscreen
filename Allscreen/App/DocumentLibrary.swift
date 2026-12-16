@@ -2,8 +2,8 @@
 //
 // Saved projects (ProjectBrowser.swift shows them). A project is a
 // layered drawing (see LayeredScrap.swift): an empty drawing the grid
-// shows, <id>.layers (JSON: its colour groups and their layers, its
-// canvas colour and resolution), and a drawing for each layer, hidden
+// shows, <id>.layers (JSON: its color groups and their layers, its
+// canvas color and resolution), and a drawing for each layer, hidden
 // from the grid, each with its picture, <layer id>.layer.png. Every
 // drawing (the project's own and each layer) is four files in
 // Application Support/Drawings, named by its id:
@@ -266,6 +266,13 @@ final class DocumentLibrary {
         queue.async { try? original.write(to: target, options: .atomic) }
     }
 
+    /// Deletes the picture an image layer kept (once it is a drawing
+    /// layer: see LayerNode.image).
+    func dropImageOriginal(_ id: UUID) {
+        let original = url(id, "image")
+        queue.async { try? FileManager.default.removeItem(at: original) }
+    }
+
     /// Adds a text layer (see TextLayers) to a project at `slot`, open.
     /// Its picture is drawn by the caller.
     func addTextLayer(_ doc: StrokeDocument, text: TextLayer, to stackID: UUID, at slot: LayerSlot) {
@@ -322,7 +329,7 @@ final class DocumentLibrary {
     }
 
     /// Makes a project of a Photoshop file's picture (see PSDImportPlan:
-    /// its folders become colour groups), `name`, `reference` picture
+    /// its folders become color groups), `name`, `reference` picture
     /// pixels to a reference pixel (brushes and paper are sized in those),
     /// drawn at `scale` canvas pixels per reference pixel (`reference`
     /// itself, or less when the picture is too large for the iPad), on
@@ -389,7 +396,7 @@ final class DocumentLibrary {
                                   color: ColorGroups.starting[0])]
             }
             let canvas: [Float] = plan.canvas.map { [$0.x, $0.y, $0.z] } ?? [1, 1, 1]
-            // The grid's thumbnail: every group shown in its colour.
+            // The grid's thumbnail: every group shown in its color.
             // As large as the canvas (the picture's size, or less when it
             // was too large).
             let c = StrokeDocument.canvasSize(size: size, scale: scale)
@@ -666,7 +673,7 @@ final class DocumentLibrary {
     }
 
     /// A new project, `size` reference pixels at `scale` canvas pixels
-    /// each, with one colour group holding one empty layer (main thread).
+    /// each, with one color group holding one empty layer (main thread).
     /// Returns the layer to open.
     func createProject(name: String, size: SIMD2<Float>, scale: Float, dpi: Float, units: PrintUnits,
                        surface: Int) -> StrokeDocument {
@@ -684,6 +691,31 @@ final class DocumentLibrary {
         save(project)
         save(layer)
         writeStack(s)
+        return layer
+    }
+
+    /// Open Image: a new project, `size` reference pixels at `scale`
+    /// canvas pixels each, with one color group holding one image layer,
+    /// `image` (the picture it keeps, `original`), filling the page
+    /// (main thread). Returns the layer to open.
+    func createImageProject(name: String, size: SIMD2<Float>, scale: Float, dpi: Float, units: PrintUnits,
+                            surface: Int, image: ImageLayer, original: Data) -> StrokeDocument {
+        let project = StrokeDocument(name: name, size: size, scale: scale, surface: surface)
+        let layer = StrokeDocument(name: "Image 1", size: size, scale: scale, surface: surface)
+        let c = project.canvasSize
+        let group = LayerNode(id: UUID(), name: ColorGroups.defaultName(0), isFolder: true,
+                              children: [LayerNode(id: layer.id, name: layer.name, isFolder: false, image: image)],
+                              color: ColorGroups.starting[0])
+        var s = LayerStack(id: project.id, width: c.width, height: c.height, rows: [group], current: layer.id,
+                           modified: Date())
+        s.dpi = dpi
+        s.units = units.rawValue
+        s.canvasColor = [1, 1, 1]
+        save(project)
+        save(layer)
+        writeStack(s)
+        let target = url(layer.id, "image")
+        queue.async { try? original.write(to: target, options: .atomic) }
         return layer
     }
 

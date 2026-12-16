@@ -134,7 +134,7 @@ struct ToolState {
 
 /// The paper: one of four textures (CARNET_SURFACE_FLAT ... DOT) in light
 /// or dark stock, or one set in the canvas settings (`custom`): a texture
-/// from smooth bristol to cold-press watercolour (`grain`), a printed
+/// from smooth bristol to cold-press watercolor (`grain`), a printed
 /// pattern at a spacing, and a tint. Stored in documents as one Int32:
 /// `texture | CARNET_SURFACE_DARK_BIT` when dark, the settings' fields
 /// packed above CARNET_SURFACE_CUSTOM_BIT (see CarnetTypes.h).
@@ -162,7 +162,7 @@ struct SurfaceKind: Equatable, Codable, CustomStringConvertible {
     var pattern: Pattern = .none
     /// 0.5x * 2^(step / 10): 10 is the pattern's usual size.
     var spacing = SurfaceKind.usualSpacing
-    /// 0..<64 round the colour wheel.
+    /// 0..<64 round the color wheel.
     var hue = 0
     /// 0 (untinted) .. 15.
     var tint = 0
@@ -373,7 +373,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var ink: MTLTexture!         // TEX_INK, authoritative
     private var inkNext: MTLTexture!     // TEX_INK_NEXT, fine pass output
     private var stain: MTLTexture!
-    private var lead: MTLTexture!        // pencil colour; a = liftable share of a drying ink edge
+    private var lead: MTLTexture!        // pencil color; a = liftable share of a drying ink edge
     private var soluble: MTLTexture!     // share of the pencil laid that water can dissolve
     private(set) var display: MTLTexture!
     private var exportImage: MTLTexture?
@@ -535,11 +535,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// or clear where the scratch paper lies under this canvas. Main thread.
     var gutterColor = SIMD4<Float>(0.17, 0.17, 0.18, 1) { didSet { if gutterColor != oldValue { needsPresent = true } } }
     /// What the eyedropper's magnifier shows past the canvas's edge (sRGB
-    /// 0...1): the gutter's grey, or the colour round the page that shows
+    /// 0...1): the gutter's grey, or the color round the page that shows
     /// through a clear gutter. Main thread.
     var magnifierGutter = SIMD3<Float>(0.17, 0.17, 0.18)
     /// A project's layers under and over the open one, laid in their
-    /// groups' colours (sRGB, premultiplied, canvas sized), which the
+    /// groups' colors (sRGB, premultiplied, canvas sized), which the
     /// canvas is shown between (see CARNET_COMPOSITE_LAYERS and
     /// showLayers). Nil for a drawing on its own.
     private var layersUnder: MTLTexture?
@@ -554,18 +554,26 @@ final class Renderer: NSObject, MTKViewDelegate {
         var version: Date
     }
     private var layerInks: [UUID: LayerInk] = [:]
+    /// Clipping layers (as Photoshop's clipping masks): each clipped
+    /// layer under or over the open one and the layer clipping it, which
+    /// it shows only where that has ink. `openClipBase`: the layer
+    /// clipping the open one, which shows at 30% where that has no ink.
+    private var layerClips: [UUID: UUID] = [:]
+    private var openClipBase: UUID?
+    private var openClipLayer: UUID?
+    private var layerClipPipeline: MTLRenderPipelineState?
     /// What lies under and over the open layer (nil: it is on its own),
     /// laid at the next refresh when changed.
     private var layerRuns: (under: [LayerRun], over: [LayerRun])?
     private var layerRunsChanged = false
-    /// A colour group's layers gathered, ink over ink (R8, canvas sized).
+    /// A color group's layers gathered, ink over ink (R8, canvas sized).
     private var layerGather: MTLTexture?
     private var layerTintPipeline: MTLRenderPipelineState?
     private var layerGatherPipeline: MTLRenderPipelineState?
     /// The open layer's opacity, as it is shown (its exports are opaque).
     private var layerOpacity: Float = 1
     /// Allscreen's print look (CARNET_COMPOSITE_PRINT): the open layer's
-    /// marks shown as flat ink in `inkColor` (its colour group's), over
+    /// marks shown as flat ink in `inkColor` (its color group's), over
     /// `canvasColor`. Both sRGB 0...1. Main thread.
     var inkColor = SIMD3<Float>(0, 0, 0) {
         didSet { if inkColor != oldValue { needsFullComposite = true; needsPresent = true } }
@@ -703,7 +711,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         d.fragmentFunction = lib.makeFunction(name: "f_display")
         d.colorAttachments[0].pixelFormat = .bgra8Unorm
         displayPipeline = try device.makeRenderPipelineState(descriptor: d)
-        // A layer's ink laid "over" in its colour (premultiplied), or
+        // A layer's ink laid "over" in its color (premultiplied), or
         // gathered with its group's as ink over ink (see CarnetLayerInkUniforms).
         func inkPipeline(_ format: MTLPixelFormat, gather: Bool) throws -> MTLRenderPipelineState {
             let p = MTLRenderPipelineDescriptor()
@@ -722,6 +730,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         layerTintPipeline = try inkPipeline(.rgba8Unorm, gather: false)
         layerGatherPipeline = try inkPipeline(.r8Unorm, gather: true)
+        // A clipped layer's ink where the layer clipping it has ink.
+        let clip = MTLRenderPipelineDescriptor()
+        clip.vertexFunction = lib.makeFunction(name: "v_layerInk")
+        clip.fragmentFunction = lib.makeFunction(name: "f_layerClip")
+        clip.colorAttachments[0].pixelFormat = .r8Unorm
+        layerClipPipeline = try device.makeRenderPipelineState(descriptor: clip)
     }
 
     /// Creates the canvas the first time the view knows its screen.
@@ -863,9 +877,17 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// `over` (bottom first), at `opacity`. They are laid at the next
     /// refresh from the layers' ink kept here (keepLayerInk, takeLayerInk);
     /// a layer with none kept is left out until it is. Main thread.
-    func showLayers(under: [LayerRun], over: [LayerRun], opacity: Float) {
+    /// `clips`: each clipped layer and the layer clipping it (both among
+    /// `under` and `over`); `openClip`: the layer clipping the open one.
+    /// An open layer among `under` (a picture layer, drawn from its ink)
+    /// that is clipped shows at 30% where its clipping layer has no ink.
+    func showLayers(under: [LayerRun], over: [LayerRun], opacity: Float, clips: [UUID: UUID] = [:],
+                    openClip: (layer: UUID, base: UUID)? = nil) {
         layerRuns = (under, over)
         layerOpacity = min(max(opacity, 0), 1)
+        layerClips = clips
+        openClipBase = openClip?.base
+        openClipLayer = openClip?.layer
         layerRunsChanged = true
     }
 
@@ -991,8 +1013,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     /// Lays the layers under and over the open one (layerRuns) from their
-    /// ink: each colour group's run gathered, ink over ink (a run of one
-    /// layer needs none), then laid "over" in the group's colour.
+    /// ink: each color group's run gathered, ink over ink (a run of one
+    /// layer needs none), then laid "over" in the group's color.
     private func encodeLayerRuns(_ cb: MTLCommandBuffer) {
         layerRunsChanged = false
         needsFullComposite = true
@@ -1041,11 +1063,46 @@ final class Renderer: NSObject, MTKViewDelegate {
             e.setFragmentTexture(tex, index: 0)
             e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
+        // Clipped layers first: each one's ink where the layer clipping it
+        // has ink (none where that has none, or isn't kept yet).
+        var clippedInks: [UUID: (texture: MTLTexture, origin: SIMD2<Int>)] = [:]
+        var clippedAway = Set<UUID>()
+        if !layerClips.isEmpty, let clipPipe = layerClipPipeline {
+            for l in (runs.under + runs.over).flatMap({ $0.layers }) {
+                guard let b = layerClips[l.id] else { continue }
+                guard let k = layerInks[l.id], let tex = k.texture, let bk = layerInks[b], let btex = bk.texture else {
+                    clippedAway.insert(l.id)
+                    continue
+                }
+                let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: tex.width,
+                                                                 height: tex.height, mipmapped: false)
+                d.usage = [.renderTarget, .shaderRead]
+                d.storageMode = .private
+                guard let out = device.makeTexture(descriptor: d), let ce = pass(out, clear: true, clipPipe) else {
+                    clippedAway.insert(l.id)
+                    continue
+                }
+                var L = CarnetLayerInkUniforms()
+                L.rect = SIMD4<Float>(0, 0, Float(tex.width), Float(tex.height))
+                L.color = SIMD4<Float>(Float(bk.origin.x), Float(bk.origin.y), l.id == openClipLayer ? 0.3 : 0, 0)
+                L.target = SIMD2<Float>(Float(tex.width), Float(tex.height))
+                L.unused = SIMD2<Float>(Float(k.origin.x), Float(k.origin.y))
+                ce.setVertexBytes(&L, length: MemoryLayout<CarnetLayerInkUniforms>.stride, index: 0)
+                ce.setFragmentBytes(&L, length: MemoryLayout<CarnetLayerInkUniforms>.stride, index: 0)
+                ce.setFragmentTexture(tex, index: 0)
+                ce.setFragmentTexture(btex, index: 1)
+                ce.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+                ce.endEncoding()
+                clippedInks[l.id] = (out, k.origin)
+            }
+        }
         for (t, list) in [(under, runs.under), (over, runs.over)] {
             var e = pass(t, clear: true, tint)
             for run in list where run.opacity > 0 {
                 let inks: [(texture: MTLTexture, origin: SIMD2<Int>, opacity: Float)] = run.layers.compactMap { l in
-                    guard l.opacity > 0, let k = layerInks[l.id], let tex = k.texture else { return nil }
+                    guard l.opacity > 0, !clippedAway.contains(l.id) else { return nil }
+                    if let c = clippedInks[l.id] { return (c.texture, c.origin, l.opacity) }
+                    guard let k = layerInks[l.id], let tex = k.texture else { return nil }
                     return (tex, k.origin, l.opacity)
                 }
                 if inks.count == 1, let one = inks.first, let e = e {
@@ -1093,6 +1150,24 @@ final class Renderer: NSObject, MTKViewDelegate {
     private func bindLayers(_ enc: MTLComputeCommandEncoder, _ layers: (under: MTLTexture, over: MTLTexture)?) {
         enc.setTexture(layers?.under ?? untorn, index: Int(TEX_LAYERS_UNDER))
         enc.setTexture(layers?.over ?? untorn, index: Int(TEX_LAYERS_OVER))
+        // The clipping layer's ink, when the open layer is clipped (see
+        // clipOpenLayer); else a stand-in it never reads.
+        let clip = openClipBase.flatMap { layerInks[$0]?.texture }
+        enc.setTexture(clip ?? untorn, index: Int(TEX_LAYER_CLIP))
+    }
+
+    /// k_composite's clip of the open layer, when a clipping layer clips
+    /// it and that layer's ink is kept: all of it shows where that layer
+    /// has ink, `outside` of it elsewhere.
+    private func clipOpenLayer(_ u: inout CarnetUniforms, outside: Float) {
+        guard let b = openClipBase, let k = layerInks[b] else { return }
+        u.layerClipParams = SIMD4<Float>(1, outside, 0, 0)
+        if let t = k.texture {
+            u.layerClipRect = SIMD4<Float>(Float(k.origin.x), Float(k.origin.y), Float(k.origin.x + t.width),
+                                           Float(k.origin.y + t.height))
+        } else {
+            u.layerClipRect = .zero
+        }
     }
 
     func clear() {
@@ -1268,7 +1343,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     // MARK: - Eyedropper
 
-    /// The colour shown at a view point, as sRGB 0...1, averaged over a
+    /// The color shown at a view point, as sRGB 0...1, averaged over a
     /// small disc about a view point across; nil off the canvas. Read from
     /// the picture as last shown. `completion` runs on the main queue.
     func pickColor(atViewPoint p: CGPoint, scale: CGFloat, completion: @escaping (SIMD3<Float>?) -> Void) {
@@ -1323,7 +1398,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let past = (magnifierGutter.clamped(lowerBound: .zero, upperBound: .one) * 255).rounded(.toNearestOrAwayFromZero)
         let edge = (UInt8(past.x), UInt8(past.y), UInt8(past.z))
         cb.addCompletedHandler { _ in
-            // The gutter's colour past the canvas; the canvas opaque.
+            // The gutter's color past the canvas; the canvas opaque.
             var out = [UInt8](repeating: 0, count: side * side * 4)
             for i in stride(from: 0, to: out.count, by: 4) {
                 out[i] = edge.0; out[i + 1] = edge.1; out[i + 2] = edge.2; out[i + 3] = 255
@@ -1496,7 +1571,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         /// or scaled: never placed on the canvas (the app keeps where it
         /// was left), never cropped, torn or repeated.
         var isLayer = false
-        /// Its colour change and repeats (the transform tools): shown while
+        /// Its color change and repeats (the transform tools): shown while
         /// it floats and applied where it is placed.
         var style = PieceStyle()
         /// Cropped by the frame's side handles: the piece pixels kept (x0,
@@ -1606,7 +1681,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     /// A floating piece as Undo restores it: where it sat, how many of its
-    /// tears it had, and its colour and repeats.
+    /// tears it had, and its color and repeats.
     struct PieceState: Equatable {
         var pose: PiecePose
         var tears: Int
@@ -1654,7 +1729,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     var hasGuide: Bool { guide != nil }
     /// A guide was made, taken up or released (main thread).
     var onGuideChanged: (() -> Void)?
-    /// The guide's tint (sRGB 0...1; nil: its own colours).
+    /// The guide's tint (sRGB 0...1; nil: its own colors).
     var guideTint: SIMD3<Float>? = Renderer.defaultGuideTint { didSet { needsPresent = true } }
     /// How strongly the guide shows (0...1).
     var guideOpacity: Float = Renderer.defaultGuideOpacity { didSet { needsPresent = true } }
@@ -1686,7 +1761,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         if p.isImage {
             releaseGuide()
-            // A guide shows the image as it is: no colour change or repeats.
+            // A guide shows the image as it is: no color change or repeats.
             p.style = PieceStyle()
             p.history = []
             p.isGuide = true
@@ -1942,6 +2017,35 @@ final class Renderer: NSObject, MTKViewDelegate {
         return true
     }
 
+    /// The floating picture layer's picture again from `image`, a picture
+    /// of the same thing with more (or fewer) pixels: where it sits, as
+    /// large as it shows (its Undo steps kept), so text scaled up in the
+    /// frame is sharp. False if it can't be.
+    @discardableResult
+    func resharpenLayerPiece(_ image: CGImage) -> Bool {
+        guard let old = piece, old.ready, old.isLayer, !old.empty, moveShift == nil, old.tears.isEmpty,
+              old.crop == nil, old.frame == nil, old.style.isPlain,
+              let placed = Renderer.placedImage(image, maxSide: maxTextureSide),
+              let made = makeImagePiece(placed) else { return false }
+        let p = made.piece
+        p.isLayer = true
+        // Poses for the new picture: as large on the canvas as for the old.
+        let k = old.size.x / max(p.size.x, 1)
+        func rescaled(_ s: PieceState) -> PieceState {
+            var s = s
+            s.pose.scale *= k
+            return s
+        }
+        p.pose = PiecePose(center: old.pose.center, scale: old.pose.scale * k, rotation: old.pose.rotation)
+        p.history = old.history.map(rescaled)
+        p.future = old.future.map { (rescaled($0.0), $0.1) }
+        p.ready = true
+        piece = p
+        edits.append(.pieceImage(p, image: made.texture))
+        needsPresent = true
+        return true
+    }
+
     /// The floating picture layer's place: its middle and size in canvas
     /// pixels, and its turn (nil when none floats).
     var layerPiecePlacement: (center: SIMD2<Float>, size: SIMD2<Float>, rotation: Float)? {
@@ -2000,7 +2104,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         needsPresent = true
     }
 
-    /// The floating piece's colour change and repeats (nil when none floats).
+    /// The floating piece's color change and repeats (nil when none floats).
     var pieceStyle: PieceStyle? { piece?.style }
 
     /// The floating piece's width and height in canvas pixels, as it is
@@ -2010,7 +2114,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         return p.size * p.pose.scale
     }
 
-    /// Recolours or repeats the floating piece (see PieceStyle); shown at
+    /// Recolors or repeats the floating piece (see PieceStyle); shown at
     /// once, applied when it is placed. Not for the guide being moved.
     func setPieceStyle(_ style: PieceStyle) {
         guard let p = piece, p.ready, !p.empty, !p.isGuide, !p.isLayer else { return }
@@ -2058,7 +2162,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     /// Undo while a piece floats: it goes back to how it was before its
-    /// latest change (where it sat, a tear, its colour or repeats). False
+    /// latest change (where it sat, a tear, its color or repeats). False
     /// when there is nothing to take back.
     @discardableResult
     func undoPieceEdit() -> Bool {
@@ -2418,7 +2522,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     /// Cut: a picture of the floating cut marks as they look now (torn and
-    /// recoloured, without their copies) for the clipboard, then the marks
+    /// recolored, without their copies) for the clipboard, then the marks
     /// come off the page as Remove takes them (after Copy, the copy goes
     /// and the original stays). `completion` (main queue) gets the
     /// picture; nil when it could not be made, and nothing is removed.
@@ -2471,7 +2575,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     /// Copy to New Layer and Cut to New Layer: a picture of the floating cut
-    /// marks as they look now (torn and recoloured, without their copies)
+    /// marks as they look now (torn and recolored, without their copies)
     /// and where it lies, as another drawing of this size records an image
     /// (see releaseGuide). Then the marks go back as they were (`cut`
     /// false) or come off the page as Remove takes them. `completion`
@@ -4080,7 +4184,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let t = seg.tool
 
         if seg.begins && t.kind != .pencil && !t.erases {
-            // Fresh brush: oil loaded with the current colour; the ink brush
+            // Fresh brush: oil loaded with the current color; the ink brush
             // with no paint and its tip full of its own ink (or water); the
             // sponge clean.
             // Load: full at the start of a stroke; a redraw continuing part of
@@ -4380,6 +4484,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         if layers != nil {
             u.flags = Int32(CARNET_COMPOSITE_VIEW | CARNET_COMPOSITE_LAYERS)
             u.layerOpacity = layerOpacity
+            // On screen, what a clipping layer clips away shows faintly.
+            clipOpenLayer(&u, outside: 0.3)
         }
         u.flags = Self.printFlags(u.flags)
         setUniforms(enc, u)
@@ -4459,6 +4565,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         if layers != nil {
             u.flags = Int32(CARNET_COMPOSITE_VIEW | CARNET_COMPOSITE_LAYERS)
             u.layerOpacity = layerOpacity
+            // In a picture, it is clipped as it will print.
+            clipOpenLayer(&u, outside: 0)
         }
         u.flags = Self.printFlags(u.flags)
         setUniforms(enc, u)
@@ -4638,8 +4746,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                     n += 1
                 }
             }
-            let colour = n > 0 ? SIMD3<Float>(encoded(sum.x / n), encoded(sum.y / n), encoded(sum.z / n)) : nil
-            DispatchQueue.main.async { completion(colour) }
+            let color = n > 0 ? SIMD3<Float>(encoded(sum.x / n), encoded(sum.y / n), encoded(sum.z / n)) : nil
+            DispatchQueue.main.async { completion(color) }
         }
     }
 
@@ -4901,7 +5009,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                              at pose: PiecePose, torn: Bool, mask: MTLTexture? = nil) {
         guard canvasWidth > 0 else { return }
         if p.isImage { openUndoLevel() }
-        // Where it is placed (torn), with its colour and repeats; put back
+        // Where it is placed (torn), with its color and repeats; put back
         // (Copy's original, Cancel), as it was.
         let rect = placedRect(p, at: pose, styled: torn)
         encodeDry(for: p, cb, compute: &compute, saving: rect)

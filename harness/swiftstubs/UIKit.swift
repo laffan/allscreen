@@ -53,7 +53,7 @@ public class NSTextContainer: NSObject { public var lineFragmentPadding: CGFloat
 public class NSTextStorage: NSMutableAttributedString {}
 public class NSLayoutManager: NSObject { public func usedRect(for c: NSTextContainer) -> CGRect { .zero }; public func ensureLayout(for c: NSTextContainer) {} }
 
-// MARK: Colour, font, image
+// MARK: Color, font, image
 open class UIColor: NSObject {
   public init(red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat) {}; public init(white: CGFloat, alpha: CGFloat) {}
   public init(hue: CGFloat, saturation: CGFloat, brightness: CGFloat, alpha: CGFloat) {}; public init(cgColor: CGColor) {}

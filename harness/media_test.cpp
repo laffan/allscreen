@@ -185,7 +185,7 @@ void wetInWet(bool dryFirst)
         }
         std::printf("%s band at %.2f s: %.1f%% of tracer moved within band, %.1f%% outside\n",
                     dryFirst ? "Dry" : "Wet", step / 60.0, inside * 100 / total, outside * 100 / total);
-        if (!dryFirst) check(inside > .04 * total && inside > outside, "colour front travels within the wet stroke after lift");
+        if (!dryFirst) check(inside > .04 * total && inside > outside, "color front travels within the wet stroke after lift");
         check(glazeIntact, "a crossing leaves the dry underlying glaze fixed");
     }
 }
@@ -280,7 +280,7 @@ void paperSwitch()
 }
 
 // Transparent export: nothing where nothing was drawn, a glaze keeps its
-// colour over white, and white paint stays opaque.
+// color over white, and white paint stays opaque.
 void transparentExport()
 {
     Engine e;
@@ -320,16 +320,16 @@ void transparentExport()
     std::printf("export alpha: ink %d, white paint %d\n", alphaAt(26, 24), alphaAt(73, 24));
 }
 
-// Pencil takes the tool colour; graphite stays neutral.
-void pencilColour()
+// Pencil takes the tool color; graphite stays neutral.
+void pencilColor()
 {
-    auto core = [](float3 colour) {
+    auto core = [](float3 color) {
         Engine e;
         e.init(96, 40, CARNET_SURFACE_FLAT, 264.0f / 25.4f);
         e.U.tool.kind = CARNET_TOOL_PENCIL;
         e.U.tool.radius = 4;
         e.U.tool.load = 1;
-        e.U.tool.color = carnet::f4(colour, 1);
+        e.U.tool.color = carnet::f4(color, 1);
         e.pencil(inkLine(10, 85, 20, .9f));
         std::vector<uint8_t> img;
         e.composite(img);
@@ -374,7 +374,7 @@ double hairLines(float presence, float water)
 }
 
 // A clean wet brush (no ink, all water) through a wet stroke carries its
-// colour along; through a dried stroke it changes nothing.
+// color along; through a dried stroke it changes nothing.
 void waterBlend()
 {
     for (bool dried : {false, true}) {
@@ -537,7 +537,7 @@ void spongeSmears()
         check(beyond1 > .03 * in0 && in1 < in0, "a sponge smudges graphite along the stroke");
         check(in1 + beyond1 <= in0 + beyond0 + 1e-3, "a smudge creates no graphite");
     }
-    {   // Oil: paint picked up and laid further on, two colours mixed.
+    {   // Oil: paint picked up and laid further on, two colors mixed.
         Engine e;
         e.init(100, 48, CARNET_SURFACE_FLAT, 264.0f / 25.4f);
         e.U.tool.kind = CARNET_TOOL_OIL;
@@ -573,7 +573,7 @@ void spongeSmears()
         std::printf("sponge on wet paint: volume beyond %.1f -> %.1f, in the strokes %.1f -> %.1f, red %.2f blue %.2f beyond\n",
                     beyond0, beyond1, in0, in1, red, blue);
         check(beyond1 > .02 * in0, "a sponge smears wet paint along the stroke");
-        check(red > .1 * blue && blue > .1 * red, "a sponge drags two wet colours together");
+        check(red > .1 * blue && blue > .1 * red, "a sponge drags two wet colors together");
         check(in1 + beyond1 <= in0 + beyond0 + 1e-3, "a smear creates no paint");
     }
     {   // Its face: a sponge pressed into wet paint prints its holes,
@@ -851,10 +851,10 @@ void solublePencil()
                 kept[0] * 100, kept[1] * 100, washed[0], washed[1]);
     check(kept[0] > .999, "water leaves an ordinary pencil's marks alone");
     check(kept[1] < .85, "water dissolves a soluble pencil's marks under it");
-    check(washed[1] > washed[0] + 20, "a soluble pencil's colour dries in the water as a wash");
+    check(washed[1] > washed[0] + 20, "a soluble pencil's color dries in the water as a wash");
 }
 
-// A water brush through soluble hatching carries the dissolved colour along
+// A water brush through soluble hatching carries the dissolved color along
 // its stroke, more the more brush presence it has: past the last line the
 // dried wash is stronger at presence 1 than at presence 0.
 void solubleDrag()
@@ -1000,7 +1000,7 @@ void moveTool()
         }
         diff /= double(moved.size());
         std::printf("move tool (%s): preview differs from the moved drawing by %.2f/255 on average (largest %.0f)\n",
-                    kind == CARNET_SURFACE_WATERCOLOR ? "watercolour" : "dark graph", diff, worst);
+                    kind == CARNET_SURFACE_WATERCOLOR ? "watercolor" : "dark graph", diff, worst);
         check(exact, "moving the drawing carries every dry layer by the drag");
         check(bare, "the strip a move uncovers is bare paper");
         check(diff < 6, "the move preview looks like the moved drawing");
@@ -1043,7 +1043,7 @@ int main()
 
     paperSwitch();
     transparentExport();
-    pencilColour();
+    pencilColor();
     solublePencil();
     solubleDrag();
     moveTool();

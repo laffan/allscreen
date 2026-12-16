@@ -2,8 +2,8 @@
 //
 // The projects, as the app opens: a grid of thumbnails, most recently
 // changed first, each with its name and print size. Tap one to open it;
-// hold it for Rename, Duplicate, Export (Screen Print among them) and
-// Delete. New Project (+) and Import Photoshop File are at the top right.
+// hold it for Rename, Duplicate, Export (Colors, for the print shop, first) and
+// Delete. A large + at the top right: New File, Import PSD, Open Image.
 
 import UIKit
 
@@ -16,6 +16,7 @@ final class ProjectBrowserViewController: UIViewController, UICollectionViewData
     var onDelete: ((UUID) -> Void)?
     var onExport: ((UUID, ExportFormat, UIView) -> Void)?
     var onImport: (() -> Void)?
+    var onOpenImage: (() -> Void)?
 
     private let library: DocumentLibrary
     /// The project open on the canvas, if any.
@@ -49,22 +50,34 @@ final class ProjectBrowserViewController: UIViewController, UICollectionViewData
         overrideUserInterfaceStyle = .dark
         view.backgroundColor = UIColor(red: 0.13, green: 0.13, blue: 0.14, alpha: 1)
 
-        let title = UILabel()
-        title.text = "Projects"
-        title.font = .systemFont(ofSize: 28, weight: .bold)
-        var importConfig = UIButton.Configuration.gray()
-        importConfig.title = "Import Photoshop File"
-        importConfig.image = UIImage(systemName: "square.and.arrow.down")
-        importConfig.imagePadding = 6
-        let importButton = UIButton(configuration: importConfig)
-        importButton.addAction(UIAction { [weak self] _ in self?.onImport?() }, for: .touchUpInside)
-        var newConfig = UIButton.Configuration.filled()
-        newConfig.title = "New Project"
-        newConfig.image = UIImage(systemName: "plus")
-        newConfig.imagePadding = 6
+        // New: a large plain +, gray, glowing yellow while pointed at (as
+        // Carnet's), its menu the ways to start a project.
+        var newConfig = UIButton.Configuration.plain()
+        newConfig.image = UIImage(systemName: "plus",
+                                  withConfiguration: UIImage.SymbolConfiguration(pointSize: 40, weight: .bold))
+        newConfig.baseForegroundColor = Self.newGray
+        newConfig.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6)
+        newConfig.background.backgroundColor = .clear
         let newButton = UIButton(configuration: newConfig)
-        newButton.addAction(UIAction { [weak self] _ in self?.onNew?() }, for: .touchUpInside)
-        let bar = UIStackView(arrangedSubviews: [title, UIView(), importButton, newButton])
+        newButton.layer.shadowColor = Self.newGlow.cgColor
+        newButton.layer.shadowOffset = .zero
+        newButton.layer.shadowRadius = 10
+        newButton.layer.shadowOpacity = 0
+        newButton.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(newHovered(_:))))
+        newButton.menu = UIMenu(children: [
+            UIAction(title: "New File", image: UIImage(systemName: "doc.badge.plus")) { [weak self] _ in
+                self?.onNew?()
+            },
+            UIAction(title: "Import PSD", image: UIImage(systemName: "square.and.arrow.down")) { [weak self] _ in
+                self?.onImport?()
+            },
+            UIAction(title: "Open Image", image: UIImage(systemName: "photo")) { [weak self] _ in
+                self?.onOpenImage?()
+            },
+        ])
+        newButton.showsMenuAsPrimaryAction = true
+        newButton.accessibilityLabel = "New file, import PSD or open image"
+        let bar = UIStackView(arrangedSubviews: [UIView(), newButton])
         bar.spacing = 12
         bar.alignment = .center
         bar.translatesAutoresizingMaskIntoConstraints = false
@@ -80,7 +93,7 @@ final class ProjectBrowserViewController: UIViewController, UICollectionViewData
         emptyLabel.text = "No projects yet"
         emptyLabel.font = .systemFont(ofSize: 20, weight: .semibold)
         let emptyNote = UILabel()
-        emptyNote.text = "Start a new project, or import a Photoshop file: its folders become colour groups."
+        emptyNote.text = "+ starts a new file, imports a PSD (its folders become color groups) or opens an image."
         emptyNote.font = .systemFont(ofSize: 15)
         emptyNote.textColor = .secondaryLabel
         emptyNote.numberOfLines = 0
@@ -104,10 +117,10 @@ final class ProjectBrowserViewController: UIViewController, UICollectionViewData
         for v in [bar, grid, empty, busyView] as [UIView] { view.addSubview(v) }
         let g = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            bar.topAnchor.constraint(equalTo: g.topAnchor, constant: 18),
+            bar.topAnchor.constraint(equalTo: g.topAnchor, constant: 12),
             bar.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 28),
-            bar.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -28),
-            grid.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 8),
+            bar.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -24),
+            grid.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 0),
             grid.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             grid.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             grid.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -122,6 +135,16 @@ final class ProjectBrowserViewController: UIViewController, UICollectionViewData
             busyStack.centerYAnchor.constraint(equalTo: busyView.centerYAnchor),
         ])
         refresh()
+    }
+
+    private static let newGray = UIColor(white: 0.5, alpha: 1)
+    private static let newGlow = UIColor(red: 1, green: 0.82, blue: 0.3, alpha: 1)
+
+    @objc private func newHovered(_ g: UIHoverGestureRecognizer) {
+        guard let b = g.view as? UIButton else { return }
+        let on = g.state == .began || g.state == .changed
+        b.configuration?.baseForegroundColor = on ? Self.newGlow : Self.newGray
+        b.layer.shadowOpacity = on ? 0.9 : 0
     }
 
     /// The grid again, as the library now is.
@@ -223,14 +246,8 @@ final class ProjectBrowserViewController: UIViewController, UICollectionViewData
             func export(_ title: String, _ f: ExportFormat) -> UIAction {
                 UIAction(title: title) { [weak self] _ in self?.onExport?(id, f, source()) }
             }
-            let exportMenu = UIMenu(title: "Export", image: UIImage(systemName: "square.and.arrow.up"), children: [
-                export("JPEG, on the canvas colour", .jpeg),
-                export("PNG, transparent", .png),
-                export("Photoshop (PSD)", .psd),
-                UIMenu(title: "Export Screen Print", image: UIImage(systemName: "square.stack.3d.down.right"),
-                       children: [export("PNG for each colour group", .films),
-                                  export("Photoshop, a layer for each group", .filmsPSD)]),
-            ])
+            let exportMenu = UIMenu(title: "Export", image: UIImage(systemName: "square.and.arrow.up"),
+                                    children: ExportFormat.menu.map { export($0.title, $0.format) })
             return UIMenu(children: [
                 UIAction(title: "Rename…", image: UIImage(systemName: "pencil")) { [weak self] _ in
                     self?.rename(id, e.name)

@@ -1,7 +1,7 @@
 // PSDCodec.c
 //
 // See PSDCodec.h. Follows Adobe's "Photoshop File Formats Specification":
-// header, colour mode data, image resources, layer and mask information
+// header, color mode data, image resources, layer and mask information
 // (layer records, then each layer's channel data), image data (the merged
 // picture). Every length is checked against the end of what holds it, so
 // a damaged file is refused instead of read past.
@@ -398,7 +398,7 @@ static int read_record(Reader *r, Record *rec) {
     return r->ok;
 }
 
-/// Colour planes as RGB: `mode` 1 grayscale, 3 RGB, 4 CMYK (stored as
+/// Color planes as RGB: `mode` 1 grayscale, 3 RGB, 4 CMYK (stored as
 /// 255 - ink).
 static void to_rgb(int mode, uint8_t **planes, size_t i, uint8_t *rgb) {
     if (mode == 1) {
@@ -415,7 +415,7 @@ static void to_rgb(int mode, uint8_t **planes, size_t i, uint8_t *rgb) {
     }
 }
 
-static int colour_channels(int mode) { return mode == 1 ? 1 : mode == 4 ? 4 : 3; }
+static int color_channels(int mode) { return mode == 1 ? 1 : mode == 4 ? 4 : 3; }
 
 /// Reads one layer's channel data (the reader at its first channel) into
 /// rec->out.rgba, applying its pixel mask.
@@ -440,7 +440,7 @@ static int read_layer_pixels(Reader *r, Record *rec, int depth, int mode) {
         uint8_t **target = NULL;
         uint8_t *plane = NULL;
         int maskKind = 0;
-        if (ch.id >= 0 && ch.id < colour_channels(mode) && px > 0) {
+        if (ch.id >= 0 && ch.id < color_channels(mode) && px > 0) {
             target = &planes[ch.id];
         } else if (ch.id == -1 && px > 0) {
             target = &alpha;
@@ -580,13 +580,13 @@ int psd_read(const uint8_t *data, size_t length, PSDDocument *out, char *error, 
         static const char *names[] = {"Bitmap", "Grayscale", "Indexed", "RGB", "CMYK", "?", "?", "Multichannel",
                                       "Duotone", "Lab"};
         fail(error, errorLength, "%s documents can't be read; save it as RGB.",
-             mode >= 0 && mode < 10 ? names[mode] : "This colour mode's");
+             mode >= 0 && mode < 10 ? names[mode] : "This color mode's");
         return 0;
     }
     out->width = (int32_t)width;
     out->height = (int32_t)height;
 
-    skip(&r, u32(&r));   // colour mode data
+    skip(&r, u32(&r));   // color mode data
     // Image resources: only the resolution (ResolutionInfo, 1005) is kept.
     {
         uint32_t resources = u32(&r);
@@ -653,8 +653,8 @@ int psd_read(const uint8_t *data, size_t length, PSDDocument *out, char *error, 
     // The merged image.
     if (r.ok && r.at + 2 <= r.n) {
         int compression = u16(&r);
-        int colours = colour_channels(mode);
-        int count = channels < colours ? channels : colours + (channels > colours ? 1 : 0);
+        int colors = color_channels(mode);
+        int count = channels < colors ? channels : colors + (channels > colors ? 1 : 0);
         uint8_t *planes[5] = {0, 0, 0, 0, 0};
         size_t px = (size_t)width * (size_t)height;
         int ok = 1;
@@ -679,15 +679,15 @@ int psd_read(const uint8_t *data, size_t length, PSDDocument *out, char *error, 
         if (ok) {
             uint8_t *rgba = (uint8_t *)malloc(px * 4);
             if (rgba) {
-                // The first channel past the colours is the merged
+                // The first channel past the colors is the merged
                 // transparency when the layer count says so.
-                uint8_t *alpha = (negative && count > colours) ? planes[colours] : NULL;
+                uint8_t *alpha = (negative && count > colors) ? planes[colors] : NULL;
                 for (size_t i = 0; i < px; ++i) {
                     uint8_t *q = rgba + i * 4;
                     to_rgb(mode, planes, i, q);
                     q[3] = alpha ? alpha[i] : 255;
                     // Undo the white matte Photoshop puts under the merged
-                    // colours.
+                    // colors.
                     if (alpha && q[3] < 255) {
                         unsigned a = q[3];
                         for (int c = 0; c < 3; ++c) {
@@ -877,7 +877,7 @@ uint8_t *psd_write(const PSDDocument *doc, size_t *outLength) {
     w32(&w, (uint32_t)doc->width);
     w16(&w, 8);
     w16(&w, 3);
-    w32(&w, 0);   // colour mode data
+    w32(&w, 0);   // color mode data
     // Image resources: the resolution, when there is one (ResolutionInfo:
     // 16.16 pixels per inch across and down, shown in inches).
     if (doc->resolution > 0) {
@@ -927,7 +927,7 @@ uint8_t *psd_write(const PSDDocument *doc, size_t *outLength) {
         if (L->kind == PSD_LAYER_FOLDER_END) blend = fourcc("norm");
         w32(&w, blend);
         w8(&w, L->opacity);
-        w8(&w, 0);
+        w8(&w, L->kind == PSD_LAYER_PIXELS && L->clipping ? 1 : 0);
         // Visible unless hidden; bit 3 says bit 4 means something; bit 4
         // marks a folder's end (its pixels don't count).
         uint8_t flags = (uint8_t)((L->hidden ? 0x02 : 0) | 0x08 | (L->kind == PSD_LAYER_FOLDER_END ? 0x10 : 0));
@@ -996,7 +996,7 @@ uint8_t *psd_write(const PSDDocument *doc, size_t *outLength) {
     if (!row || !packed) w.ok = 0;
     for (int c = 0; c < planesOut && w.ok; ++c)
         for (int y = 0; y < H && w.ok; ++y) {
-            // Photoshop keeps the merged colours matted with white where
+            // Photoshop keeps the merged colors matted with white where
             // the picture is see-through; its alpha stays as it is.
             for (int x = 0; x < W; ++x) {
                 const uint8_t *q = doc->composite + ((size_t)y * W + x) * 4;

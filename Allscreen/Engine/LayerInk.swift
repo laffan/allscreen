@@ -3,7 +3,7 @@
 // Allscreen: a project's other layers as the canvas shows them under and
 // over the open one. Each layer's ink is kept by the renderer on the GPU
 // (coverage, cropped to where it has any), so laying them again in new
-// colours, without a layer or with one more is a few draws, not a read
+// colors, without a layer or with one more is a few draws, not a read
 // and a flatten of every picture (see Renderer.showLayers).
 
 import Foundation
@@ -55,9 +55,9 @@ struct LayerCoverage {
     }
 }
 
-/// Layers of one colour group lying next to one another under (or over)
+/// Layers of one color group lying next to one another under (or over)
 /// the open layer, bottom first, each at its opacity: they gather as ink
-/// over ink, then lie in the group's colour at the group's opacity.
+/// over ink, then lie in the group's color at the group's opacity.
 struct LayerRun {
     var color: SIMD3<Float>
     var opacity: Float

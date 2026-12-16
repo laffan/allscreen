@@ -1,6 +1,6 @@
 # Allscreen
 
-An iPad app (Swift + Metal) for drawing and laying out designs for screen printing. Each design is a project of up to five colour groups, one per screen. Every mark is drawn in black ink, and the group it is in gives its colour. Export gives the print shop a film for each screen.
+An iPad app (Swift + Metal) for drawing and laying out designs for screen printing. Each design is a project of up to five color groups, one per screen. Every mark is drawn in black ink, and the group it is in gives its color. Export gives the print shop a film for each screen.
 
 Allscreen started as a fork of [Carnet](https://github.com/laffan/carnet), a painting app, and keeps Carnet's wet-media engine. Its ink, pencil and paint still flow, pool and drag as they do there, but every mark now prints as one flat, opaque ink. How the engine works is in [docs/ENGINE.md](docs/ENGINE.md) (Carnet's notes, kept as they were).
 
@@ -8,26 +8,31 @@ Allscreen started as a fork of [Carnet](https://github.com/laffan/carnet), a pai
 
 ## Projects
 
-The app opens to a grid of projects, newest first. Each thumbnail opens its project, and a long press gives Rename, Duplicate, Export and Delete. At the top right are **New Project** (+) and **Import Photoshop File**.
+The app opens to a grid of projects, newest first, with no title over it. Each thumbnail opens its project, and a long press gives Rename, Duplicate, Export and Delete. The large **+** at the top right (as in Carnet) has:
+* **New File**: a new, empty project (below).
+* **Import PSD**: a Photoshop file from Files (see [Photoshop files](#photoshop-files)).
+* **Open Image**: a picture from Files becomes a project the picture's size at its own resolution (300 dpi when the file names none, and smaller when the iPad can't hold it at full size), with one color group holding the picture as an image layer.
 
-**New Project** has these options:
+**New File** has these options:
 * Width and height in inches or centimetres.
 * US print-shop presets: Half Letter, Letter, Legal, Tabloid, 12 × 18, 18 × 24 and 24 × 36. Each comes in portrait or landscape.
 * 300 dpi, unless **Change DPI** sets another resolution. The sheet shows the pixel size, and warns when a size is too large for the iPad.
 
-A project is a layered drawing that maps onto a Photoshop file (see [Photoshop files](#photoshop-files)). Carnet's notebooks, scraps, desk and scratch paper are gone. So are its paper, canvas and colour options: the canvas lies on dark grey.
+A project is a layered drawing that maps onto a Photoshop file (see [Photoshop files](#photoshop-files)). Carnet's notebooks, scraps, desk and scratch paper are gone. So are its paper, canvas and color options: the canvas lies on dark grey.
 
-## Colour groups
+## Color groups
 
-The **Colour Groups** panel opens from the top bar, where Carnet's layers button was. It lists the groups, top first, and each group's layers.
+The **Color Groups** panel opens from the top bar, where Carnet's layers button was. It lists the groups, top first, and each group's layers.
 
-* A group is a top-level folder with one colour. It can hold any number of layers, and a project has at most five groups. Groups are shown by their colour alone, with no name; a Photoshop export still names them (Colour 1, Colour 2 …).
-* A group's heading has a drag handle and an eye at the left, and a **+** menu (New Layer, New Pattern Layer) and the group's colour dot at the right. The handle sits over the layers' pictures, and the dots line up with the canvas's dot under the groups. Drag the handle to move the group up or down the list; a line shows where it will go. Hold the heading for **Delete Group**. A thin rule parts the groups; the open layer's highlight, the canvas row and the button share one corner radius, the thumbnails a smaller one inside it.
-* A colour dot opens the colour picker. The picker has a big colour wheel, recent colours, and the palettes under the wheel. At the top, a swatch split in two shows the original colour and the new one side by side. It scrolls only when the drag starts on its grey background: a touch on the wheel, a swatch or the compared colours is theirs alone.
-* Under the groups is the **canvas colour**, the paper the print is shown on. It goes into exports.
+* A group is a top-level folder with one color. It can hold any number of layers, and a project has at most five groups. Groups are shown by their color alone, with no name; a Photoshop export still names them (Color 1, Color 2 …).
+* A group's heading has a drag handle and an eye at the left, and a **+** menu (New Layer, New Pattern Layer) and the group's color dot at the right. The handle sits over the layers' pictures, and the dots line up with the canvas's dot under the groups. Drag the handle to move the group up or down the list; a line shows where it will go. Hold the heading for **Delete Group**. A thin rule parts the groups; the open layer's highlight, the canvas row and the button share one corner radius, the thumbnails a smaller one inside it.
+* A color dot opens the color picker. The picker has a big color wheel, recent colors, and the palettes under the wheel. At the top, a swatch split in two shows the original color and the new one side by side. It scrolls only when the drag starts on its grey background: a touch on the wheel, a swatch or the compared colors is theirs alone.
+* The **eyedropper**, at the picker's top right, closes the picker and the panel. Touch the canvas and drag: a loupe shows the color under the finger and a magnifier the pixels round it. Lifting the finger sets that color (from the canvas as shown) for the group or the canvas, adds it to the recent colors, and opens the panel and the picker again. **Cancel** in the note at the top gives up.
+* Under the groups is the **canvas color**, the paper the print is shown on. It goes into exports.
 * Rows can be dragged between groups, hidden, renamed and deleted. The row menu also has **Merge Down**: it draws the layer onto the drawing layer under it, at the canvas's resolution, then removes it. Undo on that layer takes the marks back off.
+* **Clipping layers** work like Photoshop's clipping masks. Hold a layer and choose **Make Clipping Layer** (its name is then underlined; **Release Clipping Layer** undoes it). Layers clipped to it sit directly above it, indented, with a small arrow down to it, and show only where it has ink. To clip a layer, drag it onto the clipping layer (just above it, or among its clipped layers), or choose **Clip to Layer Below** when the layer under it clips or is clipped. A layer dropped at the top of the clipped layers keeps how it was, unless it was pulled sideways while dragged: about an indent to the right clips it, to the left releases it. Dragged anywhere else, it is released; **Release from Clipping Layer** does the same in place. While a clipped layer is open, the part its clipping layer hides shows at 30%; while the clipping layer itself is open, it is an ordinary layer and its clipped layers show whole. Hiding the clipping layer hides its clipped layers too. Exports are always clipped. A Photoshop export keeps the clipped layers' own pixels and marks them clipped, as Photoshop does.
 
-On the canvas, the open layer draws live in its group's colour. The other layers lie under and over it in their own groups' colours. The canvas shows marks as print ink: their coverage, with no light, relief or texture on top.
+On the canvas, the open layer draws live in its group's color. The other layers lie under and over it in their own groups' colors. The canvas shows marks as print ink: their coverage, with no light, relief or texture on top.
 
 ## Tools
 
@@ -39,10 +44,10 @@ The sidebar holds the brush tools and the selection, stamp and text tools. Hold 
 | **Pencil** | Graphite with less paper grain than Carnet's, for cleaner screens. |
 | **Marker** | A poster marker's felt nib laying opaque ink. By default the nib's broad edge lies square across the stroke, so every line is the same width and starts and ends flat, with frayed, fibrous ends rather than a hard cut. The **Chisel** switch makes it a chisel nib instead: its broad edge lies across the way the Pencil leans, as a real one sits flat on the paper, so a line drawn across the edge is broad, one drawn along it thin, and every stroke starts and ends on the edge's slanted cut. Its **Age** setting is how dried out it is. A fresh marker lays a solid line whose edge follows the paper's fibres and wanders a little, with specks of paper along its edges and a small lip of ink where it lands. An old one streaks along the stroke, breaks at its rim and skips on the paper's tooth, more the faster it moves. A stroke drains the nib and a pause refills it. Ends landed or lifted on the move thin and streak. Held still, a fresh nib bleeds into the paper round its print; an old one stays streaked. |
 | **Oil** | Heavy paint that keeps its strokes, with no highlights or shadows, from a flat brush: its ends are square and ragged with its bristles, and lifted on the move it frays into streaks. |
-| **Cut** | Draw around marks to float them. Then move, turn, scale, repeat, tear, copy, remove, or **Fill** the outline with ink (the bucket). **Flip Horizontal** and **Flip Vertical** flip the selection as it is seen, about its frame's middle (a pasted image or a guide being moved flips too). **Invert Selection** puts the selection down where it is and selects the rest of the layer instead; inverting again gives the shape back. The layers button (**To New Layer**) has **Copy to New Layer** and **Cut to New Layer**: the marks as they float (torn and recoloured, without their repeats) go onto a new layer just above this one, where they lie, as a placed picture, and that layer opens; Cut also takes them off this layer (Undo there brings them back). An outline round nothing stays up as an empty selection: only Fill and Cancel can be used on it, and the other tools are dimmed until it is filled. After Fill the selection stays up, holding the fill (and anything under it), ready to move, copy and the rest; tap outside it to put it down. Colour tools such as Tint are gone. |
+| **Cut** | Draw around marks to float them. Then move, turn, scale, repeat, tear, copy, remove, or **Fill** the outline with ink (the bucket). **Flip Horizontal** and **Flip Vertical** flip the selection as it is seen, about its frame's middle (a pasted image or a guide being moved flips too). **Invert Selection** puts the selection down where it is and selects the rest of the layer instead; inverting again gives the shape back. The layers button (**To New Layer**) has **Copy to New Layer** and **Cut to New Layer**: the marks as they float (torn and recolored, without their repeats) go onto a new layer just above this one, where they lie, as a placed picture, and that layer opens; Cut also takes them off this layer (Undo there brings them back). An outline round nothing stays up as an empty selection: only Fill and Cancel can be used on it, and the other tools are dimmed until it is filled. After Fill the selection stays up, holding the fill (and anything under it), ready to move, copy and the rest; tap outside it to put it down. Color tools such as Tint are gone. |
 | **Ruler** | Carnet's guides: ruler, circle, square and curve. |
 | **Stamp** | Carnet's stamps, printed clean: the stamp's shape laid flat at full ink, without the paper's grain, the pad's clouds or grit. |
-| **Text** | Tap to set text, or tap text to edit it. Once a text layer is set or opened, its frame shows: drag its handles to move, scale or turn it (the text is set again at the new size), or use Edit Text. Put down with Done or a tap off it; with another tool, a tap on the canvas brings the frame back. See below. |
+| **Text** | Tap to set text. Tap text to select it: its frame shows, with handles to move, scale or turn it. Double-tap selected text, or use Edit Text, to type in it; a tap outside the text while typing ends typing and goes back to the frame. Put down with Done or a tap off the frame; with another tool, a tap on the canvas brings the frame back. See below. |
 
 **Create Guide** (in the selection's tray) turns the selection into a guide: a tinted, see-through picture held over the canvas to draw against. Marks made into a guide come off the page, so the guide alone shows them (after Copy, the copy becomes the guide and the original stays). The guide's menu (its button at the top right corner) has its tint and opacity, **Edit Guide** (move, turn, scale or tear it), **Release Guide**, which puts it back on the page as marks where it is now, and **Delete Guide**, which removes it and leaves nothing behind (after a confirmation; Undo can bring the marks back, as taking them off the page was a step). A guide is not saved with the drawing. Switching layers or cropping releases it, and so does any other way of leaving the layer. If the app is ended while it is away, the guide is kept beside its layer and comes back when the layer opens.
 
@@ -51,12 +56,14 @@ Carnet's sponge is not offered. The engine still has it, so a drawing with spong
 Above the tools are four buttons:
 * **Move**: while it is on, no other tool is. A drag moves the open layer: a drawing layer's marks, or an image or text layer itself. Tap it again to go back to the tool.
 * **Zoom**: the page's zoom.
-* **Guides**: rulers along the top and left of the page, in the project's units (inches or centimetres). Drag from a ruler to make a guide across the page (dropped back on the ruler, or off the page, it isn't made). Each guide has a marker on the ruler it crosses: drag the marker along the ruler, or the guide itself with a finger, to move it; tap the marker to remove the guide, after a confirmation. A guide moved off the page stops at its edge. Guides are saved with the project and hide when the rulers do.
+* **Guides**: rulers along the top and left of the page, in the project's units (inches or centimetres). Drag from a ruler to make a guide across the page (dropped back on the ruler, or off the page, it isn't made). Each guide has a marker on the ruler it crosses: drag the marker along the ruler, or the guide itself with a finger, to move it; tap the marker to remove the guide, after a confirmation. While a guide is dragged, its distances to the nearest page edge or guide on each side (of the same direction) are shown, measured in the project's units, beside the finger. A guide moved off the page stops at its edge. Guides are saved with the project and hide when the rulers do.
 * **Recent brushes**: the brushes used last.
+
+On the canvas, a two-finger tap undoes and a three-finger tap redoes.
 
 ### Crop
 
-Tap the print size at the top right of the top bar to crop the page. The page is fitted, square to the screen, with a box round all of it. Drag inside the box to move it, or drag a corner or edge to size it. Its size shows above it, in the project's units and in pixels. **Crop** cuts this project to the box after a confirmation, as it can't be undone. **New Copy** makes a cropped copy and opens it, leaving this project as it is. Every layer shows only the part in the box, at the same resolution and on the same paper, and nothing is enlarged. Image and text layers, a pattern's tile and the ruler guides keep their place on the page; guides outside the box go. A radial pattern turns about the new page's middle.
+Tap the print size at the top right of the top bar to crop the page. The page is fitted, square to the screen, with a box round all of it, and stays still while the box is up (the canvas's pan, zoom and turn are off). Drag inside the box to move it, or drag a corner or edge to size it. Its size shows above it, in the project's units and in pixels. **Crop** cuts this project to the box after a confirmation, as it can't be undone. **New Copy** makes a cropped copy and opens it, leaving this project as it is. Every layer shows only the part in the box, at the same resolution and on the same paper, and nothing is enlarged. Image and text layers, a pattern's tile and the ruler guides keep their place on the page; guides outside the box go. A radial pattern turns about the new page's middle.
 
 ### Image layers
 
@@ -64,28 +71,28 @@ A pasted or dropped image becomes a layer of its own, like a Photoshop smart obj
 
 An image layer is not painted on. Tap the canvas while it is open to float it in the transform frame, which offers only Cancel and Done. Merge Down draws it, at the canvas's resolution, into the layer below.
 
-Image and text layers can't be drawn on or cut with the lasso. A Pencil stroke on one, or dragged from outside its transform frame, does nothing to the layer: the colour groups button turns red for a moment and says so ("Text layer: can't draw here", or "Text layer: No lasso select" in Cut), with a warning tap. A finger dragged outside the frame still moves the layer, and with Move on, any drag does.
+Image and text layers can't be drawn on. A Pencil stroke on one, or dragged from outside its transform frame, does nothing to the layer: the color groups button turns red for a moment and says so ("Text layer: can't draw here"), with a warning tap. A finger dragged outside the frame still moves the layer, and with Move on, any drag does. Text layers can't be cut with the lasso either ("Text layer: No lasso select" in Cut). On an image layer the lasso works: when the outline is closed, **Rasterize Image Layer?** asks to turn the layer into a drawing layer at the canvas's resolution, as it is placed, and the cut goes on from there. That drops the full-resolution original, so the layer can't be scaled up from it again; Undo on the layer then takes the picture off, leaving it empty.
 
 In the transform frame, and when turning the stamp, a guide or a piece in the stamp editor, holding **Shift** on a hardware keyboard turns in 45° steps only. Without Shift, the stamp and guides still hold briefly at each 45°.
 
 ### Text layers
 
-Text is typed in place, at the canvas's zoom and turn, in its group's colour. **Text Options** sets:
+Text is typed in place, at the canvas's zoom and turn, in its group's color. **Text Options** sets:
 * family and style;
 * size, in points at the project's resolution;
 * line height and letter spacing;
 * alignment;
 * wrapping, with a wrap width in the project's units.
 
-Done makes the text a layer of its own. Like an image layer, tapping it floats it in the transform frame, which adds **Edit Text**. Scaling a text layer changes its type size rather than its pixels, so it stays sharp.
+Done makes the text a layer of its own. A tap on it selects it in the transform frame, which adds **Edit Text**; a double-tap inside the frame edits it too. Scaling a text layer changes its type size rather than its pixels: when a handle or a two-finger pinch is let go, the text is set again at the new size, so it stays sharp while still in the frame, and Done keeps it so.
 
 **Fonts** come in through **Import Font…** (in the menu or the font list), or by dropping font files on the canvas. They go into an app-wide library in Application Support/Fonts, which every project can use. Imported families can be removed from the font list. A project opened on another iPad keeps its text pictures. Editing text there needs the font, and text whose font is missing is set in Helvetica.
 
 ### Pattern layers
 
-**New Pattern Layer**, in a group's menu, makes a layer whose tile repeats over the whole canvas. The tile shows as a dashed frame, a quarter of the page's shorter side to start, in the middle. Draw in the tile or on any copy of it: every stroke is drawn into the tile, so it shows on every copy. A stroke that crosses the tile's edge carries on at the far edge, so the copies meet without a seam. Drag a handle of the frame with a finger to size the tile. With a brush as the tool, one finger dragged from anywhere outside the tile moves the tile (it stays on the page); inside the tile, one finger still slides the page, and two fingers slide it anywhere. The layer is redrawn from its strokes when you let go. Mirror shows the lines the tile is mirrored about as dotted lines across the page; Radial shows each turned copy's outline and a cross at the middle they turn about.
+**New Pattern Layer**, in a group's menu, makes a layer whose tile repeats over the whole canvas. The tile shows as a dashed frame, a quarter of the page's shorter side to start, in the middle. Draw in the tile or on any copy of it: every stroke is drawn into the tile, so it shows on every copy. A stroke that crosses the tile's edge carries on at the far edge, so the copies meet without a seam. Drag a handle of the frame with a finger to size the tile. With a brush as the tool, one finger dragged from anywhere outside the tile moves the tile (it stays on the page); inside the tile, one finger still slides the page, and two fingers slide it anywhere. The layer is redrawn from its strokes when you let go. The repeat is shown in blue dashed lines like a guide: around the tile for Brick and Half Drop (one repeat), along every line the tile is mirrored about, across the page, for Mirror, and for Radial around the tile and along the seams, the lines from the middle half way between neighbouring copies. Grid has only the tile's handles.
 
-While a pattern layer is open, the top bar shows how its tile repeats, as a menu on a button shaded like the colour groups button:
+While a pattern layer is open, the top bar shows how its tile repeats, as a menu on a button shaded like the color groups button:
 * **Grid**: side by side, in rows and columns.
 * **Brick**: each row offset by half a tile.
 * **Half Drop**: each column offset by half a tile.
@@ -96,39 +103,44 @@ Changing the repeat also redraws the layer. **Move** slides the whole pattern; i
 
 ## Export
 
-The menu's **Export** offers:
-* **JPEG**: the print on the canvas colour.
-* **PNG**: the inks alone, on a transparent background.
-* **Photoshop (PSD)**: the layered project. See below.
-* **Export Screen Print**: one film per shown colour group, black where the group prints and white elsewhere, with edges anti-aliased in grey. You can have either a PNG per group, or one Photoshop file with a layer per group.
+The menu's **Export** (and a project's long-press menu) offers, in this order:
+* **Colors (subtractive)**, the default for screen printing: one film per shown color group, as a PNG, black where the group prints and white elsewhere, with edges anti-aliased in grey. Each group's film has the groups above it cut out of it, so every color is printed on bare paper and none overprints another. Where a group above is partly covered (a grey edge), what is left is in proportion.
+* **Colors (additive)**: each group's film is that group together with every group above it, so each screen prints over the ones before and the upper colors cover the lower.
+* **Colors (unchanged)**: each group's film is its own marks, as drawn, overprints and all.
+* **PNG (Transparent)**: the inks alone, on a transparent background.
+* **PSD**: the layered project. See below.
+* **JPG**: the print on the canvas color.
+
+Films are numbered in print order, the bottom group first (`… 1 Color 1.png` is the first screen to print).
 
 Every export is at the project's pixel size and says its resolution, so it opens at print size.
 
 ## Photoshop files
 
 **Exported PSDs** are laid out like this:
-* A "Canvas" layer in the canvas colour is at the bottom.
-* Above it, each colour group is a folder holding its layers.
-* Each layer's pixels are in its group's colour, with alpha as the ink.
-* Group and layer names, visibility, opacity and folder open/closed state are kept.
+* A "Canvas" layer in the canvas color is at the bottom.
+* Above it, each color group is a folder holding its layers.
+* Each layer's pixels are in its group's color, with alpha as the ink.
+* Group and layer names, visibility, opacity, folder open/closed state and clipping are kept.
 
 **Imported PSDs** are read like this:
-* Top-level folders become colour groups. Folders inside them are flattened into their layers.
+* Top-level folders become color groups. Folders inside them are flattened into their layers.
 * Each run of top-level layers between folders becomes a group.
 * Past five groups, the lowest are merged into the fifth.
-* A group takes the colour of its marks, so an Allscreen export reads back with its colours.
-* A bottom layer that is one opaque colour becomes the canvas colour.
+* A group takes the color of its marks, so an Allscreen export reads back with its colors.
+* A bottom layer that is one opaque color becomes the canvas color.
 * Each layer becomes ink: by alpha where it has transparency, or by darkness where it is opaque (a scan).
 * Blend modes are read as Normal.
+* A clipped layer is clipped into its own pixels (it comes in as an ordinary layer, already cut to its clipping layer).
 
 Limits on Photoshop round trips:
 * Image and text layers export as pixel layers, so their originals and text stay in Allscreen only.
-* An empty group exports no pixels, so it comes back with a starting colour, not its own.
+* An empty group exports no pixels, so it comes back with a starting color, not its own.
 
 ## Files
 
 Projects are kept in Application Support/Drawings:
-* Each project has a `<id>.layers` file (JSON): its groups and layers, canvas colour, resolution and units.
+* Each project has a `<id>.layers` file (JSON): its groups and layers, canvas color, resolution and units.
 * Each layer is a drawing:
   * `<id>.carnet`: the recorded strokes (the engine's format; from version 16, a pattern layer's tile and repeat too; version 17 is written only when a placement is flipped, as a negative scale);
   * `.json`: name and size;
@@ -154,7 +166,7 @@ These run on Linux or macOS from `harness/`:
 * `make check` mock-compiles `Kernels.metal` and checks the Metal names.
 * `make test` runs the engine's stroke, style, media, erase and placement tests and the PSD codec tests.
 * `./build/strokegen pattern <grid|brick|half|mirror|radial> out.dabs` draws strokes across a pattern tile's edges, inside it and on a far copy, and prints the `CARNET_PATTERN=…` setting to render them with: `CARNET_PATTERN=… CARNET_PRINT=1 ./build/run out.dabs 0 out`. The Swift that draws strokes into the tile (`Engine/PatternRepeat.swift`) and the shader code that shows it (`patternSource` in `CarnetCore.h`) are the app's own.
-* `make projectfiles` runs the tests for colour groups, coverage, composites, the PSD import plan, print sizes and the flood fill (FloodFill, kept for a fill of a closed shape though no tool uses it now).
+* `make projectfiles` runs the tests for color groups, coverage, composites, the PSD import plan, print sizes and the flood fill (FloodFill, kept for a fill of a closed shape though no tool uses it now).
 
 `make test` stops at one check in `media_test` (the move preview on dark graph paper differs by 6.3 of 255 against a limit of 6). Carnet's own harness fails the same check, and Allscreen doesn't offer that paper. The tests after it (`erase_test`, `place_test`) pass when run on their own. Three `stroke_test` checks inherited from Carnet assumed rules its engine no longer has. They now test the current rules.
 
@@ -167,5 +179,7 @@ These run on Linux or macOS from `harness/`:
 * A guide kept while the app is away does not keep tears made on it after it became a guide.
 * Marks made into a guide are not in the drawing until the guide is released, so an export made while a guide is up leaves them out.
 * Crop redraws every layer from its strokes as it opens (the canvases kept beside them are dropped), so the first opening of each layer after a crop is slower.
+* Moving a clipping layer leaves its clipped layers where they were: they are released, unless they now sit over another clipping layer. While dragging a layer in the list, the indent it would take is not shown until it is let go.
+* Rasterizing an image layer for the lasso is not undone by Undo: Undo takes the rasterized picture off the layer, and the original image is gone.
 * Pattern layers: wet ink and paint flow only where they were drawn, so a pool that spreads across the tile's edge after the stroke does not carry on at the far edge, and can leave a slight seam. Undo takes back strokes, not a change of tile or repeat. Merge Down onto a pattern layer repeats what is merged (only its part inside the tile shows).
-* Carnet's engine notes in docs/ENGINE.md still describe features Allscreen hides (paper surfaces, colour mixing, the scratch paper).
+* Carnet's engine notes in docs/ENGINE.md still describe features Allscreen hides (paper surfaces, color mixing, the scratch paper).

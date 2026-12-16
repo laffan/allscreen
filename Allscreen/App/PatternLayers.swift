@@ -7,7 +7,7 @@
 
 import UIKit
 
-/// The tile's frame on the canvas: a dashed outline with eight handles
+/// The tile's frame on the canvas: a blue dashed outline with eight handles
 /// (its corners and the middles of its sides). A finger (or the pointer)
 /// on a handle sizes the tile; one dragged from outside the tile moves it
 /// (while a brush is the tool, when one finger would slide the page). The
@@ -25,7 +25,7 @@ final class PatternZoneOverlay: UIView, UIGestureRecognizerDelegate {
         }
     }
     /// How the tile repeats: Mirror shows the lines it is mirrored about,
-    /// Radial its turned copies and the middle they turn about.
+    /// Radial the seams between its turned copies (drawRepeatGuides).
     var mode: PatternRepeat.Mode = .grid { didSet { if mode != oldValue { setNeedsDisplay() } } }
     var count = 6 { didSet { if count != oldValue { setNeedsDisplay() } } }
     /// The tile as a handle is dragged, and where it is let go (nil: the
@@ -184,82 +184,72 @@ final class PatternZoneOverlay: UIView, UIGestureRecognizerDelegate {
         return SIMD4(x0, y0, (x1 - x0).rounded(), (y1 - y0).rounded())
     }
 
-    /// The lines a Mirror pattern is mirrored about (every side of every
-    /// copy), or a Radial one's turned copies and its middle: dotted, under
-    /// the tile's frame. Canvas pixels, as the composite has them
-    /// (PatternTiling): the copies turn about the canvas's middle.
+    /// The repeat's guide lines, dashed in the guides' blue: a single
+    /// repeat's outline (the tile, for the grid, the brick and the half
+    /// drop, whose handles size it); for Mirror, every line it is mirrored
+    /// about, across the canvas; for Radial, the seams between its turned
+    /// copies, out from the middle they turn about (and the tile). Canvas
+    /// pixels, as the composite has them (PatternTiling).
     private func drawRepeatGuides(_ t: SIMD4<Float>, _ toView: (SIMD2<Float>) -> CGPoint) {
         let path = UIBezierPath()
         let size = canvasSize
+        func outline() {
+            let corners = [SIMD2(t.x, t.y), SIMD2(t.x + t.z, t.y), SIMD2(t.x + t.z, t.y + t.w), SIMD2(t.x, t.y + t.w)]
+                .map(toView)
+            path.move(to: corners[0])
+            for c in corners.dropFirst() { path.addLine(to: c) }
+            path.close()
+        }
         switch mode {
         case .mirror:
             guard t.z >= 1, t.w >= 1, size.x > 0, size.y > 0 else { return }
-            // x = x0 + k w down the canvas, y = y0 + k h across it; the
-            // tile's own sides are its frame.
+            // x = x0 + k w down the canvas, y = y0 + k h across it.
             var x = t.x - t.z * (t.x / t.z).rounded(.down)
             while x <= size.x {
-                if abs(x - t.x) > 0.5 && abs(x - (t.x + t.z)) > 0.5 {
-                    path.move(to: toView(SIMD2(x, 0)))
-                    path.addLine(to: toView(SIMD2(x, size.y)))
-                }
+                path.move(to: toView(SIMD2(x, 0)))
+                path.addLine(to: toView(SIMD2(x, size.y)))
                 x += t.z
             }
             var y = t.y - t.w * (t.y / t.w).rounded(.down)
             while y <= size.y {
-                if abs(y - t.y) > 0.5 && abs(y - (t.y + t.w)) > 0.5 {
-                    path.move(to: toView(SIMD2(0, y)))
-                    path.addLine(to: toView(SIMD2(size.x, y)))
-                }
+                path.move(to: toView(SIMD2(0, y)))
+                path.addLine(to: toView(SIMD2(size.x, y)))
                 y += t.w
             }
         case .radial:
+            outline()
             let n = max(count, 1)
             let c = size * 0.5
-            let corners = [SIMD2(t.x, t.y), SIMD2(t.x + t.z, t.y), SIMD2(t.x + t.z, t.y + t.w), SIMD2(t.x, t.y + t.w)]
-            // Each copy's frame: the tile turned k / n of the way round.
-            for k in 1..<max(n, 1) {
-                let m = PatternLinear.turn(2 * Float.pi * Float(k) / Float(n))
-                let turned = corners.map { toView(m.apply($0 - c) + c) }
-                path.move(to: turned[0])
-                for q in turned.dropFirst() { path.addLine(to: q) }
-                path.close()
+            guard n > 1 else { break }
+            // The copies sit 1 / n of a turn apart, starting from the
+            // tile's: a seam half way between each two, from the middle
+            // to past the canvas's edge.
+            let d = SIMD2(t.x + t.z * 0.5, t.y + t.w * 0.5) - c
+            let start = (d.x * d.x + d.y * d.y) > 0.25 ? atan2(d.y, d.x) : -Float.pi / 2
+            let reach = (size.x * size.x + size.y * size.y).squareRoot() + 1
+            for k in 0..<n {
+                let a = start + Float.pi * (2 * Float(k) + 1) / Float(n)
+                path.move(to: toView(c))
+                path.addLine(to: toView(c + reach * SIMD2(cos(a), sin(a))))
             }
-            // The middle they turn about: a small cross.
-            let mid = toView(c)
-            let arm: CGFloat = 9
-            path.move(to: CGPoint(x: mid.x - arm, y: mid.y))
-            path.addLine(to: CGPoint(x: mid.x + arm, y: mid.y))
-            path.move(to: CGPoint(x: mid.x, y: mid.y - arm))
-            path.addLine(to: CGPoint(x: mid.x, y: mid.y + arm))
         default:
-            return
+            outline()
         }
+        // A dark band under a dash in the guides' blue, to read on any color.
         UIColor(white: 0, alpha: 0.3).setStroke()
-        path.lineWidth = 2.5
+        path.lineWidth = 3
         path.stroke()
-        UIColor(white: 1, alpha: 0.8).setStroke()
-        path.lineWidth = 1
-        path.setLineDash([2, 3], count: 2, phase: 0)
+        Self.guideBlue.setStroke()
+        path.lineWidth = 1.5
+        path.setLineDash([6, 4], count: 2, phase: 0)
         path.stroke()
     }
+
+    private static let guideBlue = UIColor(red: 0.0, green: 0.78, blue: 1.0, alpha: 0.95)
 
     override func draw(_ rect: CGRect) {
         guard let t = tile, let toView = toView else { return }
         drawRepeatGuides(t, toView)
-        let corners = [SIMD2(t.x, t.y), SIMD2(t.x + t.z, t.y), SIMD2(t.x + t.z, t.y + t.w), SIMD2(t.x, t.y + t.w)]
-            .map(toView)
-        let outline = UIBezierPath()
-        outline.move(to: corners[0])
-        for c in corners.dropFirst() { outline.addLine(to: c) }
-        outline.close()
-        // A dark band under a light dash, to read on any colour.
-        UIColor(white: 0, alpha: 0.45).setStroke()
-        outline.lineWidth = 3
-        outline.stroke()
-        UIColor.white.setStroke()
-        outline.lineWidth = 1.5
-        outline.setLineDash([6, 4], count: 2, phase: 0)
-        outline.stroke()
         for h in handles(of: t) {
             let r = Self.dot
             let dot = UIBezierPath(ovalIn: CGRect(x: h.at.x - r, y: h.at.y - r, width: 2 * r, height: 2 * r))
@@ -273,7 +263,7 @@ final class PatternZoneOverlay: UIView, UIGestureRecognizerDelegate {
 }
 
 /// The top bar's options while a pattern layer is open: how its tile
-/// repeats (a menu, on a button shaded as the colour groups' one), and for
+/// repeats (a menu, on a button shaded as the color groups' one), and for
 /// Radial how many copies go round the page's middle (fewer, a menu of
 /// counts, more: joined as the Projects and Menu buttons are).
 final class PatternOptionsBar: UIStackView {

@@ -424,12 +424,12 @@ kernel void k_inkFine(constant CarnetUniforms& U                     [[buffer(BU
 
         float4 ol = oil.read(c);
         float4 sf = surf.read(c);
-        // Water over a water-soluble lead's marks takes their colour up.
+        // Water over a water-soluble lead's marks takes their color up.
         if (o.h > carnet::INK_HWET && sf.x > 0.0f) {
             float share = soluble.read(c).x;
             if (share > 0.0f) {
-                float3 colour = h > 0.0f ? ld.xyz : lead.read(c).xyz;
-                carnet::SolubleOut so = carnet::pencilDissolve(sf.x, share, colour, o.h,
+                float3 color = h > 0.0f ? ld.xyz : lead.read(c).xyz;
+                carnet::SolubleOut so = carnet::pencilDissolve(sf.x, share, color, o.h,
                                                              carnet::paintCoverAt(sf, ol), me.dt);
                 if (so.g != sf.x) {
                     o.p += so.pigment;
@@ -1376,6 +1376,22 @@ static inline float patternCoverageAt(int2 p, constant CarnetUniforms& U,
     return printCoverageAt(carnet::toU2(clampToCanvas(sp, U)), base, surf, oil, ink, stain);
 }
 
+// Allscreen: how much of the open layer shows at p when a clipping layer
+// clips it (CarnetUniforms.layerClipRect, layerClipParams): all of it
+// where that layer has ink, layerClipParams.y where it has none. 1 when
+// it is not clipped.
+static inline float layerClipShown(int2 p, constant CarnetUniforms& U, texture2d<float, access::read> clip)
+{
+    if (U.layerClipParams.x < 0.5f) return 1.0f;
+    float4 r = U.layerClipRect;
+    float m = 0.0f;
+    if (float(p.x) >= r.x && float(p.y) >= r.y && float(p.x) < r.z && float(p.y) < r.w) {
+        m = clip.read(carnet::toU2(carnet::i2(p.x - int(r.x), p.y - int(r.y)))).x;
+    }
+    float outside = saturate(U.layerClipParams.y);
+    return outside + (1.0f - outside) * m;
+}
+
 kernel void k_composite(constant CarnetUniforms& U               [[buffer(BUF_UNIFORMS)]],
                         device const uint2* tiles                 [[buffer(BUF_TILES)]],
                         device const uchar* wetFlags              [[buffer(BUF_WET_FLAGS)]],
@@ -1390,6 +1406,7 @@ kernel void k_composite(constant CarnetUniforms& U               [[buffer(BUF_UN
                         texture2d<float, access::write> display  [[texture(TEX_DISPLAY)]],
                         texture2d<float, access::read> layersUnder [[texture(TEX_LAYERS_UNDER)]],
                         texture2d<float, access::read> layersOver  [[texture(TEX_LAYERS_OVER)]],
+                        texture2d<float, access::read> layerClip   [[texture(TEX_LAYER_CLIP)]],
                         uint2 tg  [[threadgroup_position_in_grid]],
                         uint2 tid [[thread_position_in_threadgroup]])
 {
@@ -1404,9 +1421,9 @@ kernel void k_composite(constant CarnetUniforms& U               [[buffer(BUF_UN
 
     if ((U.flags & CARNET_COMPOSITE_PRINT) != 0) {
         // Allscreen: the marks as flat ink (carnet::printCoverage) in the
-        // open group's colour, over the canvas colour and the layers under
+        // open group's color, over the canvas color and the layers under
         // the open one, under the layers over it (all premultiplied sRGB,
-        // already in their groups' colours). An export of the marks alone
+        // already in their groups' colors). An export of the marks alone
         // is their coverage as grey on white, alpha = coverage. A pattern
         // layer shows its tile everywhere. (The flags are the same for the
         // whole dispatch, so leaving before the barrier below is safe.)
@@ -1421,7 +1438,8 @@ kernel void k_composite(constant CarnetUniforms& U               [[buffer(BUF_UN
             float4 below = layersUnder.read(c);
             col = col * (1.0f - below.w) + below.xyz;
         }
-        col = carnet::lerp(col, U.inkColor.xyz, cov * (layered ? saturate(U.layerOpacity) : 1.0f));
+        float k = layered ? saturate(U.layerOpacity) * layerClipShown(p, U, layerClip) : 1.0f;
+        col = carnet::lerp(col, U.inkColor.xyz, cov * k);
         if (layered && !paperOnly) {
             float4 above = layersOver.read(c);
             col = above.xyz + (1.0f - above.w) * col;
@@ -1476,7 +1494,7 @@ kernel void k_composite(constant CarnetUniforms& U               [[buffer(BUF_UN
     uint h = carnet::hash2i(p.x, p.y, 7u);
     float noise = (carnet::h01(h) + carnet::h01(carnet::hashU(h)) - 1.0f) / 255.0f;
     if (layered) {
-        // A layered scrap: the paper's colour (no grain: the layers are
+        // A layered scrap: the paper's color (no grain: the layers are
         // pictures, not paint on it), the layers under the open one, the
         // open one as its transparent export lays it, the layers over it.
         // All premultiplied, in sRGB, as a PSD's layers combine.
@@ -1486,7 +1504,7 @@ kernel void k_composite(constant CarnetUniforms& U               [[buffer(BUF_UN
         if (!paperOnly) {
             float3 m = saturate(srgb);
             float a = max(saturate(lit.w), 1.0f - min(m.x, min(m.y, m.z)));
-            float k = saturate(U.layerOpacity);
+            float k = saturate(U.layerOpacity) * layerClipShown(p, U, layerClip);
             col = max(m - float3(1.0f - a), float3(0.0f)) * k + (1.0f - a * k) * col;
             float4 over = layersOver.read(c);
             col = over.xyz + (1.0f - over.w) * col;
@@ -1539,6 +1557,24 @@ fragment float4 f_layerInk(LayerInkVertexOut in               [[stage_in]],
     q = carnet::i2(clamp(q.x, 0, int(ink.get_width()) - 1), clamp(q.y, 0, int(ink.get_height()) - 1));
     float k = ink.read(carnet::toU2(q)).x * L.color.w;
     return carnet::f4(L.color.xyz * k, k);
+}
+
+fragment float4 f_layerClip(LayerInkVertexOut in                [[stage_in]],
+                            constant CarnetLayerInkUniforms& L  [[buffer(0)]],
+                            texture2d<float, access::read> ink  [[texture(0)]],
+                            texture2d<float, access::read> base [[texture(1)]])
+{
+    int2 q = carnet::toI2(in.position.xy - L.rect.xy);
+    q = carnet::i2(clamp(q.x, 0, int(ink.get_width()) - 1), clamp(q.y, 0, int(ink.get_height()) - 1));
+    // The same canvas pixel in the clipping layer's ink.
+    int2 b = q + carnet::toI2(L.unused) - carnet::toI2(L.color.xy);
+    float m = 0.0f;
+    if (b.x >= 0 && b.y >= 0 && b.x < int(base.get_width()) && b.y < int(base.get_height())) {
+        m = base.read(carnet::toU2(b)).x;
+    }
+    float outside = saturate(L.color.z);
+    float k = ink.read(carnet::toU2(q)).x * (outside + (1.0f - outside) * m);
+    return carnet::f4(k, k, k, k);
 }
 
 // ---------------------------------------------------------------------------
@@ -1607,7 +1643,7 @@ fragment float4 f_display(DisplayVertexOut in                     [[stage_in]],
     if (D.backdrop > 0.5f) {
         // The background sheet: the marks (composited on white, alpha =
         // how much they hide what is under them) over its picture (its
-        // colour), as the move preview lays them over the paper.
+        // color), as the move preview lays them over the paper.
         // Transparent media multiply, opaque paint covers; where the
         // picture is clear, so is the sheet. Premultiplied for the layer.
         constexpr sampler s(filter::linear, address::clamp_to_edge);
@@ -1634,7 +1670,7 @@ fragment float4 f_display(DisplayVertexOut in                     [[stage_in]],
             float4 m = displayTap(marks, q, D.canvasSize, footprint, n);
             if (D.print > 0.5f) {
                 // Allscreen: the marks' coverage (grey on white, alpha =
-                // coverage) slides in the open group's colour.
+                // coverage) slides in the open group's color.
                 c = carnet::f4(carnet::lerp(c.xyz, D.inkColor.xyz, saturate(m.w)), 1.0f);
             } else if (D.layers > 0.5f) {
                 // A layered scrap: the open layer slides as k_composite
@@ -1653,7 +1689,7 @@ fragment float4 f_display(DisplayVertexOut in                     [[stage_in]],
     }
     if (D.guide > 0.5f) {
         // The guide, over the canvas and under a floating piece: an image
-        // laid at its opacity, its colours or (tinted) its darks in the
+        // laid at its opacity, its colors or (tinted) its darks in the
         // tint and its lights white. Shown only, never drawn into the
         // canvas or an export.
         constexpr sampler s(filter::linear, address::clamp_to_zero);
@@ -1703,7 +1739,7 @@ fragment float4 f_display(DisplayVertexOut in                     [[stage_in]],
                 int t = carnet::pieceCopyTint(kx, ky, D.pieceJitter, min(W.tintCount, CARNET_PIECE_TINTS_MAX));
                 piece = carnet::pieceAdjusted(piece, D.pieceHue, t >= 0 ? W.tints[t] : D.pieceTint);
                 if (!carnet::pieceIsEmpty(piece) && D.print > 0.5f) {
-                    // Allscreen: as it will print, in the open group's colour.
+                    // Allscreen: as it will print, in the open group's color.
                     c = carnet::f4(carnet::lerp(c.xyz, D.inkColor.xyz, carnet::printPieceCoverage(piece)), c.w);
                 } else if (!carnet::pieceIsEmpty(piece)) {
                     float4 look = carnet::pieceLook(piece);

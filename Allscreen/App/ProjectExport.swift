@@ -3,14 +3,15 @@
 // Writes a project's exports from its layers' pictures (each black, its
 // alpha the layer's ink; see LayeredScrap.swift), at the project's size
 // and resolution, into temporary files to share:
-//   JPEG      the print: the canvas colour and every shown group's ink
+//   JPEG      the print: the canvas color and every shown group's ink
 //   PNG       the same with no canvas: the inks alone, transparent
-//   Photoshop the canvas colour as the bottom layer ("Canvas"), then each
-//             colour group as a folder of its layers, every layer's pixels
-//             in its group's colour (so Allscreen reads the colours back)
-//   Screen print, for the print shop: a film per shown colour group,
-//             black where it prints and white elsewhere, as one PNG per
-//             group or one Photoshop file with a layer per group.
+//   Photoshop the canvas color as the bottom layer ("Canvas"), then each
+//             color group as a folder of its layers, every layer's pixels
+//             in its group's color (so Allscreen reads the colors back)
+//   Colors    for the print shop: a film per shown color group, black
+//             where it prints and white elsewhere, one PNG per group,
+//             numbered as printed (bottom first), separated subtractive
+//             (knockout), additive or unchanged (see Separation).
 
 import CoreGraphics
 import Foundation
@@ -43,32 +44,18 @@ enum ProjectExport {
             return save(data, "\(base).\(format.fileExtension)").map { [$0] }
         case .psd:
             return save(psd(s, pictures: pictures), "\(base).psd").map { [$0] }
-        case .films:
+        case .colors(let mode):
             var urls: [URL] = []
             let groups = LayerPictures.groupCoverages(s, pictures: pictures, width: w, height: h)
-            for (i, g) in groups.reversed().enumerated() {
-                guard let image = gray(Coverage.film(g.coverage), width: w, height: h) else { return nil }
+            let films = Coverage.separations(groups.map { $0.coverage }, mode: mode)
+            // Numbered as printed, bottom first.
+            for (i, g) in groups.enumerated() {
+                guard let image = gray(Coverage.film(films[i]), width: w, height: h) else { return nil }
                 let file = "\(base) \(i + 1) \(fileName(g.group.name)).png"
                 guard let url = save(encode(image, type: UTType.png, dpi: dpi), file) else { return nil }
                 urls.append(url)
             }
             return urls
-        case .filmsPSD:
-            let groups = LayerPictures.groupCoverages(s, pictures: pictures, width: w, height: h)
-            // Top first, as Photoshop lists them; every film opaque, so the
-            // top one shows: hide the others to see each.
-            var rows: [PSDFile.OutRow] = []
-            var top: [UInt8]?
-            for g in groups.reversed() {
-                let film = Coverage.film(g.coverage)
-                if top == nil { top = film }
-                guard let image = LayerPictures.image(straight: film, width: w, height: h) else { return nil }
-                rows.append(PSDFile.OutRow(name: g.group.name, hidden: false, opacity: 1, expanded: true,
-                                           picture: image, rows: nil))
-            }
-            let composite = top ?? [UInt8](repeating: 255, count: w * h * 4)
-            return save(PSDFile.write(width: w, height: h, rows: rows, composite: composite, resolution: dpi),
-                        "\(base) screens.psd").map { [$0] }
         }
     }
 
@@ -80,11 +67,15 @@ enum ProjectExport {
             let rgba = Coverage.rgba(LayerPictures.coverage(p, width: w, height: h), color: color)
             return LayerPictures.image(straight: rgba, width: w, height: h)
         }
+        // Clipped layers stay clipped to their clipping layer (the layer
+        // under them, or the clipped layers under them), as Photoshop has it.
+        let clips = s.clipBases
         func rows(_ nodes: [LayerNode], color: SIMD3<Float>) -> [PSDFile.OutRow] {
             nodes.map { n in
                 PSDFile.OutRow(name: n.name, hidden: n.hidden, opacity: n.opacity, expanded: n.expanded,
                                picture: n.isFolder ? nil : tinted(n.id, color),
-                               rows: n.isFolder ? rows(n.children, color: color) : nil)
+                               rows: n.isFolder ? rows(n.children, color: color) : nil,
+                               clipped: clips[n.id] != nil)
             }
         }
         var out = s.rows.map { r -> PSDFile.OutRow in
@@ -93,7 +84,7 @@ enum ProjectExport {
                                   picture: r.isFolder ? nil : tinted(r.id, color),
                                   rows: r.isFolder ? rows(r.children, color: color) : nil)
         }
-        // The canvas: one opaque colour under everything.
+        // The canvas: one opaque color under everything.
         let c = s.paper
         let paper = Coverage.rgba([UInt8](repeating: 255, count: w * h), color: c)
         if let image = LayerPictures.image(straight: paper, width: w, height: h) {

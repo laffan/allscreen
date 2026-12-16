@@ -39,17 +39,17 @@
 #define CARNET_SURFACE_IS_DARK(k)  (((k) & CARNET_SURFACE_DARK_BIT) != 0)
 // Or'd in: a paper set in the canvas settings (Tint, Texture, Pattern),
 // its fields packed in the bits above. The low bits still name the
-// nearest of the four papers (flat, or watercolour for a rough texture),
+// nearest of the four papers (flat, or watercolor for a rough texture),
 // which the dry-time table goes by.
 #define CARNET_SURFACE_CUSTOM_BIT  32
 #define CARNET_SURFACE_IS_CUSTOM(k) (((k) & CARNET_SURFACE_CUSTOM_BIT) != 0)
-// Texture 0 (smooth bristol) .. 127 (cold-press watercolour).
+// Texture 0 (smooth bristol) .. 127 (cold-press watercolor).
 #define CARNET_SURFACE_GRAIN(k)    (((k) >> 6) & 127)
 // CARNET_PATTERN_*, printed on the stock.
 #define CARNET_SURFACE_PATTERN(k)  (((k) >> 13) & 7)
 // Pattern spacing step 0..31: 0.5x * 8^(step / 30), so step 10 is 1x.
 #define CARNET_SURFACE_SPACING(k)  (((k) >> 16) & 31)
-// Tint: hue 0..63 round the colour wheel, strength 0 (none) .. 15.
+// Tint: hue 0..63 round the color wheel, strength 0 (none) .. 15.
 #define CARNET_SURFACE_HUE(k)      (((k) >> 21) & 63)
 #define CARNET_SURFACE_TINT(k)     (((k) >> 27) & 15)
 
@@ -73,20 +73,20 @@
 #define TEX_PAPER       0   // r = relief height, g = absorbency, b = albedo shading, a = printed rule
 #define TEX_BASE        1   // rgb = dry reflectance under the wet paint on white paper, a = paper showing through
 #define TEX_SURF        2   // r = pencil amount, g = burnish, b = dried paint height, a = paint relief - 1
-#define TEX_OIL         3   // rgb = wet paint colour, a = wet paint volume
+#define TEX_OIL         3   // rgb = wet paint color, a = wet paint volume
 #define TEX_INK         4   // fine ink (authoritative): rgb = suspended pigment, a = water depth
 #define TEX_INK_NEXT    5   // fine ink pass output, copied back to TEX_INK
 #define TEX_CFIELD      6   // coarse: rg = velocity (fine px / s), b = fibre moisture, a = puddle stir
 #define TEX_CFIELD_NEXT 7
 #define TEX_STAIN       8   // rgb = deposited ink optical density, a = light ink body (scattering)
 #define TEX_DISPLAY     9   // composited sRGB image
-#define TEX_BRUSH_IN    10  // brush paint: rgb = colour, a = volume
+#define TEX_BRUSH_IN    10  // brush paint: rgb = color, a = volume
 #define TEX_BRUSH_OUT   11
 #define TEX_CWATER      12  // coarse: r = mean water, g = wet fraction, b = mean absorbed, a = mean paint
 #define TEX_CPAPER      13  // coarse: r = mean relief, g = mean absorbency, b = sizing (uneven drying)
 #define TEX_BRUSH_INK_IN  14  // brush ink: rgb = carried pigment, a = carried water
 #define TEX_BRUSH_INK_OUT 15
-#define TEX_LEAD        16  // rgb = optical density of the pencil colour laid here, a = share of the
+#define TEX_LEAD        16  // rgb = optical density of the pencil color laid here, a = share of the
                             // lodged ink a drying edge left that water can still lift
 #define TEX_BRUSH_LEAD_IN  17  // sponge: rgb = density of the graphite it carries, a = graphite amount
 #define TEX_BRUSH_LEAD_OUT 18
@@ -102,13 +102,16 @@
 #define TEX_PIECE_MASK  26  // k_liftPiece: r = inside the drawn outline (antialiased)
 #define TEX_PIECE_IMAGE 27  // k_pieceFromImage: the image, sRGB, premultiplied alpha
 #define TEX_PIECE_TEAR  28  // k_placePiece, k_tear: r = how much of the piece is left after tearing (1: all)
-#define TEX_PIECE_OIL   29  // wet paint, still workable: rgb = colour x volume, a = volume
+#define TEX_PIECE_OIL   29  // wet paint, still workable: rgb = color x volume, a = volume
 #define TEX_STAMP_FACE  30  // k_stamp: r = the stamp's rubber (1: raised, takes ink), face pixels
 // k_composite in a layered scrap (CARNET_COMPOSITE_LAYERS): the other layers,
 // flattened, sRGB with premultiplied alpha. They share their slots with
 // two piece textures, which k_composite never binds.
 #define TEX_LAYERS_UNDER 22
 #define TEX_LAYERS_OVER  23
+// k_composite with the open layer clipped: the clipping layer's ink (R8,
+// over CarnetUniforms.layerClipRect). Shares its slot with a piece texture.
+#define TEX_LAYER_CLIP   24
 
 #define BUF_UNIFORMS    0
 #define BUF_DABS        1
@@ -139,14 +142,14 @@
 // Or'ed with VIEW or PAPER for a layered scrap (one opened from a PSD): the
 // open layer's marks as CLEAR makes them, laid as a transparent export
 // lays them (ImageExport.whiteToAlpha) at CarnetUniforms.layerOpacity,
-// between the paper's colour with the layers under it (TEX_LAYERS_UNDER)
+// between the paper's color with the layers under it (TEX_LAYERS_UNDER)
 // and the layers over it (TEX_LAYERS_OVER). With PAPER: the paper and the
 // layers under the open one only (the move preview's still part).
 #define CARNET_COMPOSITE_LAYERS 4
 // Or'ed with any mode, Allscreen's print look: the marks as flat ink, no
 // light or relief (see carnet::printCoverage), how much of the paper
 // they cover laid in CarnetUniforms.inkColor over canvasColor (the open
-// colour group's colour over the canvas colour, sRGB). With CLEAR: the
+// color group's color over the canvas color, sRGB). With CLEAR: the
 // coverage alone, as grey on white with alpha = coverage, which a
 // transparent export turns into black at that alpha
 // (ImageExport.whiteToAlpha).
@@ -256,12 +259,17 @@ typedef struct {
     simd_float2 paperOrigin; // canvas pixel offset of this canvas on the sheet
     float layerOpacity;     // k_composite with CARNET_COMPOSITE_LAYERS: the open layer's opacity
     float patternFade;      // k_paperInit: how faint the paper's printed pattern is (0 = as printed, 1 = gone)
-    simd_float4 inkColor;   // k_composite with CARNET_COMPOSITE_PRINT: the ink's colour (sRGB, a = 1)
-    simd_float4 canvasColor; // k_composite with CARNET_COMPOSITE_PRINT: the canvas colour under it (sRGB, a = 1)
+    simd_float4 inkColor;   // k_composite with CARNET_COMPOSITE_PRINT: the ink's color (sRGB, a = 1)
+    simd_float4 canvasColor; // k_composite with CARNET_COMPOSITE_PRINT: the canvas color under it (sRGB, a = 1)
     simd_float4 patternRect; // k_composite with CARNET_COMPOSITE_PRINT: a pattern layer's tile (canvas
                              // pixels: x, y, width, height); width 0 when the open layer is no pattern
     simd_float4 patternParams; // x = CARNET_REPEAT_*, y = radial copies, zw = the middle they turn about
-} CarnetUniforms;            // 352 bytes
+    simd_float4 layerClipRect; // k_composite with CARNET_COMPOSITE_LAYERS, the open layer clipped by a
+                               // clipping layer: that layer's ink (TEX_LAYER_CLIP) lies over x0, y0
+                               // to x1, y1 (canvas pixels)
+    simd_float4 layerClipParams; // x = 1: the open layer is clipped; y = how much of it shows where
+                                 // the clipping layer has no ink (0.3 on screen, 0 in a picture)
+} CarnetUniforms;            // 384 bytes
 
 // ---------------------------------------------------------------------------
 // Uniforms for drawing the composited canvas into the view.
@@ -303,7 +311,7 @@ typedef struct {
     // from, see Renderer.makeGuide): canvas pixel -> guide pixel as for
     // the floating piece; textures 9 (its base, as an image piece's) and
     // 10 (what tearing left of it). Shown at guideOpacity, and when
-    // guideTint.w is 1 coloured: its darks in guideTint.rgb (linear), its
+    // guideTint.w is 1 colored: its darks in guideTint.rgb (linear), its
     // lights white.
     simd_float2 guideCenter;
     simd_float2 guideAxisX;
@@ -313,7 +321,7 @@ typedef struct {
     float guide;             // 1: a guide is shown
     float guideOpacity;
     simd_float2 turnPivot;
-    // The floating piece's colour and repeats, as CarnetPieceUniforms'.
+    // The floating piece's color and repeats, as CarnetPieceUniforms'.
     simd_float4 pieceTint;
     simd_float2 pieceStepX;
     float pieceHue;
@@ -322,7 +330,7 @@ typedef struct {
     simd_float2 pieceStepY;
     float pieceJitter;       // the copies' random turns and sizes, as CarnetPieceUniforms' jitter
     float pieceJitterReach;
-    // With `print`: the open group's colour (sRGB), which the dragged
+    // With `print`: the open group's color (sRGB), which the dragged
     // marks and a floating piece are shown in.
     simd_float4 inkColor;
 } CarnetDisplayUniforms;      // 272 bytes
@@ -334,7 +342,7 @@ typedef struct {
 // v_layerInk / f_layerInk draw one such texture as a quad over `rect`
 // (x0, y0, x1, y1 target pixels; the texture's pixel (0, 0) is at its top
 // left), `color.rgb` x coverage x `color.a`, premultiplied: blended
-// "over" into a group's colour, or with colour 1 as ink over ink into a
+// "over" into a group's color, or with color 1 as ink over ink into a
 // group's gathered coverage (1 - (1 - a)(1 - b)).
 // ---------------------------------------------------------------------------
 typedef struct {
@@ -343,6 +351,13 @@ typedef struct {
     simd_float2 target;      // the target's width and height (pixels)
     simd_float2 unused;
 } CarnetLayerInkUniforms;     // 48 bytes
+
+// f_layerClip: a clipped layer's ink (texture 0, over `rect`) where the
+// layer clipping it has ink (texture 1, its top left at `color.xy`,
+// canvas pixels), and `color.z` of it where that has none (0, or 0.3 for
+// an open picture layer): into a texture the clipped layer's size.
+// `target` is that size; `unused` is the clipped ink's own top left on
+// the canvas.
 
 // k_inkTake: the open layer's coverage (the alpha of a CLEAR composite in
 // TEX_DISPLAY) from canvas pixel (rect.x, rect.y) on, into TEX_LAYER_INK
@@ -363,7 +378,7 @@ typedef struct {
     int   taps;              // k_placePiece: n x n samples per canvas pixel (shrinking)
     int   image;             // 1: only TEX_PIECE_BASE holds anything (a pasted image)
     // Where it is placed or shown (k_placePiece, k_pieceRaster): its
-    // colour turned by `hue` (turns) and tinted (rgb sRGB, a = how far),
+    // color turned by `hue` (turns) and tinted (rgb sRGB, a = how far),
     // see carnet::pieceAdjusted; and repeated in a grid of copies,
     // columns grid.x...grid.z and rows grid.y...grid.w, copy (i, j) laid
     // i * stepX + j * stepY piece pixels from the piece, plus its offset

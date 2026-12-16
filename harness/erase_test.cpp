@@ -171,8 +171,8 @@ void oil(const std::string& dir)
     e.U.tool.load = 1;
     e.U.tool.bristles = 30;
     e.U.tool.paintDensity = .5f;
-    auto paint = [&](float y, float4 colour) {
-        e.U.tool.color = colour;
+    auto paint = [&](float y, float4 color) {
+        e.U.tool.color = color;
         auto stroke = line(16, 304, y, 1.2f, [](float) { return .9f; }, .37f + y * .001f);
         e.oilBrushLoad(stroke[0], 1);
         for (auto& d : stroke) e.oilDab(d);

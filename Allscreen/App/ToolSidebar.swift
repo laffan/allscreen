@@ -258,8 +258,8 @@ struct ToolSettings: Codable, Equatable {
     }
 }
 
-/// The saved colours of earlier versions (sRGB 0...1, r g b), now kept as
-/// one of the palettes (Palettes.yours); and a colour from its numbers.
+/// The saved colors of earlier versions (sRGB 0...1, r g b), now kept as
+/// one of the palettes (Palettes.yours); and a color from its numbers.
 enum ColorPresets {
     static func load() -> [[Float]] {
         guard let url = ToolPreset.settingsFile("ColorPresets.json"), let data = try? Data(contentsOf: url),
@@ -279,7 +279,7 @@ enum ColorPresets {
     }
 }
 
-/// The colours and brushes used last on the canvas, newest first, kept
+/// The colors and brushes used last on the canvas, newest first, kept
 /// across launches (RecentColors.json, RecentBrushes.json).
 enum Recents {
     static let colorLimit = 24
@@ -309,15 +309,15 @@ enum Recents {
         try? data.write(to: url, options: .atomic)
     }
 
-    /// `rgb` first in `list`, a colour within a step of it taken out.
+    /// `rgb` first in `list`, a color within a step of it taken out.
     static func adding(_ rgb: [Float], to list: [[Float]]) -> [[Float]] {
         var out = list.filter { c in !(c.count == 3 && zip(c, rgb).allSatisfy { abs($0 - $1) < 1.5 / 255 }) }
         out.insert(rgb, at: 0)
         return Array(out.prefix(colorLimit))
     }
 
-    /// `brush` first in `list`, the same brush taken out (its colour too:
-    /// a brush used in another colour is the same brush).
+    /// `brush` first in `list`, the same brush taken out (its color too:
+    /// a brush used in another color is the same brush).
     static func adding(_ brush: ToolPreset, to list: [ToolPreset]) -> [ToolPreset] {
         var out = list.filter { !$0.sameBrush(as: brush) }
         out.insert(brush, at: 0)
@@ -326,7 +326,7 @@ enum Recents {
 }
 
 extension ToolPreset {
-    /// The same tool and settings, whatever the colour.
+    /// The same tool and settings, whatever the color.
     func sameBrush(as o: ToolPreset) -> Bool {
         var a = self, b = o
         a.color = []
@@ -355,7 +355,7 @@ extension ToolPreset {
     }
 }
 
-/// A named set of colours: a palette, or a group saved in an earlier
+/// A named set of colors: a palette, or a group saved in an earlier
 /// version (see Palettes).
 struct ColorGroup: Codable, Equatable {
     var name: String
@@ -442,7 +442,7 @@ struct ToolPreset: Codable, Equatable {
         UserDefaults.standard.set(data, forKey: key)
     }
 
-    /// The preset's icon: a short left-to-right stroke in its colour, drawn
+    /// The preset's icon: a short left-to-right stroke in its color, drawn
     /// at the brush's real width on screen (its size in px is screen pixels
     /// on an unzoomed canvas). The icon is laid out against the sidebar's
     /// right edge and is long enough that every stroke starts past the left
@@ -494,7 +494,7 @@ struct ToolPreset: Codable, Equatable {
     }
 
     /// The stroke in its medium, worked out pixel by pixel over a faint
-    /// pale band (so a dark colour still shows on the dark sidebar):
+    /// pale band (so a dark color still shows on the dark sidebar):
     /// - Pencil: graphite caught on the paper's tooth, with fine streaks
     ///   along the stroke and broken edges.
     /// - Ink: a dried brush stroke that swells and tapers, its edge darker
@@ -659,7 +659,7 @@ enum SidebarIcons {
         return UIGraphicsImageRenderer(size: size, format: format).image { _ in
             drop.withTintColor(.tintColor, renderingMode: .alwaysOriginal).draw(at: .zero)
             let at = CGPoint(x: size.width - check.size.width, y: size.height - check.size.height)
-            // A ring in the panel's colour keeps the check readable over the drop.
+            // A ring in the panel's color keeps the check readable over the drop.
             UIColor.systemBackground.setFill()
             UIBezierPath(ovalIn: CGRect(origin: at, size: check.size).insetBy(dx: -1, dy: -1)).fill()
             check.withTintColor(.systemGreen, renderingMode: .alwaysOriginal).draw(at: at)
@@ -667,7 +667,7 @@ enum SidebarIcons {
     }
 }
 
-/// A row or column of saved things (colours, brushes) that can be put in
+/// A row or column of saved things (colors, brushes) that can be put in
 /// order, as on the Home Screen: hold one and they all jiggle, each with a
 /// delete badge at its upper left; drag one to move it. A touch anywhere
 /// else ends it (the owner calls `setEditing(false)`). While it jiggles,
@@ -937,14 +937,14 @@ final class JiggleList: UIView {
 /// in art/ by art/extract_tools.py): each brush and the pencil
 /// at several sizes, smallest first, and the craft knife for Cut. Each is
 /// drawn at the size whose tip is as wide as the brush's mark (`pick`). The
-/// pencil's lead and the brushes' bristles take the tool's colour, through
+/// pencil's lead and the brushes' bristles take the tool's color, through
 /// a grey mask of that part (`-tip`), shaded by the picture's own light,
 /// and each picture shows the rest of its settings (`Look`).
 enum ToolArt {
     /// What a picture shows of its tool's settings besides size and
-    /// colour. The ink brush: its load is how strong the colour is at the
-    /// tip, its water how far back up the hairs the colour fades. The oil
-    /// brush: its paint is how far up the bristles the colour goes, its
+    /// color. The ink brush: its load is how strong the color is at the
+    /// tip, its water how far back up the hairs the color fades. The oil
+    /// brush: its paint is how far up the bristles the color goes, its
     /// density the paint clumped on the bristles' end. The pencil: its
     /// grade printed on the barrel, with a drop beside it when the lead is
     /// water-soluble.
@@ -1120,7 +1120,7 @@ enum ToolArt {
 
     private struct Pixels {
         var rgba: [UInt8]          // premultiplied, sRGB
-        var tip: [UInt8]           // 0...255, the part that takes the colour
+        var tip: [UInt8]           // 0...255, the part that takes the color
         var width: Int, height: Int
         var reference: Float       // the tip's mean luminance
         /// The columns the tip's mask covers, from the ferrule (or the
@@ -1228,10 +1228,10 @@ enum ToolArt {
         return Float(h & 0xFFFF) / 65535
     }
 
-    /// The picture with its tip in `color`: the colour darkened where the
+    /// The picture with its tip in `color`: the color darkened where the
     /// picture is darker than the tip's mean (shadows, the gaps between
     /// hairs) and lifted toward white where it is lighter (highlights).
-    /// The ink brush's colour is as strong at the point as its load and
+    /// The ink brush's color is as strong at the point as its load and
     /// fades back toward the ferrule over a length that grows with its
     /// water (from an eighth of the hairs when dry to all of them); the oil
     /// brush's covers its paint's share of the bristles from the end, with
@@ -1246,9 +1246,9 @@ enum ToolArt {
         let load = Float(Look.step(look.load)) / Look.steps
         let water = Float(Look.step(look.water)) / Look.steps
         let density = Float(Look.step(look.density)) / Look.steps
-        // Per column: how much of the colour, and what the mask's fade in
+        // Per column: how much of the color, and what the mask's fade in
         // from the ferrule is divided by to give the bristles' own outline
-        // (kept from going to nothing, so the colour still eases in there).
+        // (kept from going to nothing, so the color still eases in there).
         var share = [Float](repeating: 1, count: p.width)
         var divisor = [Float](repeating: 1, count: p.width)
         if ink || oil {

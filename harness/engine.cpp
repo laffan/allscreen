@@ -384,8 +384,8 @@ void Engine::inkFine(const std::vector<int>& tiles, std::vector<uint8_t>& flags)
                 if (o.h > INK_HWET && sf.x > 0.0f) {
                     float share = soluble.read(x, y).x;
                     if (share > 0.0f) {
-                        float3 colour = h > 0.0f ? ld.xyz : lead.read(x, y).xyz;
-                        SolubleOut so = pencilDissolve(sf.x, share, colour, o.h, paintCoverAt(sf, ol), me.dt);
+                        float3 color = h > 0.0f ? ld.xyz : lead.read(x, y).xyz;
+                        SolubleOut so = pencilDissolve(sf.x, share, color, o.h, paintCoverAt(sf, ol), me.dt);
                         if (so.g != sf.x) {
                             o.p += so.pigment;
                             sf.x = so.g;

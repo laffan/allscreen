@@ -8,7 +8,7 @@
 // square brush and five tips.
 // StampOverlay is the stamp over the canvas while the tool is selected,
 // in the guides' blue: drag it, turn it (two fingers, or its knob), and
-// tap it to print it in the current colour (see Renderer.printStamp and
+// tap it to print it in the current color (see Renderer.printStamp and
 // carnet::stampCover for the print itself).
 
 import UIKit
@@ -155,14 +155,14 @@ final class StampStore {
         ctx.draw(face, in: CGRect(x: 0, y: 0, width: w, height: h))
         guard let data = ctx.data else { return nil }
         let gray = data.bindMemory(to: UInt8.self, capacity: w * h)
-        // Premultiplied black: the colour is zero, the cover is the ink.
+        // Premultiplied black: the color is zero, the cover is the ink.
         var rgba = [UInt8](repeating: 0, count: w * h * 4)
         for i in 0..<(w * h) { rgba[i * 4 + 3] = 255 - gray[i] }
         return LayerPictures.image(premultiplied: rgba, width: w, height: h)
     }
 }
 
-/// The Stampbox's pen colour: one switch, black (the raised rubber) or
+/// The Stampbox's pen color: one switch, black (the raised rubber) or
 /// white (cutting it away). A capsule, black on the left and white on the
 /// right, with a ring round the side in use; a tap flips it.
 final class PenToggle: UIControl {
@@ -179,7 +179,7 @@ final class PenToggle: UIControl {
         backgroundColor = .clear
         isOpaque = false
         isAccessibilityElement = true
-        accessibilityLabel = "Pen colour"
+        accessibilityLabel = "Pen color"
         accessibilityValue = "Black, raised rubber"
         accessibilityTraits = [.button]
         accessibilityHint = "Switches between the black and the white pen."
@@ -234,7 +234,7 @@ final class StampboxViewController: UIViewController {
     private let emptyLabel = UILabel()
     private let pad = StampPad()
     private let useButton = UIButton(type: .system)
-    /// The pen's colour: black (the rubber) or white (cut away), one switch.
+    /// The pen's color: black (the rubber) or white (cut away), one switch.
     private let penToggle = PenToggle()
     /// The brush's shape: round or square.
     private var brushButtons: [UIButton] = []
@@ -289,7 +289,7 @@ final class StampboxViewController: UIViewController {
         rule.translatesAutoresizingMaskIntoConstraints = false
         card.addSubview(rule)
 
-        // The editor: the pen's colour (one switch, black or white) at the
+        // The editor: the pen's color (one switch, black or white) at the
         // left, the sizes in the middle and the tip (round or square) at the
         // right over the square; Close and Use under it.
         penToggle.addAction(UIAction { [weak self] _ in
@@ -494,7 +494,7 @@ final class StampboxViewController: UIViewController {
             data = LayerPictures.jpeg(face, maxSide: max(face.width, face.height))
         case .png:
             data = StampStore.rubber(face).flatMap { LayerPictures.png($0) }
-        case .psd, .films, .filmsPSD:
+        case .psd, .colors:
             data = StampStore.rubber(face).flatMap { rubber -> Data? in
                 let w = rubber.width, h = rubber.height
                 let row = PSDFile.OutRow(name: "Stamp", hidden: false, opacity: 1, expanded: true, picture: rubber,
@@ -1249,7 +1249,7 @@ final class StampPad: UIView {
 
     /// The square brush moved straight from a to b: the shape it covers
     /// (the outline round the square at both ends), filled in the pen's
-    /// colour. The fill colour is set by the caller.
+    /// color. The fill color is set by the caller.
     private func sweepSquare(from a: CGPoint, to b: CGPoint) {
         let h = tip / 2
         var pts: [CGPoint] = []

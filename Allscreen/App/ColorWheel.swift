@@ -1,22 +1,25 @@
 // ColorWheel.swift
 //
-// The colour picker of a colour group (and of the canvas): a wheel, hues
+// The color picker of a color group (and of the canvas): a wheel, hues
 // around the outside and a square inside for saturation (left to right)
-// and brightness (top to bottom) of the chosen hue, with the colour before
-// and now above it and the recent colours and palettes under it. Colours
+// and brightness (top to bottom) of the chosen hue, with the color before
+// and now above it and the recent colors and palettes under it. Colors
 // change as the finger or Pencil moves.
 
 import UIKit
 
-/// A colour group's (or the canvas's) colour picker: the colour before
+/// A color group's (or the canvas's) color picker: the color before
 /// and now side by side at the top (tap the one before to go back to
-/// it), the wheel, and under it the colours used last and the palettes
-/// (tap a colour to take it). `onChange` follows every change; `onDone`
-/// gets the colour once the picker closes.
+/// it), the wheel, and under it the colors used last and the palettes
+/// (tap a color to take it). `onChange` follows every change; `onDone`
+/// gets the color once the picker closes.
 final class GroupColorViewController: UIViewController {
 
     var onChange: (([Float]) -> Void)?
     var onDone: (([Float]) -> Void)?
+    /// The eyedropper at the top right was tapped: the picker closes (as
+    /// it is, onDone) and the canvas is picked from (set before it shows).
+    var onEyedropper: (() -> Void)?
     private let original: UIColor
     private let heading: String
     private let wheel = ColorWheelView()
@@ -48,11 +51,11 @@ final class GroupColorViewController: UIViewController {
         before.backgroundColor = original
         now.backgroundColor = original
         before.isAccessibilityElement = true
-        before.accessibilityLabel = "Previous colour"
+        before.accessibilityLabel = "Previous color"
         before.accessibilityTraits = .button
         before.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(revert)))
         now.isAccessibilityElement = true
-        now.accessibilityLabel = "New colour"
+        now.accessibilityLabel = "New color"
         let compare = UIStackView(arrangedSubviews: [before, now])
         compare.distribution = .fillEqually
         compare.layer.cornerRadius = 10
@@ -62,6 +65,22 @@ final class GroupColorViewController: UIViewController {
         let title = UILabel()
         title.text = heading
         title.font = .systemFont(ofSize: 15, weight: .semibold)
+        // The eyedropper, at the top right.
+        var dropConfig = UIButton.Configuration.gray()
+        dropConfig.image = UIImage(systemName: "eyedropper",
+                                   withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium))
+        dropConfig.cornerStyle = .capsule
+        dropConfig.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 10, bottom: 7, trailing: 10)
+        let dropper = UIButton(configuration: dropConfig)
+        dropper.accessibilityLabel = "Eyedropper"
+        dropper.accessibilityHint = "Picks a color from the canvas."
+        dropper.addAction(UIAction { [weak self] _ in
+            guard let self = self, let pick = self.onEyedropper else { return }
+            self.dismiss(animated: true) { pick() }
+        }, for: .touchUpInside)
+        dropper.isHidden = onEyedropper == nil
+        let titleRow = UIStackView(arrangedSubviews: [title, UIView(), dropper])
+        titleRow.alignment = .center
 
         wheel.translatesAutoresizingMaskIntoConstraints = false
         let wheelRow = UIView()
@@ -76,13 +95,13 @@ final class GroupColorViewController: UIViewController {
 
         content.axis = .vertical
         content.spacing = 10
-        content.addArrangedSubview(title)
+        content.addArrangedSubview(titleRow)
         content.addArrangedSubview(compare)
         content.addArrangedSubview(wheelRow)
         content.setCustomSpacing(14, after: compare)
         content.setCustomSpacing(14, after: wheelRow)
 
-        // Recent colours, then the palettes.
+        // Recent colors, then the palettes.
         let recent = Recents.loadColors()
         if !recent.isEmpty {
             content.addArrangedSubview(sectionLabel("Recent"))
@@ -99,7 +118,7 @@ final class GroupColorViewController: UIViewController {
         }
 
         // It scrolls from its gray background only: a touch on the wheel,
-        // a swatch or the colours compared is theirs alone.
+        // a swatch or the colors compared is theirs alone.
         let scroll = BackgroundScrollView()
         scroll.owned = [wheel, compare]
         scroll.delaysContentTouches = false
@@ -139,7 +158,7 @@ final class GroupColorViewController: UIViewController {
         return l
     }
 
-    /// Chips of colours, `perRow` to a row.
+    /// Chips of colors, `perRow` to a row.
     private func chipRows(_ colors: [[Float]], perRow: Int) -> UIView {
         let rows = UIStackView()
         rows.axis = .vertical
@@ -156,7 +175,7 @@ final class GroupColorViewController: UIViewController {
                 chip.layer.borderWidth = 1
                 chip.layer.borderColor = UIColor(white: 1, alpha: 0.2).cgColor
                 chip.heightAnchor.constraint(equalToConstant: 30).isActive = true
-                chip.accessibilityLabel = "Colour"
+                chip.accessibilityLabel = "Color"
                 chip.addAction(UIAction { [weak self] _ in self?.take(ColorPresets.uiColor(c), fromWheel: false) },
                                for: .touchUpInside)
                 row.addArrangedSubview(chip)
@@ -197,7 +216,7 @@ final class ColorWheelView: UIControl {
     private(set) var saturation: CGFloat = 0
     private(set) var brightness: CGFloat = 0
 
-    /// The chosen colour (sRGB). Setting it moves the knobs; a grey keeps
+    /// The chosen color (sRGB). Setting it moves the knobs; a grey keeps
     /// the hue the wheel had.
     var color: UIColor {
         get { UIColor(hue: hue, saturation: saturation, brightness: brightness, alpha: 1) }
@@ -251,7 +270,7 @@ final class ColorWheelView: UIControl {
             addSubview(v)
         }
         isAccessibilityElement = true
-        accessibilityLabel = "Colour wheel"
+        accessibilityLabel = "Color wheel"
         accessibilityTraits = .adjustable
     }
 
@@ -393,7 +412,7 @@ final class ColorWheelView: UIControl {
 }
 
 /// A knob: a filled circle with a white rim and a dark outline, readable
-/// on any colour.
+/// on any color.
 private final class Knob: UIView {
     var fill: UIColor = .white { didSet { setNeedsDisplay() } }
 
@@ -441,4 +460,257 @@ final class BackgroundScrollView: UIScrollView {
 
     // A control's touch is never taken back for a scroll.
     override func touchesShouldCancel(in view: UIView) -> Bool { false }
+}
+
+/// The color picker's eyedropper, over the canvas until a touch lifts: a
+/// ring round the touch shows the color under it (top) and the color now
+/// (below), and beside it the canvas around it, magnified. Lifting takes
+/// the color under it; Cancel (in the note at the top) takes none.
+final class EyedropperOverlay: UIView {
+    /// The color under a point (this view's points), as shown; nil off the
+    /// canvas. `done` runs on the main queue.
+    var pick: ((CGPoint, @escaping (UIColor?) -> Void) -> Void)?
+    /// The canvas around a point, `diameter` points across, magnified.
+    var magnify: ((CGPoint, CGFloat, @escaping (CGImage?) -> Void) -> Void)?
+    /// The color picked (nil: cancelled, or lifted off the canvas).
+    var onDone: ((UIColor?) -> Void)?
+    /// The color now, under the picked one in the ring.
+    var current: UIColor = .black
+
+    private let loupe = EyedropperLoupe()
+    private let magnifier = EyedropperMagnifier()
+    private let note = UIStackView()
+    private var touch: UITouch?
+    private var picked: UIColor?
+    private var pickInFlight = false, pendingPick: CGPoint?, liftAfterPick = false
+    private var magnifyInFlight = false, pendingMagnify: CGPoint?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        loupe.isHidden = true
+        magnifier.isHidden = true
+        addSubview(loupe)
+        addSubview(magnifier)
+        let label = UILabel()
+        label.text = "Touch the canvas to pick a color"
+        label.font = .systemFont(ofSize: 15, weight: .medium)
+        label.textColor = .white
+        var cancelConfig = UIButton.Configuration.gray()
+        cancelConfig.title = "Cancel"
+        cancelConfig.cornerStyle = .capsule
+        let cancel = UIButton(configuration: cancelConfig)
+        cancel.addAction(UIAction { [weak self] _ in self?.finish(nil) }, for: .touchUpInside)
+        note.addArrangedSubview(UIImageView(image: UIImage(systemName: "eyedropper")))
+        note.addArrangedSubview(label)
+        note.addArrangedSubview(cancel)
+        note.spacing = 12
+        note.alignment = .center
+        note.isLayoutMarginsRelativeArrangement = true
+        note.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 8)
+        note.backgroundColor = UIColor(white: 0.12, alpha: 0.92)
+        note.layer.cornerRadius = 22
+        note.overrideUserInterfaceStyle = .dark
+        note.tintColor = .white
+        note.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(note)
+        NSLayoutConstraint.activate([
+            note.centerXAnchor.constraint(equalTo: centerXAnchor),
+            note.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 64),
+            note.heightAnchor.constraint(equalToConstant: 44),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard touch == nil, let t = touches.first else { return }
+        touch = t
+        picked = nil
+        let p = t.location(in: self)
+        loupe.show(new: current, old: current)
+        magnifier.clear()
+        loupe.isHidden = false
+        magnifier.isHidden = false
+        note.isHidden = true
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        place(at: p)
+        requestPick(at: p)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = touch, touches.contains(t) else { return }
+        let p = t.location(in: self)
+        place(at: p)
+        requestPick(at: p)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = touch, touches.contains(t) else { return }
+        liftAfterPick = true
+        requestPick(at: t.location(in: self))
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = touch, touches.contains(t) else { return }
+        touch = nil
+        pendingPick = nil
+        liftAfterPick = false
+        loupe.isHidden = true
+        magnifier.isHidden = true
+        note.isHidden = false
+    }
+
+    /// The loupe round the point, the magnifier to its left (to its right
+    /// near the screen's left edge).
+    private func place(at p: CGPoint) {
+        loupe.center = p
+        let gap = loupe.bounds.width / 2 + magnifier.bounds.width / 2 + 10
+        let left = p.x - gap
+        let x = left - magnifier.bounds.width / 2 < safeAreaInsets.left + 4 ? p.x + gap : left
+        let half = magnifier.bounds.height / 2
+        let y = min(max(p.y, safeAreaInsets.top + half + 4), bounds.height - safeAreaInsets.bottom - half - 4)
+        magnifier.center = CGPoint(x: x, y: y)
+        requestMagnify(at: p)
+    }
+
+    /// One read at a time; the newest place waits for the one in flight.
+    private func requestPick(at p: CGPoint) {
+        if pickInFlight {
+            pendingPick = p
+            return
+        }
+        guard let pick = pick else { finish(nil); return }
+        pickInFlight = true
+        pick(p) { [weak self] c in
+            guard let self = self else { return }
+            self.pickInFlight = false
+            if let c = c {
+                self.picked = c
+                self.loupe.show(new: c, old: self.current)
+            }
+            if let next = self.pendingPick {
+                self.pendingPick = nil
+                self.requestPick(at: next)
+            } else if self.liftAfterPick {
+                self.finish(self.picked)
+            }
+        }
+    }
+
+    private func requestMagnify(at p: CGPoint) {
+        if magnifyInFlight {
+            pendingMagnify = p
+            return
+        }
+        guard let magnify = magnify else { return }
+        magnifyInFlight = true
+        magnify(p, magnifier.bounds.width) { [weak self] image in
+            guard let self = self else { return }
+            self.magnifyInFlight = false
+            if self.touch != nil, let image = image { self.magnifier.show(image) }
+            if let next = self.pendingMagnify {
+                self.pendingMagnify = nil
+                self.requestMagnify(at: next)
+            }
+        }
+    }
+
+    private func finish(_ color: UIColor?) {
+        guard let done = onDone else { return }
+        onDone = nil
+        touch = nil
+        removeFromSuperview()
+        done(color)
+    }
+}
+
+/// The eyedropper's ring around the touch: the color under it on top,
+/// the color now below.
+final class EyedropperLoupe: UIView {
+    private let picked = CAShapeLayer()
+    private let current = CAShapeLayer()
+    private let rims = CAShapeLayer()
+
+    init(diameter: CGFloat = 112) {
+        super.init(frame: CGRect(x: 0, y: 0, width: diameter, height: diameter))
+        isUserInteractionEnabled = false
+        let ring: CGFloat = 18
+        let centre = CGPoint(x: diameter / 2, y: diameter / 2)
+        let radius = diameter / 2 - ring / 2 - 2
+        // UIKit angles run clockwise from +x: pi to 2 pi is the top half.
+        for (half, from, to) in [(picked, CGFloat.pi, 2 * CGFloat.pi), (current, CGFloat(0), CGFloat.pi)] {
+            half.path = UIBezierPath(arcCenter: centre, radius: radius, startAngle: from, endAngle: to,
+                                     clockwise: true).cgPath
+            half.fillColor = nil
+            half.lineWidth = ring
+            layer.addSublayer(half)
+        }
+        let edges = UIBezierPath(arcCenter: centre, radius: radius + ring / 2, startAngle: 0,
+                                 endAngle: 2 * .pi, clockwise: true)
+        edges.append(UIBezierPath(arcCenter: centre, radius: radius - ring / 2, startAngle: 0,
+                                  endAngle: 2 * .pi, clockwise: true))
+        rims.path = edges.cgPath
+        rims.fillColor = nil
+        rims.strokeColor = UIColor.white.cgColor
+        rims.lineWidth = 1.5
+        layer.addSublayer(rims)
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.35
+        layer.shadowRadius = 4
+        layer.shadowOffset = .zero
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    func show(new: UIColor, old: UIColor) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        picked.strokeColor = new.cgColor
+        current.strokeColor = old.cgColor
+        CATransaction.commit()
+    }
+}
+
+/// Beside the eyedropper's loupe: the canvas around it, magnified (each
+/// canvas pixel a little square), with the spot read marked in the middle.
+final class EyedropperMagnifier: UIView {
+    /// How much larger than the canvas shows it.
+    static let zoom: CGFloat = 4
+    private let picture = UIImageView()
+    private let mark = CAShapeLayer()
+
+    init(diameter: CGFloat = 112) {
+        super.init(frame: CGRect(x: 0, y: 0, width: diameter, height: diameter))
+        isUserInteractionEnabled = false
+        picture.frame = bounds
+        picture.layer.cornerRadius = diameter / 2
+        picture.layer.masksToBounds = true
+        picture.layer.magnificationFilter = .nearest
+        picture.layer.borderColor = UIColor.white.cgColor
+        picture.layer.borderWidth = 2
+        picture.backgroundColor = UIColor(white: 0.17, alpha: 1)
+        addSubview(picture)
+        // A small ring, white over a dark edge, where the color is read.
+        let r: CGFloat = 6
+        mark.path = UIBezierPath(ovalIn: CGRect(x: diameter / 2 - r, y: diameter / 2 - r, width: 2 * r,
+                                                height: 2 * r)).cgPath
+        mark.fillColor = nil
+        mark.strokeColor = UIColor.white.cgColor
+        mark.lineWidth = 1.5
+        mark.shadowColor = UIColor.black.cgColor
+        mark.shadowOpacity = 0.6
+        mark.shadowRadius = 1
+        mark.shadowOffset = .zero
+        layer.addSublayer(mark)
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.35
+        layer.shadowRadius = 4
+        layer.shadowOffset = .zero
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    func show(_ image: CGImage) { picture.image = UIImage(cgImage: image) }
+    func clear() { picture.image = nil }
 }

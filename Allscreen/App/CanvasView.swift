@@ -41,6 +41,9 @@ enum TurnSnap {
 }
 
 final class CanvasView: MTKView {
+    // The system's three-finger undo and redo (and its menu) would answer
+    // the canvas's own three-finger tap (redo).
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
 
     weak var renderer: Renderer?
     private var activeTouch: UITouch?
@@ -71,6 +74,10 @@ final class CanvasView: MTKView {
     /// The open layer takes no lasso (a pattern layer): a touch in Cut
     /// says so (onBlockedStroke) instead.
     var lassoBlocked = false
+    /// The open picture layer can be lassoed (an image layer, which turns
+    /// into a drawing layer first): in Cut, the scissors draw over it as
+    /// over any layer instead of taking a tap.
+    var lassoesPicture = false
     /// The stamp: the Pencil moves and prints the stamp (StampOverlay),
     /// and draws nothing here.
     var stampMode = false
@@ -251,7 +258,7 @@ final class CanvasView: MTKView {
             onLayerDrag?(.began, t.location(in: self))
             return
         }
-        if layerTapMode || textMode {
+        if (layerTapMode && !(cutMode && lassoesPicture)) || textMode {
             tapStart = t.location(in: self)
             blockedReported = false
             return
@@ -447,8 +454,12 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
     var onUndo: (() -> Void)?
     /// Three fingers tapped: redo.
     var onRedo: (() -> Void)?
-    /// Edit Text was pressed (a text layer in the frame).
+    /// Edit Text was pressed (a text layer in the frame), or the text in
+    /// the frame was tapped twice.
     var onEditText: (() -> Void)?
+    /// A drag or pinch of the frame ended (to set text scaled in it again,
+    /// sharp at its new size).
+    var onPoseSettled: (() -> Void)?
     /// A layer's frame (a picture or text layer): the Pencil dragged from
     /// outside it, off its handles, as if to draw. The layer can't be drawn
     /// on, so nothing moves (a finger dragged there still moves it).
@@ -559,6 +570,9 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
     /// left), in view points.
     private var cropHandles: [CGPoint] = []
     private enum Grab { case move, scale, turn, repeats(corner: Int), copy(column: Int, row: Int), crop(side: Int) }
+    /// Text is in the frame (a text layer): a double tap on it edits it.
+    private var textFrame = false
+    private let textDoubleTap = UITapGestureRecognizer()
     private var startCrop: SIMD4<Float>?
     private var grab: Grab?
     private var grabStart = CGPoint.zero
@@ -634,6 +648,9 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         pinch.addTarget(self, action: #selector(twoFingers(_:)))
         twist.addTarget(self, action: #selector(twoFingers(_:)))
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+        // Text in the frame, tapped twice: Edit Text.
+        textDoubleTap.addTarget(self, action: #selector(textDoubleTapped))
+        textDoubleTap.numberOfTapsRequired = 2
         undoTap.addTarget(self, action: #selector(twoFingerTapped))
         undoTap.numberOfTouchesRequired = 2
         undoTap.require(toFail: pinch)
@@ -643,7 +660,7 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         redoTap.require(toFail: pinch)
         redoTap.require(toFail: twist)
         let touchTypes = [UITouch.TouchType.direct, .pencil, .indirectPointer].map { NSNumber(value: $0.rawValue) }
-        for g in [drag, pinch, twist, tap, undoTap, redoTap] as [UIGestureRecognizer] {
+        for g in [drag, pinch, twist, tap, textDoubleTap, undoTap, redoTap] as [UIGestureRecognizer] {
             g.delegate = self
             g.allowedTouchTypes = touchTypes
             addGestureRecognizer(g)
@@ -818,7 +835,7 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
 
     /// A tool button lit (its panel open, or tearing) or not. A plain
     /// button's background must be clear, not nil: nil fills it with the
-    /// tint colour, hiding a tint-coloured icon.
+    /// tint color, hiding a tint-colored icon.
     private static func setLit(_ b: UIButton, _ lit: Bool) {
         b.configuration?.baseForegroundColor = lit ? .white : .tintColor
         b.configuration?.background.backgroundColor = lit ? .tintColor : .clear
@@ -1293,6 +1310,7 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
     func update(cut: Bool, copied: Bool, tearing: Bool, guide: Bool = false, layer: Bool = false, text: Bool = false) {
         editingGuide = guide
         editingLayer = layer
+        textFrame = layer && text
         let empty = renderer?.pieceIsEmpty ?? false
         emptySelection = empty
         cancelButton.isHidden = guide
@@ -1789,11 +1807,13 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         default:
             let wasCopy: Bool
             if case .copy? = grab { wasCopy = true } else { wasCopy = false }
+            let posed = grab != nil
             grab = nil
             startPose = nil
             startGrid = nil
             startCrop = nil
             if wasCopy { refresh() }
+            if posed { onPoseSettled?() }
         }
     }
 
@@ -1904,7 +1924,10 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         guard let r = renderer else { return }
         let active: (UIGestureRecognizer) -> Bool = { $0.state == .began || $0.state == .changed }
         guard active(pinch) || active(twist) else {
-            twoFingerStart = nil
+            if twoFingerStart != nil {
+                twoFingerStart = nil
+                onPoseSettled?()
+            }
             return
         }
         let centroid = g.location(in: self)
@@ -1959,7 +1982,16 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
     // (outside, to drop it) and the undo and redo taps.
     override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
         if emptySelection, g === dragGesture || g === pinch || g === twist { return false }
+        if g === textDoubleTap {
+            guard textFrame, case .move? = grabKind(at: g.location(in: self)) else { return false }
+            return true
+        }
         return super.gestureRecognizerShouldBegin(g)
+    }
+
+    @objc private func textDoubleTapped() {
+        guard textFrame else { return }
+        onEditText?()
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {

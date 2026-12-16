@@ -39,7 +39,7 @@ int main(int argc, char** argv)
     const char* faces[] = {"face_postmark.pgm", "face_block.pgm", "face_leaf.pgm"};
     const float inks[] = {0.3f, 0.65f, 1.0f};
     // Navy, then red, then black stamp-pad ink (sRGB on white).
-    const float3 colours[] = {f3(0.10f, 0.16f, 0.42f), f3(0.74f, 0.10f, 0.12f), f3(0.07f, 0.07f, 0.08f)};
+    const float3 colors[] = {f3(0.10f, 0.16f, 0.42f), f3(0.74f, 0.10f, 0.12f), f3(0.07f, 0.07f, 0.08f)};
     float cell = 460 * scale;
     Engine e;
     int W = int(cell * 3), H = int(cell * 3);
@@ -56,7 +56,7 @@ int main(int argc, char** argv)
             S.axisX = f2(std::cos(turn), std::sin(turn)) / k;
             S.axisY = f2(-std::sin(turn), std::cos(turn)) / k;
             S.size = f2(float(face.w), float(face.h));
-            float3 c = colours[row];
+            float3 c = colors[row];
             float3 lin = f3(srgbToLinear(c.x), srgbToLinear(c.y), srgbToLinear(c.z));
             float3 dens = inkDensity(lin);
             float body = inkScatter(lin);

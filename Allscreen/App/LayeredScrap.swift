@@ -1,9 +1,9 @@
 // LayeredScrap.swift
 //
-// A project: its colour groups, each a folder of layers, listed top
+// A project: its color groups, each a folder of layers, listed top
 // first as Photoshop's Layers panel lists them. Every brush marks in
-// black; a group's layers print in the group's one colour, over the
-// project's canvas colour. At most five groups (five screens).
+// black; a group's layers print in the group's one color, over the
+// project's canvas color. At most five groups (five screens).
 // Each layer is a drawing of its own (strokes, canvas, hidden from the
 // projects grid); the project itself is an empty drawing that the grid
 // shows, with a thumbnail of all the layers. Only the open layer is on
@@ -11,7 +11,7 @@
 // black, its alpha the marks' coverage, kept beside it as
 // <layer id>.layer.png), written into exports. On screen the renderer
 // keeps each one's ink and lays it under and over the open layer in its
-// group's colour (LayerInk.swift, Renderer.showLayers).
+// group's color (LayerInk.swift, Renderer.showLayers).
 //
 // PSDFile below turns a .psd into rows of layers and back, through
 // PSDCodec.c.
@@ -34,7 +34,7 @@ struct LayerNode: Codable, Equatable {
     var expanded: Bool = true
     /// A folder's rows, top first.
     var children: [LayerNode] = []
-    /// A colour group (a folder at the top level): the colour its layers
+    /// A color group (a folder at the top level): the color its layers
     /// print in, sRGB 0...1.
     var color: [Float]? = nil
     /// An image layer: the picture it keeps and where it sits (see
@@ -43,6 +43,12 @@ struct LayerNode: Codable, Equatable {
     /// A text layer's text and setting (TextLayers): its picture is set
     /// from them, and it is not painted on.
     var text: TextLayer? = nil
+    /// A clipping layer (as a Photoshop clipping mask's base): the layers
+    /// clipped to it show only where it has ink (see LayerStack.clipBases).
+    var clipping: Bool? = nil
+    /// Clipped to the clipping layer under it (directly, or under the
+    /// layers clipped to it), in its folder.
+    var clipped: Bool? = nil
 }
 
 /// Where a row sits: in a folder (nil: at the top level), at an index of
@@ -68,7 +74,7 @@ struct LayerStack: Codable {
     /// modified date then): a picture older than its drawing is written
     /// again once the layer is open.
     var pictureOf: [UUID: Date] = [:]
-    /// The canvas colour under every group, sRGB 0...1 (nil: white).
+    /// The canvas color under every group, sRGB 0...1 (nil: white).
     var canvasColor: [Float]? = nil
     /// Pixels per inch (nil: 300), and the units its size was given in
     /// ("in" or "cm").
@@ -76,6 +82,53 @@ struct LayerStack: Codable {
     var units: String? = nil
     /// The guides dragged out of the rulers (PageGuides), nil: none yet.
     var guides: [PageGuide]? = nil
+
+    // MARK: Clipping
+
+    /// Each clipped layer and the clipping layer clipping it: a layer
+    /// marked clipped, directly over a clipping layer in its folder or
+    /// over other layers clipped to one. One marked clipped over anything
+    /// else is not clipped. A clipped layer hidden with its clipping layer
+    /// is shown by neither (see isClippedAway).
+    var clipBases: [UUID: UUID] {
+        var out: [UUID: UUID] = [:]
+        func walk(_ rows: [LayerNode]) {
+            // Bottom up (rows are top first).
+            var base: UUID?
+            for n in rows.reversed() {
+                if n.isFolder {
+                    walk(n.children)
+                    base = nil
+                } else if n.clipped == true, let b = base {
+                    out[n.id] = b
+                } else {
+                    base = n.clipping == true ? n.id : nil
+                }
+            }
+        }
+        walk(rows)
+        return out
+    }
+
+    /// A clipped layer whose clipping layer is hidden: it shows nowhere.
+    func isClippedAway(_ id: UUID, clips: [UUID: UUID]) -> Bool {
+        guard let b = clips[id] else { return false }
+        return !isShown(b)
+    }
+
+    /// Clears `clipped` where it no longer clips (the layer was moved off
+    /// its clipping layer, or that layer was released).
+    mutating func tidyClips() {
+        let clips = clipBases
+        func walk(_ rows: inout [LayerNode]) {
+            for i in rows.indices {
+                if rows[i].isFolder { walk(&rows[i].children); continue }
+                if rows[i].clipped == true, clips[rows[i].id] == nil { rows[i].clipped = nil }
+                if rows[i].clipping == false { rows[i].clipping = nil }
+            }
+        }
+        walk(&rows)
+    }
 
     // MARK: Reading the tree
 
@@ -507,6 +560,8 @@ enum PSDFile {
         var picture: CGImage?
         /// Nil for a layer.
         var rows: [OutRow]?
+        /// A layer clipped to the one under it (a clipping mask).
+        var clipped = false
     }
 
     /// Writes an 8-bit RGB .psd, `width` x `height`: the rows (top first)
@@ -536,6 +591,7 @@ enum PSDFile {
                     l.blend = 0x7061_7373   // 'pass': a folder passes its layers through
                 } else {
                     l.kind = UInt8(PSD_LAYER_PIXELS)
+                    l.clipping = r.clipped ? 1 : 0
                     if let image = r.picture {
                         var px = LayerPictures.pixels(image, width: width, height: height)
                         LayerPictures.unpremultiply(&px)
@@ -603,16 +659,16 @@ enum PSDFile {
     }
 }
 
-// MARK: - Colour groups
+// MARK: - Color groups
 
 extension LayerStack {
     /// Pixels per inch.
     var resolution: Float { dpi ?? 300 }
     var printUnits: PrintUnits { units.flatMap { PrintUnits(rawValue: $0) } ?? .inches }
-    /// The canvas colour, sRGB 0...1.
+    /// The canvas color, sRGB 0...1.
     var paper: SIMD3<Float> { Self.rgb(canvasColor) ?? SIMD3<Float>(1, 1, 1) }
 
-    /// The colour groups: the folders at the top level, top first.
+    /// The color groups: the folders at the top level, top first.
     var groups: [LayerNode] { rows.filter { $0.isFolder } }
 
     /// The group a layer (or a group) is in.
@@ -621,12 +677,12 @@ extension LayerStack {
         return folders(holding: id).first
     }
 
-    /// A group's colour, sRGB 0...1 (black when it has none).
+    /// A group's color, sRGB 0...1 (black when it has none).
     static func color(of group: LayerNode?) -> SIMD3<Float> {
         rgb(group?.color) ?? SIMD3<Float>(0, 0, 0)
     }
 
-    /// The colour a layer prints in: its group's.
+    /// The color a layer prints in: its group's.
     func inkColor(of id: UUID) -> SIMD3<Float> { Self.color(of: group(of: id)) }
 
     static func rgb(_ c: [Float]?) -> SIMD3<Float>? {
@@ -681,22 +737,33 @@ extension LayerPictures {
     static func groupCoverages(_ s: LayerStack, pictures: [UUID: CGImage], width: Int, height: Int,
                                hidden: Bool = false)
         -> [(group: LayerNode, color: SIMD3<Float>, opacity: Float, coverage: [UInt8])] {
-        s.printOrder.compactMap { g in
+        let clips = s.clipBases
+        return s.printOrder.compactMap { g in
             guard g.shown || hidden else { return nil }
             var acc = [UInt8](repeating: 0, count: width * height)
+            // Bottom first, so a clipping layer comes before the layers
+            // clipped to it, which show only where it has ink.
+            var bases: [UUID: [UInt8]] = [:]
+            let clipping = Set(clips.values)
             for l in g.layers {
-                guard let image = pictures[l.id] else { continue }
+                guard let image = pictures[l.id], !s.isClippedAway(l.id, clips: clips) else { continue }
                 autoreleasepool {
-                    Coverage.accumulate(&acc, coverage(image, width: width, height: height), opacity: l.opacity)
+                    var c = coverage(image, width: width, height: height)
+                    if let b = clips[l.id] {
+                        guard let mask = bases[b] else { return }
+                        Coverage.clip(&c, by: mask)
+                    }
+                    if clipping.contains(l.id) { bases[l.id] = c }
+                    Coverage.accumulate(&acc, c, opacity: l.opacity)
                 }
             }
             return (g.group, g.color, g.opacity, acc)
         }
     }
 
-    /// The print as it will look, premultiplied RGBA: the canvas colour
+    /// The print as it will look, premultiplied RGBA: the canvas color
     /// (left clear when `canvas` is false), then every shown group's ink
-    /// in its colour.
+    /// in its color.
     static func composite(_ s: LayerStack, pictures: [UUID: CGImage], width: Int, height: Int,
                           canvas: Bool = true) -> [UInt8] {
         let groups = groupCoverages(s, pictures: pictures, width: width, height: height)
@@ -800,22 +867,31 @@ extension LayerPictures {
 
 // MARK: - Export formats
 
-/// What Export writes: the print as a JPEG (on the canvas colour) or a
-/// transparent PNG, or a Photoshop file of the groups and their layers;
-/// or, for the print shop, the films: a black-and-white PNG per colour
-/// group, or a Photoshop file with one such layer per group.
-enum ExportFormat {
-    case jpeg
+/// What Export writes: for the print shop, the films (Colors: a
+/// black-and-white PNG per shown color group, separated as `Separation`
+/// says); the print as a transparent PNG or a JPEG (on the canvas color);
+/// or a Photoshop file of the groups and their layers.
+enum ExportFormat: Equatable {
+    case colors(Separation)
     case png
     case psd
-    case films
-    case filmsPSD
+    case jpeg
 
     var fileExtension: String {
         switch self {
         case .jpeg: return "jpg"
-        case .png, .films: return "png"
-        case .psd, .filmsPSD: return "psd"
+        case .png, .colors: return "png"
+        case .psd: return "psd"
         }
     }
+
+    /// The Export menu, in its order (Colors (subtractive) the default).
+    static let menu: [(title: String, format: ExportFormat)] = [
+        ("Colors (subtractive)", .colors(.subtractive)),
+        ("Colors (additive)", .colors(.additive)),
+        ("Colors (unchanged)", .colors(.unchanged)),
+        ("PNG (transparent)", .png),
+        ("PSD", .psd),
+        ("JPG", .jpeg),
+    ]
 }

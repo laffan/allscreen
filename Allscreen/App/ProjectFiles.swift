@@ -1,13 +1,13 @@
 // ProjectFiles.swift
 //
 // A project's pictures as ink: every layer is black, its alpha the share
-// of the paper its marks cover (its coverage); a colour group prints its
-// layers in its one colour. This file turns pictures into coverage and
+// of the paper its marks cover (its coverage); a color group prints its
+// layers in its one color. This file turns pictures into coverage and
 // back (Photoshop files in, exports out) and maps a Photoshop file's
-// layers onto colour groups. Plain Swift on byte arrays, without Apple's
+// layers onto color groups. Plain Swift on byte arrays, without Apple's
 // frameworks, so it can be built and tested anywhere (harness/projectfiles).
 //
-// Pixels are 8-bit RGBA, rows top to bottom; "straight" means colour not
+// Pixels are 8-bit RGBA, rows top to bottom; "straight" means color not
 // multiplied by alpha, "premultiplied" means it is.
 
 import Foundation
@@ -47,18 +47,18 @@ struct PSDPicture {
     var resolution: Float = 0
 }
 
-/// The most colour groups a project has (screens to burn).
+/// The most color groups a project has (screens to burn).
 enum ColorGroups {
     static let limit = 5
-    /// The colours new groups start with, in turn (sRGB 0...1): black,
+    /// The colors new groups start with, in turn (sRGB 0...1): black,
     /// then a red, a blue, a yellow and a green, as a first set of inks.
     static let starting: [[Float]] = [
         [0.11, 0.11, 0.12], [0.86, 0.22, 0.18], [0.15, 0.35, 0.75], [0.98, 0.78, 0.12], [0.16, 0.6, 0.38],
     ]
 
-    static func defaultName(_ index: Int) -> String { "Colour \(index + 1)" }
+    static func defaultName(_ index: Int) -> String { "Color \(index + 1)" }
 
-    /// A colour for a new group: the first starting colour no group has.
+    /// A color for a new group: the first starting color no group has.
     static func nextColor(after used: [[Float]]) -> [Float] {
         func near(_ a: [Float], _ b: [Float]) -> Bool {
             a.count >= 3 && b.count >= 3 && abs(a[0] - b[0]) + abs(a[1] - b[1]) + abs(a[2] - b[2]) < 0.05
@@ -105,6 +105,20 @@ enum PrintSize {
     ]
 }
 
+/// How the screen print's films are separated, each a color group's,
+/// bottom (printed first) to top:
+///   subtractive  each film leaves out what the groups above it print, so
+///                every color prints on bare paper (knockout);
+///   additive     each film also holds what the groups above it print, so
+///                each color builds on the ones printed before it (the
+///                top group's film is its own);
+///   unchanged    each film is its group's own ink (overprint).
+enum Separation: Equatable {
+    case subtractive
+    case additive
+    case unchanged
+}
+
 enum Coverage {
     /// Whether every pixel is opaque (straight or premultiplied RGBA).
     static func isOpaque(_ rgba: [UInt8]) -> Bool {
@@ -118,7 +132,7 @@ enum Coverage {
 
     /// A picture's ink, 0...255 a pixel, from straight RGBA. Pictures with
     /// transparency (marks on a clear layer) cover where they are opaque,
-    /// whatever their colour; opaque ones (a scan, a flattened drawing)
+    /// whatever their color; opaque ones (a scan, a flattened drawing)
     /// where they are dark: white is bare paper, the darkest channel
     /// sets the ink, as ImageExport.whiteToAlpha reads ink off white.
     static func coverage(straight rgba: [UInt8], opaque: Bool) -> [UInt8] {
@@ -135,8 +149,8 @@ enum Coverage {
         return out
     }
 
-    /// Straight RGBA of a colour (sRGB 0...1), its alpha the coverage:
-    /// black for a layer's own picture, a group's colour for export.
+    /// Straight RGBA of a color (sRGB 0...1), its alpha the coverage:
+    /// black for a layer's own picture, a group's color for export.
     static func rgba(_ coverage: [UInt8], color: SIMD3<Float> = SIMD3<Float>(0, 0, 0)) -> [UInt8] {
         let r = byte(color.x), g = byte(color.y), b = byte(color.z)
         var out = [UInt8](repeating: 0, count: coverage.count * 4)
@@ -149,7 +163,7 @@ enum Coverage {
         return out
     }
 
-    /// The colour of the marks, the pixels' mean weighted by how much ink
+    /// The color of the marks, the pixels' mean weighted by how much ink
     /// each holds (nil when there is none).
     static func meanColor(straight rgba: [UInt8], opaque: Bool) -> SIMD3<Float>? {
         var sum = SIMD3<Double>(0, 0, 0), weight = 0.0
@@ -167,7 +181,7 @@ enum Coverage {
         return SIMD3<Float>(Float(m.x), Float(m.y), Float(m.z))
     }
 
-    /// The colour of a picture that is one opaque colour all over (a
+    /// The color of a picture that is one opaque color all over (a
     /// canvas or background layer), or nil.
     static func uniformColor(straight rgba: [UInt8]) -> SIMD3<Float>? {
         guard rgba.count >= 4 else { return nil }
@@ -205,7 +219,7 @@ enum Coverage {
         }
     }
 
-    /// The print as it will look: the canvas colour (nil: clear), then
+    /// The print as it will look: the canvas color (nil: clear), then
     /// each group's ink, bottom first. Premultiplied RGBA.
     static func composite(_ groups: [(coverage: [UInt8], color: SIMD3<Float>, opacity: Float)],
                           canvas: SIMD3<Float>?, count: Int) -> [UInt8] {
@@ -235,6 +249,43 @@ enum Coverage {
 
     /// A screen's film: black ink where the group prints, white elsewhere
     /// (opaque grey RGBA; anti-aliased edges stay grey).
+    /// The films' coverages from the shown groups' own (bottom first, as
+    /// printed), separated as `mode` says (Separation).
+    static func separations(_ groups: [[UInt8]], mode: Separation) -> [[UInt8]] {
+        guard mode != .unchanged, let n = groups.first?.count else { return groups }
+        var out = groups
+        // What the groups above leave bare, 0...255, from the top down.
+        var bare = [Int](repeating: 255, count: n)
+        for g in groups.indices.reversed() {
+            let own = groups[g]
+            guard own.count == n else { continue }
+            var film = [UInt8](repeating: 0, count: n)
+            for p in 0..<n {
+                let a = Int(own[p]), free = bare[p]
+                switch mode {
+                case .subtractive:
+                    // Only where nothing above prints.
+                    film[p] = UInt8((a * free + 127) / 255)
+                default:
+                    // Everywhere it or anything above prints.
+                    film[p] = UInt8(255 - ((255 - a) * free + 127) / 255)
+                }
+                bare[p] = (free * (255 - a) + 127) / 255
+            }
+            out[g] = film
+        }
+        return out
+    }
+
+    /// A clipped layer's coverage where its clipping layer's (`mask`)
+    /// has any: the product, in place.
+    static func clip(_ coverage: inout [UInt8], by mask: [UInt8]) {
+        guard mask.count >= coverage.count else { return }
+        for p in coverage.indices where coverage[p] != 0 {
+            coverage[p] = UInt8((Int(coverage[p]) * Int(mask[p]) + 127) / 255)
+        }
+    }
+
     static func film(_ coverage: [UInt8]) -> [UInt8] {
         var out = [UInt8](repeating: 255, count: coverage.count * 4)
         for (p, a) in coverage.enumerated() where a > 0 {
@@ -264,14 +315,14 @@ enum Coverage {
     static func byte(_ v: Float) -> UInt8 { UInt8(max(0, min(255, (v * 255).rounded()))) }
 }
 
-/// A Photoshop file mapped onto colour groups. The folders at the top
+/// A Photoshop file mapped onto color groups. The folders at the top
 /// level become groups (folders inside them are flattened into their
 /// layers, in order); layers at the top level are gathered, each run of
 /// them between folders, into a group of their own; past five groups,
-/// the lowest are merged into the fifth. A group takes the colour of its
-/// marks (an Allscreen export's layers are in their group's colour); a
-/// plain opaque bottom layer ("Canvas", or any one colour) is the
-/// canvas colour. Each layer's pixels become coverage: see
+/// the lowest are merged into the fifth. A group takes the color of its
+/// marks (an Allscreen export's layers are in their group's color); a
+/// plain opaque bottom layer ("Canvas", or any one color) is the
+/// canvas color. Each layer's pixels become coverage: see
 /// Coverage.coverage.
 struct PSDImportPlan {
     struct Layer {
@@ -298,7 +349,7 @@ struct PSDImportPlan {
 
     init(_ picture: PSDPicture) {
         var rows = picture.rows
-        // The canvas: a bottom layer of one opaque colour.
+        // The canvas: a bottom layer of one opaque color.
         var canvas: SIMD3<Float>?
         if let last = rows.last, last.folder == nil, let px = last.pixels,
            px.left <= 0, px.top <= 0, px.left + px.width >= picture.width, px.top + px.height >= picture.height,

@@ -1,14 +1,17 @@
 // ColorGroupsPanel.swift
 //
-// The colour groups dropdown (from the top bar): each group a section,
+// The color groups dropdown (from the top bar): each group a section,
 // a rule between them. A group's heading has a drag handle (in line with
 // its layers' pictures) and an eye at the left, and a + menu (New Layer,
-// New Pattern Layer) and its colour dot at the right, in line with the
-// canvas's dot (tap a dot for the colour picker); hold the heading to
+// New Pattern Layer) and its color dot at the right, in line with the
+// canvas's dot (tap a dot for the color picker); hold the heading to
 // delete the group. Its layers are under it, top first. Tap a layer to
 // open it; drag one to move it, within its group or into another; swipe
-// or hold one to rename or delete it. Under the groups: the canvas colour
-// and New Colour Group (at most five).
+// or hold one to rename or delete it. Hold one for Make Clipping Layer:
+// the layers clipped to it are indented over it (its name underlined);
+// drag a layer onto it, or pull one right at the top of its clipped
+// layers, to clip it, and pull one left to release it. Under the groups:
+// the canvas color and New Color Group (at most five).
 
 import UIKit
 
@@ -23,14 +26,30 @@ enum GroupAction {
     case newGroup
     case rename(UUID, String)
     case toggleHidden(UUID)
-    /// A group's colour (sRGB 0...1); `final` once the picker closes.
+    /// A group's color (sRGB 0...1); `final` once the picker closes.
     case setColor(UUID, [Float], final: Bool)
     case setCanvasColor([Float])
     /// A layer to a place in a group, or a group to a place in the list.
     case move(UUID, LayerSlot)
+    /// A layer to a place in a group, clipped there to the clipping layer
+    /// under it or not.
+    case moveLayer(UUID, LayerSlot, clipped: Bool)
+    /// Make Clipping Layer (true) or Release Clipping Layer.
+    case setClipping(UUID, Bool)
+    /// Clip to Layer Below (true) or Release from Clipping Layer.
+    case setClipped(UUID, Bool)
     case delete(UUID)
     /// A layer drawn onto the drawing layer under it, then gone.
     case mergeDown(UUID)
+    /// The color picker's eyedropper: the panel goes, and a touch on the
+    /// canvas picks the color for a group or the canvas.
+    case eyedropper(ColorTarget)
+}
+
+/// Whose color a picker sets.
+enum ColorTarget: Equatable {
+    case group(UUID)
+    case canvas
 }
 
 final class ColorGroupsViewController: UIViewController, UITableViewDataSource, UITableViewDelegate,
@@ -54,6 +73,11 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
     private var groupDrag: (id: UUID, from: Int, ghost: UIView, grab: CGFloat, gap: Int)?
     /// Where a dragged group would go: a line between groups.
     private let dropLine = UIView()
+    /// Each clipped layer's clipping layer, as the list was last read.
+    private var clips: [UUID: UUID] = [:]
+    /// A dragged layer: where the finger started and is now, across the
+    /// list (pulled right or left to clip or release it).
+    private var layerDragX: (start: CGFloat, now: CGFloat)?
 
     init(stack: @escaping () -> LayerStack?, current: @escaping () -> UUID?) {
         self.stack = stack
@@ -88,7 +112,7 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
         table.addSubview(dropLine)
 
         var c = UIButton.Configuration.gray()
-        c.title = "New Colour Group"
+        c.title = "New Color Group"
         c.image = UIImage(systemName: "plus")
         c.imagePadding = 6
         c.cornerStyle = .fixed
@@ -102,7 +126,7 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
         let canvasLabel = UILabel()
         canvasLabel.text = "Canvas"
         canvasLabel.font = .systemFont(ofSize: 15, weight: .medium)
-        canvasDot.accessibilityLabel = "Canvas colour"
+        canvasDot.accessibilityLabel = "Canvas color"
         canvasDot.addAction(UIAction { [weak self] _ in self?.pickCanvasColor() }, for: .touchUpInside)
         let canvasRow = UIStackView(arrangedSubviews: [canvasLabel, UIView(), canvasDot])
         canvasRow.alignment = .center
@@ -134,6 +158,7 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
         guard isViewLoaded else { return }
         let s = stack()
         groups = s?.rows ?? []
+        clips = s?.clipBases ?? [:]
         let count = s?.groups.count ?? 0
         newGroupButton.isEnabled = count < ColorGroups.limit
         var c = newGroupButton.configuration
@@ -171,7 +196,8 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
         let cell = tableView.dequeueReusableCell(withIdentifier: "layer", for: indexPath) as! GroupLayerCell
         let l = layers(indexPath.section)[indexPath.row]
         let id = l.id
-        cell.show(name: l.name, hidden: l.hidden, open: id == current(), picture: thumbs[id])
+        cell.show(name: l.name, hidden: l.hidden, open: id == current(), picture: thumbs[id],
+                  clipped: clips[id] != nil, clipping: l.clipping == true)
         cell.onEye = { [weak self] in self?.onAction?(.toggleHidden(id)) }
         if thumbs[id] == nil, !asked.contains(id) {
             asked.insert(id)
@@ -198,6 +224,7 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
         let g = groups[section]
         let id = g.id
         let header = GroupHeaderView()
+        header.groupID = id
         header.show(hidden: g.hidden, color: LayerStack.color(of: g.isFolder ? g : nil), ruled: section > 0)
         header.onEye = { [weak self] in self?.onAction?(.toggleHidden(id)) }
         header.onColor = { [weak self, weak header] in
@@ -216,7 +243,7 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
                 self?.onAction?(.newPatternLayer(group: id))
             },
         ])
-        header.onDelete = { [weak self] in self?.confirmDelete(id, "Delete this colour group and its layers?") }
+        header.onDelete = { [weak self] in self?.confirmDelete(id, "Delete this color group and its layers?") }
         return header
     }
 
@@ -305,11 +332,35 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
 
     func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath,
                    point: CGPoint) -> UIContextMenuConfiguration? {
-        let l = layers(indexPath.section)[indexPath.row]
+        let rows = layers(indexPath.section)
+        let l = rows[indexPath.row]
         let mergeable = stack()?.mergeTarget(of: l.id) != nil
+        let clipping = l.clipping == true
+        let clipped = clips[l.id] != nil
+        // The layer under it clips, or is clipped: this one can join it.
+        let under = indexPath.row + 1 < rows.count ? rows[indexPath.row + 1] : nil
+        let canClip = !clipping && !clipped && under.map { $0.clipping == true || clips[$0.id] != nil } == true
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-            UIMenu(children: [
+            var clip: [UIMenuElement] = [
+                UIAction(title: clipping ? "Release Clipping Layer" : "Make Clipping Layer",
+                         image: UIImage(systemName: "square.on.square")) { _ in
+                    self?.onAction?(.setClipping(l.id, !clipping))
+                },
+            ]
+            if clipped {
+                clip.append(UIAction(title: "Release from Clipping Layer",
+                                     image: UIImage(systemName: "arrow.uturn.up")) { _ in
+                    self?.onAction?(.setClipped(l.id, false))
+                })
+            } else if canClip {
+                clip.append(UIAction(title: "Clip to Layer Below",
+                                     image: UIImage(systemName: "arrow.turn.left.down")) { _ in
+                    self?.onAction?(.setClipped(l.id, true))
+                })
+            }
+            return UIMenu(children: [
                 UIAction(title: "Rename…", image: UIImage(systemName: "pencil")) { _ in self?.rename(l.id, l.name) },
+                UIMenu(title: "", options: .displayInline, children: clip),
                 UIAction(title: "Merge Down", image: UIImage(systemName: "arrow.down.to.line"),
                          attributes: mergeable ? [] : .disabled) { _ in self?.confirmMerge(l.id, l.name) },
                 UIAction(title: "Delete Layer", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
@@ -325,13 +376,31 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
                    at indexPath: IndexPath) -> [UIDragItem] {
         let item = UIDragItem(itemProvider: NSItemProvider())
         item.localObject = layers(indexPath.section)[indexPath.row].id
+        let x = session.location(in: tableView).x
+        layerDragX = (x, x)
         return [item]
     }
 
     func tableView(_ tableView: UITableView, dropSessionDidUpdate session: UIDropSession,
                    withDestinationIndexPath destinationIndexPath: IndexPath?) -> UITableViewDropProposal {
         guard session.localDragSession != nil else { return UITableViewDropProposal(operation: .forbidden) }
+        layerDragX?.now = session.location(in: tableView).x
         return UITableViewDropProposal(operation: .move, intent: .insertAtDestinationIndexPath)
+    }
+
+    /// Whether a layer let go between `above` and `below` (rows of its
+    /// new group, without it) is clipped there. Over a clipping layer or
+    /// a clipped one, it joins that clip; between two clipped layers it
+    /// is clipped; at the top of them, pulled right it is clipped, pulled
+    /// left it is not, otherwise it stays as it was. Anywhere else it is
+    /// not clipped.
+    private func clipsWhenDropped(_ id: UUID, above: LayerNode?, below: LayerNode?) -> Bool {
+        guard let below = below, below.clipping == true || clips[below.id] != nil else { return false }
+        if let above = above, clips[above.id] != nil, above.id != id { return true }
+        let pull = layerDragX.map { $0.now - $0.start } ?? 0
+        if pull >= GroupLayerCell.clipIndent { return true }
+        if pull <= -GroupLayerCell.clipIndent { return false }
+        return clips[id] != nil
     }
 
     func tableView(_ tableView: UITableView, performDropWith coordinator: UITableViewDropCoordinator) {}
@@ -340,24 +409,52 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
 
     func tableView(_ tableView: UITableView, moveRowAt from: IndexPath, to: IndexPath) {
         let id = layers(from.section)[from.row].id
+        defer { layerDragX = nil }
         guard to.section < groups.count, groups[to.section].isFolder else { reload(); return }
         // Index among the group's own rows (the list is the group's layers).
         var target = to.row
         if from.section == to.section && from.row < to.row { target += 1 }
-        onAction?(.move(id, LayerSlot(folder: groups[to.section].id, index: target)))
+        // Its new neighbours: the group's rows without it.
+        let rest = layers(to.section).filter { $0.id != id }
+        let above = to.row > 0 && to.row - 1 < rest.count ? rest[to.row - 1] : nil
+        let below = to.row < rest.count ? rest[to.row] : nil
+        let clipped = clipsWhenDropped(id, above: above, below: below)
+        onAction?(.moveLayer(id, LayerSlot(folder: groups[to.section].id, index: target), clipped: clipped))
     }
 
-    // MARK: Colours, names
+    // MARK: Colors, names
 
     private func pickColor(of group: UUID, from source: UIView) {
         guard let g = stack()?.node(group) else { return }
         let start = LayerStack.color(of: g)
         let picker = GroupColorViewController(color: UIColor(red: CGFloat(start.x), green: CGFloat(start.y),
                                                              blue: CGFloat(start.z), alpha: 1),
-                                              title: "Group Colour")
+                                              title: "Group Color")
         picker.onChange = { [weak self] rgb in self?.onAction?(.setColor(group, rgb, final: false)) }
         picker.onDone = { [weak self] rgb in self?.onAction?(.setColor(group, rgb, final: true)) }
+        picker.onEyedropper = { [weak self] in self?.onAction?(.eyedropper(.group(group))) }
         presentPicker(picker, from: source)
+    }
+
+    /// Opens the color picker again for `target` (after the eyedropper),
+    /// from its dot.
+    func reopenPicker(_ target: ColorTarget) {
+        guard isViewLoaded, presentedViewController == nil else { return }
+        switch target {
+        case .canvas:
+            pickCanvasColor()
+        case .group(let id):
+            guard let i = groups.firstIndex(where: { $0.id == id }) else { return }
+            table.scrollToRow(at: IndexPath(row: NSNotFound, section: i), at: .top, animated: false)
+            table.layoutIfNeeded()
+            func find(_ v: UIView) -> GroupHeaderView? {
+                if let h = v as? GroupHeaderView, h.groupID == id { return h }
+                for sub in v.subviews { if let h = find(sub) { return h } }
+                return nil
+            }
+            guard let header = find(table) else { return }
+            pickColor(of: id, from: header.dot)
+        }
     }
 
     private func pickCanvasColor() {
@@ -369,6 +466,7 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
             self?.canvasDot.color = SIMD3<Float>(rgb[0], rgb[1], rgb[2])
         }
         picker.onDone = { [weak self] rgb in self?.onAction?(.setCanvasColor(rgb)) }
+        picker.onEyedropper = { [weak self] in self?.onAction?(.eyedropper(.canvas)) }
         presentPicker(picker, from: canvasDot)
     }
 
@@ -421,7 +519,7 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
     }
 }
 
-/// A round colour swatch that is a button.
+/// A round color swatch that is a button.
 final class ColorDot: UIControl {
     var color = SIMD3<Float>(0, 0, 0) {
         didSet { dot.backgroundColor = UIColor(red: CGFloat(color.x), green: CGFloat(color.y), blue: CGFloat(color.z),
@@ -478,10 +576,12 @@ enum PanelStyle {
 }
 
 /// A group's heading: a drag handle and an eye at the left; a + menu and
-/// its colour at the right. Its name (Colour 1, ...) is kept for
-/// Photoshop files, not shown: the colour says which it is. A rule over
+/// its color at the right. Its name (Color 1, ...) is kept for
+/// Photoshop files, not shown: the color says which it is. A rule over
 /// it parts it from the group above.
 private final class GroupHeaderView: UIView, UIContextMenuInteractionDelegate {
+    /// The group it heads.
+    var groupID: UUID?
     var onEye: (() -> Void)?
     var onColor: (() -> Void)?
     /// The handle held and dragged.
@@ -498,7 +598,7 @@ private final class GroupHeaderView: UIView, UIContextMenuInteractionDelegate {
         super.init(frame: frame)
         eye.addAction(UIAction { [weak self] _ in self?.onEye?() }, for: .touchUpInside)
         dot.addAction(UIAction { [weak self] _ in self?.onColor?() }, for: .touchUpInside)
-        dot.accessibilityLabel = "Group colour"
+        dot.accessibilityLabel = "Group color"
         add.setImage(UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17,
                                                                                                weight: .medium)),
                      for: .normal)
@@ -571,10 +671,14 @@ private final class GroupHeaderView: UIView, UIContextMenuInteractionDelegate {
 /// dots); the open one on a highlight whose corners match its picture's.
 private final class GroupLayerCell: UITableViewCell {
     static let thumbSide: CGFloat = 40
+    /// How far a clipped layer is indented (its mark and the gap after).
+    static let clipIndent: CGFloat = 24
     var onEye: (() -> Void)?
     var picture: UIImage? { didSet { thumb.image = picture } }
     private let well = UIView()
     private let thumb = UIImageView()
+    /// A clipped layer's mark: an arrow down to its clipping layer.
+    private let clipMark = UIImageView(image: UIImage(systemName: "arrow.turn.left.down"))
     private let label = UILabel()
     private let eye = UIButton(type: .system)
 
@@ -591,7 +695,11 @@ private final class GroupLayerCell: UITableViewCell {
         thumb.clipsToBounds = true
         label.font = .systemFont(ofSize: 15)
         eye.addAction(UIAction { [weak self] _ in self?.onEye?() }, for: .touchUpInside)
-        let row = UIStackView(arrangedSubviews: [thumb, label, UIView(), eye])
+        clipMark.tintColor = .secondaryLabel
+        clipMark.contentMode = .center
+        clipMark.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+        clipMark.isHidden = true
+        let row = UIStackView(arrangedSubviews: [clipMark, thumb, label, UIView(), eye])
         row.spacing = 10
         row.alignment = .center
         row.translatesAutoresizingMaskIntoConstraints = false
@@ -605,6 +713,7 @@ private final class GroupLayerCell: UITableViewCell {
             row.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
             thumb.widthAnchor.constraint(equalToConstant: Self.thumbSide),
             thumb.heightAnchor.constraint(equalToConstant: Self.thumbSide),
+            clipMark.widthAnchor.constraint(equalToConstant: Self.clipIndent - row.spacing),
             eye.widthAnchor.constraint(equalToConstant: PanelStyle.dot),
             well.leadingAnchor.constraint(equalTo: thumb.leadingAnchor, constant: -pad),
             well.trailingAnchor.constraint(equalTo: eye.trailingAnchor, constant: pad),
@@ -626,10 +735,18 @@ private final class GroupLayerCell: UITableViewCell {
         well.backgroundColor = open ? UIColor.tintColor.withAlphaComponent(0.35) : .clear
     }
 
-    func show(name: String, hidden: Bool, open: Bool, picture: UIImage?) {
+    /// `clipped`: indented, with its mark; `clipping`: its name underlined.
+    func show(name: String, hidden: Bool, open: Bool, picture: UIImage?, clipped: Bool = false,
+              clipping: Bool = false) {
         self.open = open
-        label.text = name
-        label.font = .systemFont(ofSize: 15, weight: open ? .semibold : .regular)
+        let font = UIFont.systemFont(ofSize: 15, weight: open ? .semibold : .regular)
+        label.font = font
+        label.attributedText = NSAttributedString(string: name, attributes: [
+            .font: font,
+            .underlineStyle: clipping ? NSUnderlineStyle.single.rawValue : 0,
+        ])
+        clipMark.isHidden = !clipped
+        accessibilityValue = clipped ? "Clipped" : clipping ? "Clipping layer" : nil
         label.alpha = hidden ? 0.45 : 1
         thumb.image = picture
         thumb.alpha = hidden ? 0.45 : 1

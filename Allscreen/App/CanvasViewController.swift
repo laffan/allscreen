@@ -1,15 +1,15 @@
 // CanvasViewController.swift
 //
 // Full-screen canvas with a bar on top:
-//   ‹ (the projects) | ☰ (Paste, Export, Clear), the colour groups (a
+//   ‹ (the projects) | ☰ (Paste, Export, Clear), the color groups (a
 //   dropdown: see ColorGroupsPanel.swift) and the open/redraw progress
 // and a sidebar on the left edge: Move, one icon per tool with the
 // selected tool's settings in a tray joined under it (hold one and slide
 // up or down to change it; the ink brush's include the dry time and Dry),
 // and below them the saved presets (+ saves the current tool). Hold a
 // preset to put the presets in order or delete it.
-// Every brush marks in black; a layer's marks print in its colour
-// group's colour (see the composite in Kernels.metal).
+// Every brush marks in black; a layer's marks print in its color
+// group's color (see the composite in Kernels.metal).
 // Two fingers slide the page on the screen (zoomed in, they move the
 // view over it), or twist to turn it; a two-finger tap undoes. Zoom,
 // under Move, shows the page at 2x.
@@ -170,8 +170,8 @@ final class CanvasViewController: UIViewController {
     /// Space between the canvas and the bars, and the screen's edges.
     private static let canvasMargin: CGFloat = 15
     private weak var progressStack: UIView?
-    // The project's colour groups and their layers: a dropdown in the
-    // top bar (the open layer's group colour and name on it).
+    // The project's color groups and their layers: a dropdown in the
+    // top bar (the open layer's group color and name on it).
     private let layersButton = UIButton(configuration: .gray())
     private weak var layersPanel: ColorGroupsViewController?
     /// Layer pictures being made or written in the background (exports
@@ -257,7 +257,7 @@ final class CanvasViewController: UIViewController {
     private weak var panGesture: UIPanGestureRecognizer?
     private weak var twistGesture: UIRotationGestureRecognizer?
 
-    // Every brush marks in black (the colour group gives the colour).
+    // Every brush marks in black (the color group gives the color).
     private var prefs: [ToolKind: ToolPrefs] = [
         // Ink starts at 70% ink and size S2 (see BrushSize). Its one
         // setting, Ink, is kept in `load` (see InkAmount).
@@ -315,10 +315,10 @@ final class CanvasViewController: UIViewController {
         let undoTap = UITapGestureRecognizer(target: self, action: #selector(twoFingerTapped))
         undoTap.numberOfTouchesRequired = 2
         undoTap.require(toFail: pan)
-        // Three-finger tap: redo.
+        // Three-finger tap: redo. (Not held for the slide, which takes at
+        // most two fingers.)
         let redoTap = UITapGestureRecognizer(target: self, action: #selector(threeFingerTapped))
         redoTap.numberOfTouchesRequired = 3
-        redoTap.require(toFail: pan)
         // Two fingers twisting: the page turns, as a notebook on a desk
         // (it is not zoomed while it turns; see turned(_:)). It runs with
         // the slide, so two fingers turn and slide the page at once.
@@ -343,14 +343,21 @@ final class CanvasViewController: UIViewController {
         pieceOverlay.onBlockedStroke = { [weak self] in self?.warnBlockedStroke() }
         cv.onTextTap = { [weak self] p in self?.textTap(at: p) }
         pieceOverlay.onEditText = { [weak self] in self?.editTextFromFrame() }
+        pieceOverlay.onPoseSettled = { [weak self] in self?.resharpenTextInFrame() }
         textEditor.frame = cv.bounds
         textEditor.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         textEditor.mapping = { [weak self] c in
             guard let r = self?.renderer, let cv = self?.canvasView else { return .zero }
             return r.viewPoint(fromCanvasPoint: c, scale: cv.contentScaleFactor)
         }
-        textEditor.onDone = { [weak self] t in self?.finishText(t) }
-        textEditor.onCancel = { [weak self] in self?.cancelText() }
+        textEditor.onDone = { [weak self] t in
+            self?.finishText(t)
+            self?.takeKeys()
+        }
+        textEditor.onCancel = { [weak self] in
+            self?.cancelText()
+            self?.takeKeys()
+        }
         textEditor.onOptions = { [weak self] b in self?.showTextOptions(from: b) }
         FontLibrary.shared.registerAll()
         cv.onStroke = { [weak self] in self?.strokeStarted() }
@@ -504,7 +511,7 @@ final class CanvasViewController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        // The bar's buttons and colour first: the canvas is placed from
+        // The bar's buttons and color first: the canvas is placed from
         // where they are now, not where they were last time.
         topPanel?.layoutIfNeeded()
         updateCanvasInsets()
@@ -517,7 +524,7 @@ final class CanvasViewController: UIViewController {
     /// The dark grey round the page (sRGB 0...1).
     private static let backgroundColor = SIMD3<Float>(0.17, 0.17, 0.18)
 
-    /// The colour round the page (sRGB 0...1): the page canvas's gutter
+    /// The color round the page (sRGB 0...1): the page canvas's gutter
     /// (and the view's own, under it).
     private func showBackground(_ rgb: SIMD3<Float>) {
         view.backgroundColor = UIColor(red: CGFloat(rgb.x), green: CGFloat(rgb.y), blue: CGFloat(rgb.z), alpha: 1)
@@ -549,7 +556,15 @@ final class CanvasViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        // For Paste (Command-V) and the keys that place a piece.
+        takeKeys()
+    }
+
+    /// First responder again (after text is typed, or the canvas comes back):
+    /// for Paste (Command-V) and the keys that place a piece, and so the
+    /// system's three-finger undo and redo stay off (see
+    /// editingInteractionConfiguration) and the canvas's three-finger tap redoes.
+    private func takeKeys() {
+        guard presentedViewController == nil, !textEditor.isEditing else { return }
         becomeFirstResponder()
     }
 
@@ -590,7 +605,7 @@ final class CanvasViewController: UIViewController {
         progress.spacing = 3
         progress.alignment = .leading
         progressStack = progress
-        // The colour groups: the open layer's group colour and its name;
+        // The color groups: the open layer's group color and its name;
         // tap for the groups and their layers.
         var layersConfig = UIButton.Configuration.gray()
         layersConfig.image = UIImage(systemName: "circle.fill")
@@ -737,33 +752,16 @@ final class CanvasViewController: UIViewController {
         present(list, animated: true)
     }
 
-    /// The menu: Paste Image, Export (Screen Print among them) and Clear
+    /// The menu: Paste Image, Export (Colors, for the print shop, first) and Clear
     /// Layer (it can't be undone).
     private func menuItems() -> [UIMenuElement] {
-        let exportMenu = UIMenu(title: "Export", image: UIImage(systemName: "square.and.arrow.up"), children: [
-            UIAction(title: "JPEG, on the canvas colour") { [weak self] _ in
+        let exportMenu = UIMenu(title: "Export", image: UIImage(systemName: "square.and.arrow.up"),
+                                children: ExportFormat.menu.map { item in
+            UIAction(title: item.title) { [weak self] _ in
                 guard let self = self else { return }
-                self.export(.jpeg, from: self.menuButton)
-            },
-            UIAction(title: "PNG, transparent") { [weak self] _ in
-                guard let self = self else { return }
-                self.export(.png, from: self.menuButton)
-            },
-            UIAction(title: "Photoshop (PSD)") { [weak self] _ in
-                guard let self = self else { return }
-                self.export(.psd, from: self.menuButton)
-            },
-            UIMenu(title: "Export Screen Print", image: UIImage(systemName: "square.stack.3d.down.right"), children: [
-                UIAction(title: "PNG for each colour group") { [weak self] _ in
-                    guard let self = self else { return }
-                    self.export(.films, from: self.menuButton)
-                },
-                UIAction(title: "Photoshop, a layer for each group") { [weak self] _ in
-                    guard let self = self else { return }
-                    self.export(.filmsPSD, from: self.menuButton)
-                },
-            ]),
-        ])
+                self.export(item.format, from: self.menuButton)
+            }
+        })
         let clear = UIAction(title: "Clear Layer", image: UIImage(systemName: "trash"),
                              attributes: openPictureLayer == nil ? .destructive : [.destructive, .disabled]) { [weak self] _ in
             self?.clearTapped()
@@ -864,7 +862,7 @@ final class CanvasViewController: UIViewController {
         sidebarButtons["text"] = textB
         // Icons only; the name is the button's accessibility label.
         for kind in Self.toolOrder {
-            // A picture of the tool, at its size, its tip in its colour.
+            // A picture of the tool, at its size, its tip in its color.
             let b = makeArtButton(label: Self.toolNames[kind] ?? "Tool")
             b.accessibilityHint = "Tap again to show or hide its settings; hold to put the tools in order."
             b.addAction(UIAction { [weak self] _ in self?.toolButtonTapped(kind) }, for: .touchUpInside)
@@ -941,7 +939,7 @@ final class CanvasViewController: UIViewController {
         dryButton.addTarget(self, action: #selector(dryTapped), for: .touchUpInside)
         buildSmallButton(solubleButton, title: "Soluble", image: nil)
         solubleButton.accessibilityLabel = "Water soluble"
-        solubleButton.accessibilityHint = "Water dissolves the pencil's marks, like a watercolour pencil."
+        solubleButton.accessibilityHint = "Water dissolves the pencil's marks, like a watercolor pencil."
         solubleButton.addAction(UIAction { [weak self] _ in self?.toggleSoluble() }, for: .touchUpInside)
         buildSmallButton(chiselButton, title: "Chisel", image: nil)
         chiselButton.accessibilityLabel = "Chisel nib"
@@ -1225,7 +1223,7 @@ final class CanvasViewController: UIViewController {
 
     /// Draws each pictured button for what it shows now: the tool's size
     /// picture whose tip is as wide as its mark (drawn a little larger or
-    /// smaller to match, see ToolArt.pick), its tip in its colour (not the
+    /// smaller to match, see ToolArt.pick), its tip in its color (not the
     /// marker's) as its settings have it (ToolArt.Look), turned round while
     /// its other end is in use, and pulled out when selected. Only the
     /// ones that changed are drawn again.
@@ -1271,7 +1269,7 @@ final class CanvasViewController: UIViewController {
         return CGFloat(radius) * 2 / scale
     }
 
-    /// UIColor (any colour space) -> sRGB components, 0...1.
+    /// UIColor (any color space) -> sRGB components, 0...1.
     private static func srgb(_ c: UIColor) -> SIMD3<Float> {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         c.getRed(&r, green: &g, blue: &b, alpha: &a)
@@ -1650,7 +1648,7 @@ final class CanvasViewController: UIViewController {
 
     /// Each brush's presets, under its picture: each is the brush's
     /// picture as it would look with those settings (the size whose tip is
-    /// as wide as its mark, the tip in its colour), lying across the column
+    /// as wide as its mark, the tip in its color), lying across the column
     /// as the tools do.
     private func rebuildPresets() {
         for kind in Self.toolOrder {
@@ -2023,6 +2021,15 @@ final class CanvasViewController: UIViewController {
             canvasView?.clearLasso()
             return
         }
+        // An image layer is kept as its picture, not as marks: it is made a
+        // drawing layer first (asked), and the outline lifts from that.
+        if openPictureLayer?.image != nil {
+            askRasterizeImageLayer { [weak self] done in
+                guard done else { self?.canvasView?.clearLasso(); return }
+                self?.cut(outline)
+            }
+            return
+        }
         r.beginLift(viewOutline: outline, scale: cv.contentScaleFactor, keepsEmpty: true) { [weak self] found in
             guard let self = self else { return }
             self.canvasView?.clearLasso()
@@ -2032,6 +2039,58 @@ final class CanvasViewController: UIViewController {
                 // The outline could not be used (too small, or off the page).
                 UINotificationFeedbackGenerator().notificationOccurred(.warning)
             }
+        }
+    }
+
+    /// Asks to make the open image layer a drawing layer, so it can be
+    /// cut from and drawn on: its picture is drawn onto its (empty)
+    /// drawing where it sits, at the canvas's resolution, as Merge Down
+    /// draws it, and the picture it kept at its own resolution goes.
+    /// `done` gets true once it has.
+    private func askRasterizeImageLayer(_ done: @escaping (Bool) -> Void) {
+        guard presentedViewController == nil, let node = openPictureLayer, node.image != nil else {
+            done(false)
+            return
+        }
+        let alert = UIAlertController(
+            title: "Rasterize Image Layer?",
+            message: "To select part of \"\(node.name)\", it becomes a drawing layer at the canvas's "
+                + "resolution. It can then be cut from and drawn on, but no longer scaled up from the "
+                + "original image.",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in done(false) })
+        alert.addAction(UIAlertAction(title: "Rasterize", style: .default) { [weak self] _ in
+            guard let self = self else { done(false); return }
+            self.rasterizeImageLayer(node.id, then: done)
+        })
+        present(alert, animated: true)
+    }
+
+    private func rasterizeImageLayer(_ id: UUID, then done: @escaping (Bool) -> Void) {
+        guard let r = renderer, r.latestDocument.id == id, let s = currentStack, let node = s.node(id),
+              node.image != nil, let place = node.placement, let own = node.pictureSize else {
+            done(false)
+            return
+        }
+        let size = own * place.scale
+        readInk(id) { [weak self] ink in
+            guard let self = self, let r = self.renderer, r.latestDocument.id == id,
+                  var stack = self.currentStack, stack.node(id)?.image != nil else { done(false); return }
+            guard let ink = ink,
+                  r.placePicture(ink, center: place.middle, size: size, rotation: place.rotation) else {
+                self.showMessage("Can't Rasterize", "The image could not be drawn onto its layer.")
+                done(false)
+                return
+            }
+            stack.update(id) { $0.image = nil }
+            stack.modified = Date()
+            self.library.writeStack(stack)
+            self.library.dropImageOriginal(id)
+            if self.inkCache?.id == id { self.inkCache = nil }
+            self.updateLayerTapMode()
+            self.refreshLayersButton()
+            self.applyLayers(thenThumbnail: true)
+            done(true)
         }
     }
 
@@ -2101,6 +2160,7 @@ final class CanvasViewController: UIViewController {
     private func updateLayerTapMode() {
         let picture = openPictureLayer != nil
         canvasView?.layerTapMode = picture
+        canvasView?.lassoesPicture = openPictureLayer?.image != nil
         stampOverlay.setActive(stampMode && !picture)
     }
 
@@ -2142,10 +2202,34 @@ final class CanvasViewController: UIViewController {
             guard r.beginLayerPiece(ink, center: place.middle, size: size * place.scale,
                                     rotation: place.rotation) else { return }
             self.layerTransform = (id, ink, size)
+            self.textSharpAt = 1
             self.startPlacing()
             // Its own picture comes out from under the piece.
             self.applyLayers()
             ready?()
+        }
+    }
+
+    /// The scale of the floating text's picture, as last set (see
+    /// resharpenTextInFrame): 1 as it floats up.
+    private var textSharpAt: Float = 1
+
+    /// Text scaled in the frame is set again at its new size once the drag
+    /// or pinch ends, so it shows sharp (Done sets it there for good).
+    private func resharpenTextInFrame() {
+        guard let lt = layerTransform, let r = renderer, let t = currentStack?.node(lt.id)?.text,
+              let pl = r.layerPiecePlacement else { return }
+        let k = pl.size.x / max(lt.size.x, 1)
+        guard k > 0, abs(k / textSharpAt - 1) > 0.05 else { return }
+        textSharpAt = k
+        let placed = TextLayers.placed(t, at: LayerPlacement(center: pl.center, scale: k, rotation: pl.rotation))
+        let id = lt.id
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let ink = TextLayers.ink(placed)
+            DispatchQueue.main.async {
+                guard let self = self, let ink = ink, self.layerTransform?.id == id else { return }
+                self.renderer?.resharpenLayerPiece(ink)
+            }
         }
     }
 
@@ -2233,8 +2317,10 @@ final class CanvasViewController: UIViewController {
         updateToolPalette()
     }
 
-    /// A tap with Text: on a text layer's text, that text is edited (its
-    /// layer opened first); elsewhere on the page, new text is set there.
+    /// A tap with Text: on a text layer's text, that text is selected (its
+    /// layer opened first): it floats in the frame, whose handles move,
+    /// scale and turn it, and a second tap on it (a double tap) edits it.
+    /// Elsewhere on the page, new text is set there.
     private func textTap(at viewPoint: CGPoint) {
         guard let r = renderer, let cv = canvasView, editsEnabled, canvasShowing, !placing, !opening,
               presentedViewController == nil, !textEditor.isEditing, textEdit == nil,
@@ -2242,9 +2328,9 @@ final class CanvasViewController: UIViewController {
         let c = r.canvasPoint(fromViewPoint: viewPoint, scale: cv.contentScaleFactor)
         if let id = textLayer(at: c, in: s) {
             if id == r.latestDocument.id {
-                editText(id)
+                beginLayerTransform()
             } else {
-                afterOpen = { [weak self] in self?.editText(id) }
+                afterOpen = { [weak self] in self?.beginLayerTransform() }
                 openDocument(id)
             }
             return
@@ -2283,7 +2369,7 @@ final class CanvasViewController: UIViewController {
     }
 
     /// New text at `c` (canvas pixels): typed in the open layer's group's
-    /// colour, its first line starting there (or centred on it, or ending
+    /// color, its first line starting there (or centred on it, or ending
     /// there, as it aligns). It becomes a layer of its own once Done.
     private func newText(at c: SIMD2<Float>) {
         guard let r = renderer, let s = currentStack else { return }
@@ -2493,10 +2579,13 @@ final class CanvasViewController: UIViewController {
     /// The canvas's finger gestures: none while a piece floats (its frame
     /// takes the touches), and no pan or turn while the ruler shows.
     private func updateCanvasGestures() {
+        // While the crop box is up, its own touches move it: the canvas's
+        // gestures would see them too (the box is over the canvas, inside it).
+        let free = !placing && cropOverlay == nil
         for g in canvasGestures {
-            g.isEnabled = !placing && !(rulerOverlay.isShown && zoomGestures.contains(where: { $0 === g }))
+            g.isEnabled = free && !(rulerOverlay.isShown && zoomGestures.contains(where: { $0 === g }))
         }
-        rulerOverlay.gesturesAllowed = !placing
+        rulerOverlay.gesturesAllowed = free
     }
 
     /// Copy: the cut marks go back and a copy floats in the frame.
@@ -2506,7 +2595,7 @@ final class CanvasViewController: UIViewController {
         pieceOverlay.update(cut: r.pieceIsCut, copied: r.pieceIsCopied, tearing: false, guide: r.pieceIsGuide)
     }
 
-    /// Cut: a picture of the cut marks as they float (torn and recoloured,
+    /// Cut: a picture of the cut marks as they float (torn and recolored,
     /// without their copies) goes on the clipboard, where Paste Image
     /// finds it, and the marks come off the page (one step Undo takes
     /// back; after Copy, the copy goes and the original stays).
@@ -2638,7 +2727,7 @@ final class CanvasViewController: UIViewController {
     }
 
     /// Copy to New Layer or Cut to New Layer: the selected marks as they
-    /// float (torn and recoloured, without their copies) go onto a new
+    /// float (torn and recolored, without their copies) go onto a new
     /// layer just above this one, where they lie, as a placed picture.
     /// Copy leaves them here as they were; Cut takes them off this layer
     /// (one step Undo takes back here). The new layer opens.
@@ -2715,6 +2804,7 @@ final class CanvasViewController: UIViewController {
         overlay.onNew = { [weak self] crop in self?.cropProject(crop, asCopy: true) }
         cv.addSubview(overlay)
         cropOverlay = overlay
+        updateCanvasGestures()
         editsEnabled = false
         for b in editButtons { b.isEnabled = false }
     }
@@ -2723,6 +2813,7 @@ final class CanvasViewController: UIViewController {
         guard let overlay = cropOverlay else { return }
         overlay.removeFromSuperview()
         cropOverlay = nil
+        updateCanvasGestures()
         editsEnabled = true
         for b in editButtons { b.isEnabled = true }
     }
@@ -3042,11 +3133,11 @@ final class CanvasViewController: UIViewController {
                           hardness: currentTool == .pencil ? p.hardness : nil,
                           chisel: currentTool == .marker && p.chisel)
         renderer?.tool = t
-        // The tool's picture follows its size and colour.
+        // The tool's picture follows its size and color.
         refreshToolArt()
     }
 
-    /// UIColor (any colour space) -> linear sRGB, clamped to the sRGB gamut.
+    /// UIColor (any color space) -> linear sRGB, clamped to the sRGB gamut.
     private static func linear(_ c: UIColor) -> SIMD3<Float> {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         c.getRed(&r, green: &g, blue: &b, alpha: &a)
@@ -3389,6 +3480,7 @@ final class CanvasViewController: UIViewController {
             b.onDelete = { [weak self] id in self?.deleteProject(id) }
             b.onExport = { [weak self] id, format, source in self?.exportProject(id, format: format, from: source) }
             b.onImport = { [weak self] in self?.askImportPhotoshop() }
+            b.onOpenImage = { [weak self] in self?.askOpenImage() }
             addChild(b)
             b.view.frame = view.bounds
             b.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -3412,6 +3504,7 @@ final class CanvasViewController: UIViewController {
             if b.view.alpha == 0 {
                 b.view.isHidden = true
                 b.endLoading()
+                self.takeKeys()
             }
         }
     }
@@ -3788,7 +3881,7 @@ final class CanvasViewController: UIViewController {
     }
 
     /// Undo. While a piece floats, its own latest change goes back (a
-    /// move, a tear, its colour or copies); with none left, it is dropped
+    /// move, a tear, its color or copies); with none left, it is dropped
     /// as Cancel drops it.
     @objc private func undoTapped() {
         guard let r = renderer else { return }
@@ -3840,14 +3933,14 @@ final class CanvasViewController: UIViewController {
 
     @objc private func clearTapped() { renderer?.clear() }
 
-    // MARK: - Colour groups and layers
+    // MARK: - Color groups and layers
 
     /// The project the open layer is in (nil with no project open).
     private var currentStack: LayerStack? {
         renderer.flatMap { library.stack(ofLayer: $0.latestDocument.id) }
     }
 
-    /// The top bar's colour groups button: the open layer's group colour
+    /// The top bar's color groups button: the open layer's group color
     /// and its name; and the list again if it is up.
     private func refreshLayersButton() {
         guard let r = renderer, let s = library.stack(ofLayer: r.latestDocument.id) else {
@@ -3863,13 +3956,13 @@ final class CanvasViewController: UIViewController {
         let group = s.group(of: id)
         let c = LayerStack.color(of: group)
         var config = layersButton.configuration
-        // The group's colour and the layer's name (the group's own name
+        // The group's color and the layer's name (the group's own name
         // is for Photoshop files).
         config?.title = layer
         config?.image = UIImage(systemName: "circle.fill")?.withTintColor(
             UIColor(red: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1), renderingMode: .alwaysOriginal)
         layersButton.configuration = config
-        layersButton.accessibilityLabel = "Colour groups"
+        layersButton.accessibilityLabel = "Color groups"
         layersButton.accessibilityValue = config?.title
         if layersButton.isHidden {
             layersButton.isHidden = false
@@ -3878,7 +3971,7 @@ final class CanvasViewController: UIViewController {
         layersPanel?.reload()
     }
 
-    /// A stroke on a text or image layer, which isn't drawn on: the colour
+    /// A stroke on a text or image layer, which isn't drawn on: the color
     /// groups button turns red and says so for a moment, with a warning
     /// tap. The stroke is felt and refused, not lost without a word.
     private var blockedFlash: DispatchWorkItem?
@@ -3918,7 +4011,56 @@ final class CanvasViewController: UIViewController {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.4, execute: restore)
     }
 
-    @objc private func layersTapped() {
+    @objc private func layersTapped() { showLayersPanel() }
+
+    /// The color picker's eyedropper: the panel goes, a touch on the
+    /// canvas picks a color (as shown) for the group or the canvas, and
+    /// the panel and the picker open again with it.
+    private func startEyedropper(for target: ColorTarget) {
+        guard let s = currentStack, let cv = canvasView else { return }
+        let now: SIMD3<Float>
+        switch target {
+        case .canvas: now = s.paper
+        case .group(let id): now = LayerStack.color(of: s.node(id))
+        }
+        let overlay = EyedropperOverlay(frame: view.bounds)
+        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        overlay.current = UIColor(red: CGFloat(now.x), green: CGFloat(now.y), blue: CGFloat(now.z), alpha: 1)
+        overlay.pick = { [weak self, weak cv, weak overlay] p, done in
+            guard let self = self, let cv = cv, let overlay = overlay, let r = self.renderer else { done(nil); return }
+            r.pickColor(atViewPoint: overlay.convert(p, to: cv), scale: cv.contentScaleFactor) { c in
+                done(c.map { UIColor(red: CGFloat($0.x), green: CGFloat($0.y), blue: CGFloat($0.z), alpha: 1) })
+            }
+        }
+        overlay.magnify = { [weak self, weak cv, weak overlay] p, diameter, done in
+            guard let self = self, let cv = cv, let overlay = overlay, let r = self.renderer else { done(nil); return }
+            r.magnified(atViewPoint: overlay.convert(p, to: cv), scale: cv.contentScaleFactor, diameter: diameter,
+                        zoom: EyedropperMagnifier.zoom, completion: done)
+        }
+        overlay.onDone = { [weak self] color in
+            guard let self = self else { return }
+            if let c = color {
+                let rgb = GroupColorViewController.rgb(c)
+                Recents.saveColors(Recents.adding(rgb, to: Recents.loadColors()))
+                switch target {
+                case .canvas: self.layerAction(.setCanvasColor(rgb))
+                case .group(let id): self.layerAction(.setColor(id, rgb, final: true))
+                }
+            }
+            self.showLayersPanel { [weak self] in self?.layersPanel?.reopenPicker(target) }
+        }
+        let show = { [weak self] in
+            guard let self = self else { return }
+            self.view.addSubview(overlay)
+        }
+        if let panel = layersPanel, panel.presentingViewController != nil {
+            panel.dismiss(animated: true, completion: show)
+        } else {
+            show()
+        }
+    }
+
+    private func showLayersPanel(then done: (() -> Void)? = nil) {
         guard presentedViewController == nil, !opening, currentStack != nil else { return }
         finishPlacing(apply: true)
         let panel = ColorGroupsViewController(stack: { [weak self] in self?.currentStack },
@@ -3937,12 +4079,12 @@ final class CanvasViewController: UIViewController {
             pop.backgroundColor = BarView.fill
         }
         layersPanel = panel
-        present(panel, animated: true)
+        present(panel, animated: true, completion: done)
     }
 
     /// Lays the other layers under and over the canvas, each in its
-    /// group's colour, and gives the canvas the open layer's colour and
-    /// the project's canvas colour. The renderer keeps each layer's ink,
+    /// group's color, and gives the canvas the open layer's color and
+    /// the project's canvas color. The renderer keeps each layer's ink,
     /// so this is a few draws on the GPU; ink it does not have yet (a
     /// project just opened) is read from the layers' pictures in the
     /// background and laid once it is. `done` runs once the layers are
@@ -3971,8 +4113,16 @@ final class CanvasViewController: UIViewController {
         // the (empty) canvas, unless it floats in the frame.
         let ownPicture = s.node(doc.id)?.isPictureLayer == true && layerTransform?.id != doc.id
             && layerPicturePending != doc.id && textHidden != doc.id
-        let below = order[..<(ownPicture ? min(at + 1, order.count) : at)].filter { $0.shown }
-        let above = order[min(at + 1, order.count)...].filter { $0.shown }
+        // Clipping layers clip the layers clipped to them, unless open
+        // (then those show whole); a layer clipped to a hidden one shows
+        // nowhere. The open layer, if clipped, shows faintly where its
+        // clipping layer has no ink.
+        let clips = s.clipBases
+        let clipping = clips.filter { $0.value != doc.id }
+        let openClip = clips[doc.id].flatMap { s.isShown($0) ? (layer: doc.id, base: $0) : nil }
+        let below = order[..<(ownPicture ? min(at + 1, order.count) : at)]
+            .filter { $0.shown && !(s.isClippedAway($0.id, clips: clips) && $0.id != doc.id) }
+        let above = order[min(at + 1, order.count)...].filter { $0.shown && !s.isClippedAway($0.id, clips: clips) }
         // Next to one another in a group: one run, gathered as ink over ink.
         func runs(_ layers: [(id: UUID, group: Int, shown: Bool, opacity: Float)]) -> [LayerRun] {
             var out: [LayerRun] = []
@@ -3991,7 +4141,7 @@ final class CanvasViewController: UIViewController {
         let open = at < order.count ? order[at] : nil
         let opacity = open.map { $0.shown ? $0.opacity * groups[$0.group].opacity : 0 } ?? 0
         r.forgetLayerInks(keeping: Set(s.layerIDs))
-        r.showLayers(under: runs(below), over: runs(above), opacity: opacity)
+        r.showLayers(under: runs(below), over: runs(above), opacity: opacity, clips: clipping, openClip: openClip)
         // Ink not kept yet, or older than the layer's picture.
         let missing = (below + above).map { $0.id }.filter { id in
             guard let kept = r.layerInkVersion(id) else { return true }
@@ -4105,8 +4255,8 @@ final class CanvasViewController: UIViewController {
         if picturesWriting == 0 { f() } else { afterPicturesWritten.append(f) }
     }
 
-    /// Waits for the colour picker to settle before the other groups are
-    /// laid down again in their new colours.
+    /// Waits for the color picker to settle before the other groups are
+    /// laid down again in their new colors.
     private var recolorTimer: Timer?
 
     private func layerAction(_ action: GroupAction) {
@@ -4140,7 +4290,7 @@ final class CanvasViewController: UIViewController {
             if s.group(of: open)?.id == id { r.inkColor = LayerStack.rgb(rgb) ?? r.inkColor }
             refreshLayersButton()
             // Laid again on the GPU from the ink it keeps: live as the
-            // colour is picked; the thumbnail once it settles.
+            // color is picked; the thumbnail once it settles.
             applyLayers()
             recolorTimer?.invalidate()
             recolorTimer = Timer.scheduledTimer(withTimeInterval: final ? 0 : 0.35, repeats: false) { [weak self] _ in
@@ -4158,6 +4308,22 @@ final class CanvasViewController: UIViewController {
         case .move(let id, let slot):
             s.move(id, to: slot)
             commitStack(s, relayer: true)
+        case .moveLayer(let id, let slot, let clipped):
+            s.move(id, to: slot)
+            s.update(id) { $0.clipped = clipped ? true : nil }
+            commitStack(s, relayer: true)
+        case .setClipping(let id, let on):
+            // A clipping layer is clipped by nothing itself.
+            s.update(id) { n in
+                n.clipping = on ? true : nil
+                if on { n.clipped = nil }
+            }
+            commitStack(s, relayer: true)
+        case .setClipped(let id, let on):
+            s.update(id) { $0.clipped = on ? true : nil }
+            commitStack(s, relayer: true)
+        case .eyedropper(let target):
+            startEyedropper(for: target)
         case .delete(let id):
             deleteLayerRow(id, of: s)
         }
@@ -4167,13 +4333,14 @@ final class CanvasViewController: UIViewController {
     /// over the canvas may have changed.
     private func commitStack(_ changed: LayerStack, relayer: Bool) {
         var s = changed
+        s.tidyClips()
         s.modified = Date()
         library.writeStack(s)
         refreshLayersButton()
         if relayer { applyLayers(thenThumbnail: true) }
     }
 
-    /// "Layer 4", "Colour 2": the first number no row has.
+    /// "Layer 4", "Color 2": the first number no row has.
     private static func unusedName(_ base: String, in s: LayerStack) -> String {
         var names = Set<String>()
         func walk(_ rows: [LayerNode]) { for r in rows { names.insert(r.name); walk(r.children) } }
@@ -4184,7 +4351,7 @@ final class CanvasViewController: UIViewController {
     }
 
     /// A new, empty layer, opened: at the top of `group`, or (nil) in a
-    /// new colour group of its own at the top of the list.
+    /// new color group of its own at the top of the list.
     private func addLayer(in group: UUID?, pattern: Bool = false) {
         guard let r = renderer, !opening, let s = currentStack else { return }
         finishPlacing(apply: true)
@@ -4204,7 +4371,7 @@ final class CanvasViewController: UIViewController {
             slot = LayerSlot(folder: g, index: 0)
         } else {
             let used = stack.groups.compactMap { $0.color }
-            let g = LayerNode(id: UUID(), name: Self.unusedName("Colour", in: stack), isFolder: true,
+            let g = LayerNode(id: UUID(), name: Self.unusedName("Color", in: stack), isFolder: true,
                               color: ColorGroups.nextColor(after: used))
             stack.insert(g, at: LayerSlot(folder: nil, index: 0))
             library.writeStack(stack)
@@ -4361,6 +4528,91 @@ final class CanvasViewController: UIViewController {
         try? FileManager.default.removeItem(at: url)
     }
 
+    // MARK: - Open Image
+
+    /// The Files picker open for Open Image (not Import PSD).
+    fileprivate weak var imagePicker: UIDocumentPickerViewController?
+
+    private func askOpenImage() {
+        guard presentedViewController == nil, !opening, !importing else { return }
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.image], asCopy: true)
+        picker.delegate = self
+        picker.allowsMultipleSelection = false
+        imagePicker = picker
+        present(picker, animated: true)
+    }
+
+    /// Open Image: a new project the image's size, at its resolution (300
+    /// dpi when it gives none), or smaller when it doesn't fit this iPad,
+    /// holding it as an image layer that fills the page; then opened.
+    fileprivate func openImage(at url: URL) {
+        guard renderer != nil, !opening, !importing else { return }
+        importing = true
+        let name = url.deletingPathExtension().lastPathComponent
+        browser?.setBusy("Reading \(name)")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let access = url.startAccessingSecurityScopedResource()
+            let data = try? Data(contentsOf: url)
+            if access { url.stopAccessingSecurityScopedResource() }
+            Self.removeInboxCopy(url)
+            var dpi: Float = 0
+            if let d = data, let source = CGImageSourceCreateWithData(d as CFData, nil),
+               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] {
+                dpi = Float((props[kCGImagePropertyDPIWidth as String] as? Double) ?? 0)
+            }
+            let kept = data.flatMap { UIImage(data: $0) }.flatMap { PictureLayers.original($0) }
+            let ink = kept.flatMap { PictureLayers.ink(original: $0.png) }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.importing = false
+                self.browser?.setBusy(nil)
+                guard let kept = kept, let ink = ink else {
+                    self.showMessage("Can't Open Image", "This image could not be read.")
+                    return
+                }
+                self.createImageProject(name: name, original: kept.png, ink: ink, width: kept.width,
+                                        height: kept.height, dpi: dpi >= 36 ? dpi : 300)
+            }
+        }
+    }
+
+    private func createImageProject(name: String, original: Data, ink: CGImage, width: Int, height: Int,
+                                    dpi: Float) {
+        guard let r = renderer, !opening else { return }
+        finishPlacing(apply: true)
+        autosave(force: true, leaving: true)
+        refreshLayerPicture { [weak self] in
+            self?.whenCanvasSaved { [weak self] in
+                guard let self = self, !self.opening else { return }
+                // At its own size when it fits this iPad; smaller when it
+                // doesn't (as an imported Photoshop file).
+                let reference = Self.projectScale(dpi: dpi)
+                let pixels = SIMD2<Float>(Float(width), Float(height))
+                let size = pixels / reference
+                var scale = reference
+                while scale > 0.25 {
+                    let c = StrokeDocument.canvasSize(size: size, scale: scale)
+                    if self.canvasFits(width: c.width, height: c.height) { break }
+                    scale *= 0.8
+                }
+                let c = StrokeDocument.canvasSize(size: size, scale: scale)
+                let canvas = SIMD2<Float>(Float(c.width), Float(c.height))
+                let fill = min(canvas.x / pixels.x, canvas.y / pixels.y)
+                let image = ImageLayer(width: width, height: height,
+                                       placement: LayerPlacement(center: canvas * 0.5, scale: fill, rotation: 0))
+                let layer = self.library.createImageProject(
+                    name: name.isEmpty ? self.library.nextName() : name, size: size, scale: scale, dpi: dpi,
+                    units: .inches, surface: Self.paperSurface, image: image, original: original)
+                layer.dryTime = r.document.currentDryTime
+                self.savedAt[layer.id] = layer.modified
+                self.inkCache = (layer.id, ink)
+                r.load(layer)
+                self.afterLoad()
+                self.hideBrowser()
+            }
+        }
+    }
+
     /// Reads a Photoshop file and makes a layered scrap of it, then opens it.
     /// `name`: the scrap's name (the file's own, by default); `removeAfter`:
     /// the file is Allscreen’s own copy, deleted once read.
@@ -4425,7 +4677,7 @@ final class CanvasViewController: UIViewController {
             self.browserOpen(id)
             var notes: [String] = []
             if merged > 0 {
-                notes.append("The file has more than \(ColorGroups.limit) groups; the last \(merged + 1) were merged into one colour group.")
+                notes.append("The file has more than \(ColorGroups.limit) groups; the last \(merged + 1) were merged into one color group.")
             }
             if picture.hadBlendModes {
                 notes.append("Some layers use a blend mode other than Normal. Allscreen shows and exports them as Normal.")
@@ -4623,8 +4875,8 @@ final class PassThroughView: UIView {
 /// A group of the top bar's or sidebar's controls, with no tray of its
 /// own: the controls sit on the gutter around the canvas, in their dark
 /// appearance. Subviews go in `contentView` (itself). `fill` is the
-/// colour of the trays that remain (the selected tool's settings, the
-/// colour wheel).
+/// color of the trays that remain (the selected tool's settings, the
+/// color wheel).
 final class BarView: UIView {
     static let fill = UIColor(white: 0.25, alpha: 0.97)
 
@@ -4642,6 +4894,15 @@ final class BarView: UIView {
 extension CanvasViewController: UIDocumentPickerDelegate {
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard let url = urls.first else { return }
-        importPhotoshop(at: url)
+        if controller === imagePicker {
+            imagePicker = nil
+            openImage(at: url)
+        } else {
+            importPhotoshop(at: url)
+        }
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        if controller === imagePicker { imagePicker = nil }
     }
 }

@@ -14,7 +14,7 @@ import UniformTypeIdentifiers
 // MARK: - The text being set
 
 /// Over the canvas while text is set: a text view where the text sits on
-/// the canvas, at the canvas's zoom and turn, in its group's colour,
+/// the canvas, at the canvas's zoom and turn, in its group's color,
 /// outlined; a bar with Text Options, Cancel and Done. A tap off the text
 /// is Done.
 final class TextEditorOverlay: UIView, UITextViewDelegate {

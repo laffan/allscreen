@@ -1,9 +1,9 @@
 // Palettes.swift
 //
-// The palettes under a colour group's wheel (GroupColorViewController):
-// sets of colours from five palette sites (as gathered for the Simple
+// The palettes under a color group's wheel (GroupColorViewController):
+// sets of colors from five palette sites (as gathered for the Simple
 // Tileset Generator), and palettes of your own (carried over from
-// Carnet's settings). Tapping a colour of a palette takes that colour.
+// Carnet's settings). Tapping a color of a palette takes that color.
 
 import UIKit
 
@@ -11,7 +11,7 @@ enum Palettes {
     struct Source {
         let name: String
         let url: String
-        /// Each palette's colours, as hex (rrggbb).
+        /// Each palette's colors, as hex (rrggbb).
         let palettes: [[String]]
     }
 
@@ -159,8 +159,8 @@ enum Palettes {
 
     static func colors(_ palette: [String]) -> [[Float]] { palette.map(rgb) }
 
-    /// The palette in the tray over the colour history's right end (with
-    /// any colours dragged into it), kept across launches
+    /// The palette in the tray over the color history's right end (with
+    /// any colors dragged into it), kept across launches
     /// (ActivePalette.json); nil: none.
     static func loadActive() -> ColorGroup? {
         guard let url = ToolPreset.settingsFile("ActivePalette.json"), let data = try? Data(contentsOf: url),
@@ -178,15 +178,15 @@ enum Palettes {
         try? data.write(to: url, options: .atomic)
     }
 
-    /// The groups saved in earlier versions, with the saved colours of
+    /// The groups saved in earlier versions, with the saved colors of
     /// those versions (which had a row of them) kept as one more group,
-    /// "Saved Colours", the first time.
+    /// "Saved Colors", the first time.
     static func yours() -> [ColorGroup] {
         var groups = SavedPalettes.load()
         let saved = ColorPresets.load()
         if !saved.isEmpty {
             if !groups.contains(where: { $0.colors == saved }) {
-                groups.append(ColorGroup(name: "Saved Colours", colors: saved))
+                groups.append(ColorGroup(name: "Saved Colors", colors: saved))
                 SavedPalettes.save(groups)
             }
             ColorPresets.save([])
@@ -213,7 +213,7 @@ enum Palettes {
         yours.contains { $0.name == group.name && same($0.colors, group.colors) }
     }
 
-    /// A name for a palette started from the colour history: "My Palette",
+    /// A name for a palette started from the color history: "My Palette",
     /// or "My Palette 2" and on when yours has that already.
     static func newName() -> String {
         let taken = Set(SavedPalettes.load().map(\.name))

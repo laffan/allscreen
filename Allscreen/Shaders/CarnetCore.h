@@ -15,15 +15,15 @@
 //            be swapped under the other layers at any time
 //   base     dry reflectance beneath the wet paint as it would look on white
 //            paper, plus how much of the paper still shows through (rgb, a)
-//   oil      wet paint layer: colour + volume (thickness), opaque by volume
+//   oil      wet paint layer: color + volume (thickness), opaque by volume
 //   stain    ink pigment deposited in/on the surface, a transparent glaze
 //            (Beer-Lambert optical density per RGB channel) on top of paint
 //   ink      surface water: depth + suspended pigment density; flows as a
 //            thin film over the paper relief, soaks in, evaporates
 //   moisture water held by the paper fibres
-//   pencil   amount + burnish (compressed tooth) + colour, on top of all
+//   pencil   amount + burnish (compressed tooth) + color, on top of all
 //
-// Paint colours mix with a Kubelka-Munk model in the spectral domain
+// Paint colors mix with a Kubelka-Munk model in the spectral domain
 // (method and data from spectral.js by Ronald van Wijnen, MIT licence, see
 // THIRD_PARTY_NOTICES.md). Inks mix by adding optical density, which is
 // what transparent dyes physically do.
@@ -138,7 +138,7 @@ SPL_INLINE float2 worley(float2 p, uint seed)
 }
 
 // ---------------------------------------------------------------------------
-// Colour
+// Color
 // ---------------------------------------------------------------------------
 
 SPL_INLINE float srgbToLinear(float c)
@@ -167,7 +167,7 @@ SPL_INLINE float luminance(float3 c)
     return dot(c, f3(0.2126729f, 0.7151522f, 0.0721750f));
 }
 
-// Optical density of a transparent ink whose full-strength colour on white
+// Optical density of a transparent ink whose full-strength color on white
 // is `c` (linear). Clamped so black ink is a finite, very dark density.
 SPL_INLINE float3 inkDensity(float3 c)
 {
@@ -180,7 +180,7 @@ SPL_INLINE float3 inkDensity(float3 c)
 // paper where a dye has nothing to darken. The share of an ink's pigment
 // that scatters rises with its luminance (black and dark inks: none,
 // white and pale inks: all). The scattering amount ("body") is kept in stain.w where the
-// brush lays the ink; its colour is the dye present per unit of body.
+// brush lays the ink; its color is the dye present per unit of body.
 SPL_CONSTANT float INK_BODY_COVER = 2.2f;   // cover per unit of scattering ink
 
 SPL_INLINE float inkScatter(float3 c)
@@ -211,8 +211,8 @@ SPL_INLINE float3 inkBodyOver(float3 col, float3 dens, float body, float cover)
 // Kubelka-Munk spectral mixing
 // ---------------------------------------------------------------------------
 
-// Reflectance spectra (380-750 nm, 10 nm steps) of the 7 basis colours and
-// the CIE 1931 colour matching functions weighted by D65, from spectral.js.
+// Reflectance spectra (380-750 nm, 10 nm steps) of the 7 basis colors and
+// the CIE 1931 color matching functions weighted by D65, from spectral.js.
 SPL_CONSTANT float SPECTRAL_BASE[7][38] = {
     { // W
       1.00116073f, 1.00116065f, 1.00116032f, 1.00115867f, 1.0011526f, 1.00113253f, 1.00108501f, 1.00099688f, 1.00086525f, 1.00069629f, 1.00050496f, 1.00030808f, 1.00011967f, 0.999952766f, 0.999821837f, 0.99973861f, 0.999709552f, 0.99973193f, 0.999799436f, 0.99990033f, 1.00002041f, 1.00014479f, 1.00025998f, 1.0003558f, 1.00042754f, 1.00047623f, 1.00050721f, 1.00052519f, 1.0005351f, 1.00054022f, 1.00054273f, 1.0005439f, 1.00054448f, 1.00054477f, 1.0005449f, 1.00054496f, 1.00054499f, 1.000545f },
@@ -242,7 +242,7 @@ struct SpectralWeights {
     float w; float c; float m; float y; float r; float g; float b;
 };
 
-// Split a linear RGB colour into white + secondary + primary parts, each of
+// Split a linear RGB color into white + secondary + primary parts, each of
 // which has a measured-like reflectance spectrum (spectral.js method).
 SPL_INLINE SpectralWeights spectralDecompose(float3 rgb)
 {
@@ -281,7 +281,7 @@ SPL_INLINE float3 xyzToLinear(float3 v)
                0.0556301f * v.x - 0.2039770f * v.y + 1.0569715f * v.z);
 }
 
-// Pigment concentration of `volume` of paint of colour `c`. Concentration is
+// Pigment concentration of `volume` of paint of color `c`. Concentration is
 // linear in volume (physical), scaled by a tinting-strength term that gives
 // dark pigments less weight, so black greys white instead of swallowing it
 // (spectral.js uses luminance for this; sqrt keeps black stronger, closer to
@@ -324,7 +324,7 @@ struct PaperSample {
     float  line;     // printed rule coverage 0..1
 };
 
-// A colour of full saturation and value at `h` round the wheel (0..1), sRGB.
+// A color of full saturation and value at `h` round the wheel (0..1), sRGB.
 SPL_INLINE float3 hueColor(float h)
 {
     float3 k = f3(abs(fract(h + 1.0f) * 6.0f - 3.0f) - 1.0f,
@@ -463,7 +463,7 @@ SPL_INLINE PaperSample paperDot(float2 p, float mm)
     return s;
 }
 
-// 300 gsm cold-press watercolour paper, as a photograph of the sheet
+// 300 gsm cold-press watercolor paper, as a photograph of the sheet
 // shows it: a fine, even tooth of small rounded grains a few tenths of a
 // millimetre across with narrow pits between them (where the shadows
 // gather), a faint swell over several millimetres, and soft cloudy
@@ -586,8 +586,8 @@ SPL_INLINE PaperSample paperSample(int kind, float2 p, float mm)
 
 SPL_INLINE float3 graphiteColor() { return f3(0.0040f, 0.0043f, 0.0052f); }
 
-// Pencil colour is kept as optical density so overlapping colours mix
-// (an amount-weighted mean of densities, i.e. a geometric mean of colours).
+// Pencil color is kept as optical density so overlapping colors mix
+// (an amount-weighted mean of densities, i.e. a geometric mean of colors).
 SPL_INLINE float3 leadDensity(float3 c)
 {
     float3 cc = clamp(c, float3(0.003f), float3(1.0f));
@@ -596,8 +596,8 @@ SPL_INLINE float3 leadDensity(float3 c)
 
 SPL_INLINE float3 leadColor(float3 density) { return exp(-max(density, float3(0.0f))); }
 
-// Density of the pencil laid at a point after `added` more of colour
-// density `d` joins `before` of colour density `old`.
+// Density of the pencil laid at a point after `added` more of color
+// density `d` joins `before` of color density `old`.
 SPL_INLINE float3 leadMix(float3 old, float before, float3 d, float added)
 {
     float total = max(before, 0.0f) + max(added, 0.0f);
@@ -605,7 +605,7 @@ SPL_INLINE float3 leadMix(float3 old, float before, float3 d, float added)
     return (old * max(before, 0.0f) + d * max(added, 0.0f)) / total;
 }
 
-// Burnished sheen belongs to graphite, not to coloured wax leads.
+// Burnished sheen belongs to graphite, not to colored wax leads.
 SPL_INLINE float leadSheen(float3 density)
 {
     return saturate((min(density.x, min(density.y, density.z)) - 2.0f) / 2.5f);
@@ -738,7 +738,7 @@ SPL_INLINE float2 inkNibCoords(float2 x, CarnetDab d, CarnetToolParams T, float 
 
 struct InkDeposit {
     float water;
-    float pigment;  // stock ink transferred into the water, at this brush colour
+    float pigment;  // stock ink transferred into the water, at this brush color
     float stain;    // stock ink pressed straight into the paper by the hairs
 };
 
@@ -927,7 +927,7 @@ SPL_INLINE float spongeLeadContact(float bear, float k)
 // Wet ink: ink that has already gone into the paper but is still wet can
 // be lifted. Where its walls scrub, the sponge takes that ink back into the
 // wet film (inkSponge then drinks it with the water), so the walls pull
-// colour out in streaks along the stroke and the holes leave ink behind to
+// color out in streaks along the stroke and the holes leave ink behind to
 // dry in new shapes. A slow pass or a firm one lifts more.
 SPL_CONSTANT float SPONGE_INK_SCRUB = 40.0f;   // per second at full contact
 
@@ -1122,7 +1122,7 @@ SPL_CONSTANT float INK_STAND_HI = 0.30f;
 SPL_CONSTANT float INK_SWIRL_SIZE = 120.0f;  // eddy size, reference px
 SPL_CONSTANT float INK_SWIRL_TURN = 0.3f;   // how fast the eddy pattern changes, rad / s
 SPL_CONSTANT float INK_STAND_MIX = 0.06f;    // pigment dispersion cap per face per step in standing water
-// Ink spreading into water it has not coloured yet (see inkFaceFlux):
+// Ink spreading into water it has not colored yet (see inkFaceFlux):
 // water counts as reached once it holds this share of the ink's strength;
 // below that, ink of strength c gets into paper whose fibre openness
 // (inkFibre) is above c / (c + INK_INVADE_C) short of full, so strong ink
@@ -1367,7 +1367,7 @@ SPL_INLINE InkFlux inkFaceFlux(InkFine a, InkFine b, float2 n, CarnetSurfacePara
         float ca = (a.p.x + a.p.y + a.p.z) / a.h, cb = (b.p.x + b.p.y + b.p.z) / b.h;
         float cHi = max(ca, cb);
 
-        // Ink reaching water it has not yet coloured gets in only where the
+        // Ink reaching water it has not yet colored gets in only where the
         // paper opens a way (inkFibre); elsewhere it waits behind its front
         // while the water itself flows on. Strong ink finds a way almost
         // everywhere; as it thins at the front only the more open paths
@@ -1381,7 +1381,7 @@ SPL_INLINE InkFlux inkFaceFlux(InkFine a, InkFine b, float2 n, CarnetSurfacePara
             float theta = 1.0f - cHi / (cHi + INK_INVADE_C);
             float gate = mix(1.0f, smoothstep(theta - 0.05f, theta + 0.05f, into), saturate(S.feather));
             // Pigment the water flow carries still gets through closed
-            // paper, only slower, so colour keeps travelling through a wet
+            // paper, only slower, so color keeps travelling through a wet
             // wash and its front fingers ahead along the open paths.
             f.p = carried * mix(INK_INVADE_FLOW, 1.0f, gate) + (f.p - carried) * gate;
         }
@@ -1482,10 +1482,10 @@ SPL_INLINE InkLocalOut inkLocal(float h, float3 p, float3 stain, float open, flo
     float total = 0.0f, fresh = 0.0f;   // stain after this step, and its unfixed part
     if (o.h > 0.0f) {
         // Water standing again over an edge that has not dried lifts it.
-        // Only the amount of unfixed pigment is known, not its colour: it
-        // came from water like this, so it is lifted in the colour of the
-        // pigment now suspended here (the stain's own colour in clear
-        // water), and a dry glaze of another colour under it stays put.
+        // Only the amount of unfixed pigment is known, not its color: it
+        // came from water like this, so it is lifted in the color of the
+        // pigment now suspended here (the stain's own color in clear
+        // water), and a dry glaze of another color under it stays put.
         stain = max(stain, float3(0.0f));
         total = stain.x + stain.y + stain.z;
         float unfixed = m < INK_FIX_M ? 0.0f : saturate(open) * total;
@@ -1538,7 +1538,7 @@ SPL_INLINE InkLocalOut inkLocal(float h, float3 p, float3 stain, float open, flo
 }
 
 // Ink resting on wet acrylic dissolves into it: a fraction of the
-// suspended pigment becomes a tint of the paint colour (Beer-Lambert).
+// suspended pigment becomes a tint of the paint color (Beer-Lambert).
 struct InkIntoPaint {
     float3 paint;
     float3 p;
@@ -2056,13 +2056,13 @@ SPL_INLINE float markerCover(float2 x, CarnetDab d, CarnetToolParams T, float re
     return shape * smoothstep(th - 0.06f, th + 0.06f, f);
 }
 
-// The marker's ink as optical density, from its colour (black: about 4.6).
+// The marker's ink as optical density, from its color (black: about 4.6).
 SPL_INLINE float3 markerDensity(float3 color)
 {
     return -log(clamp(color, float3(0.01f), float3(1.0f)));
 }
 
-// Water-soluble leads (watercolour pencils, water-soluble graphite). The
+// Water-soluble leads (watercolor pencils, water-soluble graphite). The
 // marks are laid like any pencil; TEX_SOLUBLE keeps the share of the laid
 // amount that water can still take up. Water standing on the marks, from a
 // wet brush, a wash flowing in or wet paper drawn into, dissolves that
@@ -2086,7 +2086,7 @@ struct SolubleOut {
     float3 pigment;  // ink pigment (optical density) put into the film
 };
 
-// Water of depth h over pencil amount g of colour density `lead`, of which
+// Water of depth h over pencil amount g of color density `lead`, of which
 // `share` is soluble, for dt seconds. Paint over the marks keeps water off.
 SPL_INLINE SolubleOut pencilDissolve(float g, float share, float3 lead, float h, float paintCover, float dt)
 {
@@ -2102,7 +2102,7 @@ SPL_INLINE SolubleOut pencilDissolve(float g, float share, float3 lead, float h,
     o.g = max(g - a, 0.0f);
     o.share = o.g > 1e-5f ? saturate((soluble - a) / o.g) : 0.0f;
     // The lead taken up goes into the water as ink of the lead's own
-    // colour. Spread over the paper between the marks a firm hatching
+    // color. Spread over the paper between the marks a firm hatching
     // reads about as strong as it did dry; where it pools it is deeper.
     o.pigment = min(max(lead, float3(0.0f)), float3(4.0f)) * (a * SOLUBLE_DEEPEN);
     return o;
@@ -2110,7 +2110,7 @@ SPL_INLINE SolubleOut pencilDissolve(float g, float share, float3 lead, float h,
 
 // Under a wet ink brush a soluble lead dissolves at once where the nib and
 // the belly touch (k), into the film the brush is working, so the brush's
-// sweep (inkBrushWork) carries its colour along the stroke. The more the
+// sweep (inkBrushWork) carries its color along the stroke. The more the
 // hairs work the paper (brush presence) the more is taken up per dab:
 // SOLUBLE_BRUSH * (SOLUBLE_BRUSH_BASE + presence) of the soluble lead at
 // full contact. What is left dissolves in place (pencilDissolve).
@@ -2247,7 +2247,7 @@ SPL_INLINE float oilContact(float2 uv, CarnetDab d, CarnetToolParams T, float pa
 // first on the tops of the tooth and along the bristles (oilContact),
 // the solvent pools in blotches, some of them fixed in the paint itself,
 // and the paint it dissolves from the wet layer is left behind as a thin
-// glaze of its colour. Dried paint gives way slower than wet.
+// glaze of its color. Dried paint gives way slower than wet.
 SPL_CONSTANT float SOLVENT_WET   = 4.5f;   // wet paint lifted per unit of work
 SPL_CONSTANT float SOLVENT_DRY   = 0.75f;  // dried paint lifted per unit of work
 SPL_CONSTANT float SOLVENT_GLAZE = 0.35f;  // share of the lifted paint's cover left as a glaze
@@ -2286,7 +2286,7 @@ SPL_INLINE SolventOut solventLift(float w, float4 base, float4 oil, float dryH)
     o.oil = oil;
     o.dryH = dryH;
     if (w <= 0.0f) return o;
-    // Wet paint dissolves and comes away, leaving a glaze of its colour.
+    // Wet paint dissolves and comes away, leaving a glaze of its color.
     if (oil.w > 0.0f) {
         float removed = oil.w * (1.0f - exp(-SOLVENT_WET * w));
         float g = SOLVENT_GLAZE * oilCoverage(removed);
@@ -2309,7 +2309,7 @@ struct OilSide {
 };
 
 // Paint, ink and pencil that end up under fresh paint are folded into
-// both the base and the wet paint colour, which leaves the composite
+// both the base and the wet paint color, which leaves the composite
 // unchanged at that instant and puts them below the new paint. The base
 // keeps how much paper still shows (its alpha) so the paper can change.
 struct OilBakeOut {
@@ -2444,7 +2444,7 @@ SPL_INLINE float4 inkBrushLoadTexel(CarnetToolParams T, float reservoir)
 }
 
 // Where a wet brush touches wet ink the two liquids mix: pigment moves from
-// the stronger to the weaker. A clean wet brush lifts colour and lays it
+// the stronger to the weaker. A clean wet brush lifts color and lays it
 // further along (blending); a loaded brush in its own wet stroke changes
 // little. A brush holding less than its fill also soaks up surface water.
 SPL_INLINE InkPair inkBrushMix(float k, float4 canvasInk, float4 brushInk)
@@ -2480,7 +2480,7 @@ SPL_INLINE float inkBrushBody(float2 x, CarnetDab d, CarnetToolParams T, CarnetS
 // through standing ink a clean brush sweeps pigment along with it. A wet
 // brush lets it go again within a few dabs, so it pushes wet ink ahead of
 // it rather than taking it away. An empty, dry brush (no ink, no water)
-// keeps what it picks up: it lifts colour without smearing it. A loaded
+// keeps what it picks up: it lifts color without smearing it. A loaded
 // brush lays its own ink instead.
 //
 // Allscreen: liquid also clings to whatever is drawn through it. Where the
@@ -2551,7 +2551,7 @@ SPL_INLINE float4 inkBrushFlush(float4 brushInk, CarnetToolParams T, float reser
 // water itself it drinks, see inkSponge), and wipes graphite off the paper
 // tooth onto itself and onto the paper further on: a smudge. Wet paint it
 // picks up and lays down with the paint exchange (oilCanvasExchange), so
-// colours it drags through mix.
+// colors it drags through mix.
 SPL_CONSTANT float SPONGE_INK_PICK  = 0.21f;  // standing wet pigment swept up per dab, full contact
 SPL_CONSTANT float SPONGE_INK_GIVE  = 0.13f;  // share of carried pigment let go per dab
 SPL_CONSTANT float SPONGE_LEAD_PICK = 0.095f;  // graphite wiped up per dab, full contact
@@ -2569,7 +2569,7 @@ SPL_INLINE InkPair spongeInkWork(float k, float4 canvasInk, float4 brushInk)
     return o;
 }
 
-// Graphite: (optical density rgb of its colour, amount), for the paper
+// Graphite: (optical density rgb of its color, amount), for the paper
 // (TEX_LEAD.rgb with TEX_SURF.r) and for the sponge (TEX_BRUSH_LEAD).
 struct LeadPair {
     float4 canvas;
@@ -2677,7 +2677,7 @@ struct CompositeIn {
     float  dryH;
     float  graphite;
     float  burnish;
-    float3 lead;    // pencil colour density
+    float3 lead;    // pencil color density
     float3 stain;
     float  body;    // scattering (light) ink laid here, stain.w
     float3 susp;
@@ -2690,7 +2690,7 @@ struct CompositeIn {
     float  wc; float wl; float wr; float wu; float wd;
 };
 
-// Lit linear colour (rgb) and how much of the paper is hidden (a).
+// Lit linear color (rgb) and how much of the paper is hidden (a).
 SPL_INLINE float4 composite(CompositeIn c, CarnetSurfaceParams S, float3 L)
 {
     // Pigments, bottom to top.
@@ -2746,8 +2746,8 @@ SPL_INLINE float4 composite(CompositeIn c, CarnetSurfaceParams S, float3 L)
 // ---------------------------------------------------------------------------
 // Allscreen's print look (CARNET_COMPOSITE_PRINT): how much of the paper
 // the marks cover, as flat ink: no light, relief, gloss, damp or dry
-// shift. Every medium is drawn in black and printed as one colour (the
-// layer's colour group), so coverage is all a layer keeps. Ink is
+// shift. Every medium is drawn in black and printed as one color (the
+// layer's color group), so coverage is all a layer keeps. Ink is
 // opaque: past a thin wash it covers fully, so its pools, runs and
 // feathered edges keep their shapes without the greys between; paint
 // covers as thickly as it lies; pencil covers as its graphite does.
@@ -2755,7 +2755,7 @@ SPL_INLINE float4 composite(CompositeIn c, CarnetSurfaceParams S, float3 L)
 SPL_CONSTANT float PRINT_INK_LO = 0.04f;   // ink darkness (sRGB, on white) that starts to print
 SPL_CONSTANT float PRINT_INK_HI = 0.28f;   // and that prints solid
 
-// How dark a colour (linear) reads on white, in sRGB: its darkest channel.
+// How dark a color (linear) reads on white, in sRGB: its darkest channel.
 SPL_INLINE float printDarkness(float3 linear)
 {
     float3 s = linearToSrgb(clamp(linear, float3(0.0f), float3(1.0f)));
@@ -2827,7 +2827,7 @@ SPL_INLINE bool patternInside(float2 p, float4 rect)
     return p.x >= rect.x && p.y >= rect.y && p.x < rect.x + rect.z && p.y < rect.y + rect.w;
 }
 
-// base: the base layer's rgb; oil: wet paint (rgb = colour, a = volume);
+// base: the base layer's rgb; oil: wet paint (rgb = color, a = volume);
 // ink: stain and suspended ink together; graphite: surf.x.
 SPL_INLINE float printCoverageOf(float3 base, float4 oil, float3 ink, float graphite)
 {
@@ -2862,8 +2862,8 @@ struct Piece {
     float4 base;    // rgb = paint on black, a = how much it hides the paper
     float4 surf;    // as the canvas's surf
     float4 stain;   // as the canvas's stain
-    float4 lead;    // rgb = pencil colour density, a = soluble share
-    float4 oil;     // wet paint, still workable: rgb = colour x volume, a = volume
+    float4 lead;    // rgb = pencil color density, a = soluble share
+    float4 oil;     // wet paint, still workable: rgb = color x volume, a = volume
 };
 
 // The piece's share of one canvas pixel: `inside` is the outline's
@@ -2882,7 +2882,7 @@ SPL_INLINE Piece pieceLift(float4 base, float4 surf, float4 stain, float4 lead, 
     return p;
 }
 
-// The colour of the piece's wet paint.
+// The color of the piece's wet paint.
 SPL_INLINE float3 pieceOilColor(Piece p)
 {
     return p.oil.w > 1e-6f ? max(p.oil.xyz, float3(0.0f)) / p.oil.w : float3(0.0f);
@@ -2949,7 +2949,7 @@ SPL_INLINE float printPieceCoverage(Piece p)
     return saturate(mix(d, 1.0f, graphiteCoverage(p.surf.x)));
 }
 
-// The piece's wet paint colour with its ink and pencil (which lie over
+// The piece's wet paint color with its ink and pencil (which lie over
 // the paint) folded in, as oilBake folds them: for where they can no
 // longer lie over it as layers of their own.
 SPL_INLINE float3 pieceOilFolded(Piece p)
@@ -2986,7 +2986,7 @@ struct PieceCanvas {
     float4 stain;
     float4 lead;
     float  soluble;
-    float4 oil;     // as the canvas's oil: rgb = colour, a = volume
+    float4 oil;     // as the canvas's oil: rgb = color, a = volume
 };
 
 // Places a piece on a canvas pixel. Where the paper is bare, the piece's
@@ -3041,7 +3041,7 @@ SPL_INLINE PieceCanvas piecePlace(PieceCanvas c, Piece p)
 }
 
 // ---------------------------------------------------------------------------
-// A floating piece's colour and repeats (the transform tools)
+// A floating piece's color and repeats (the transform tools)
 // ---------------------------------------------------------------------------
 
 // A grid of copies, columns grid.x...grid.z and rows grid.y...grid.w,
@@ -3161,7 +3161,7 @@ SPL_INLINE float2 pieceCopyLocal(float2 q, float2 pivot, float3 j)
     return f2(j.x * v.x + j.y * v.y, -j.y * v.x + j.x * v.y) / j.z + pivot;
 }
 
-// An sRGB colour turned round the colour wheel by `turns` (YIQ, so its
+// An sRGB color turned round the color wheel by `turns` (YIQ, so its
 // lightness stays).
 SPL_INLINE float3 hueShifted(float3 s, float turns)
 {
@@ -3176,7 +3176,7 @@ SPL_INLINE float3 hueShifted(float3 s, float turns)
     return clamp(o, float3(0.0f), float3(1.0f));
 }
 
-// An sRGB colour tinted: its darks stay dark, its lights light, and its
+// An sRGB color tinted: its darks stay dark, its lights light, and its
 // middle tones take tint.rgb (sRGB), as far as tint.w.
 SPL_INLINE float3 tinted(float3 s, float4 tint)
 {
@@ -3185,10 +3185,10 @@ SPL_INLINE float3 tinted(float3 s, float4 tint)
     return lerp(s, t, saturate(tint.w));
 }
 
-// The piece with its colour turned (`hue`, turns) and tinted (`tint`):
-// how it looks on white paper is recoloured, and how much of what is
+// The piece with its color turned (`hue`, turns) and tinted (`tint`):
+// how it looks on white paper is recolored, and how much of what is
 // under it shows stays, so its pencil and ink are folded into its paint
-// (as pieceLookDry sees them); its wet paint is recoloured too and stays
+// (as pieceLookDry sees them); its wet paint is recolored too and stays
 // wet. Unchanged when neither is set.
 SPL_INLINE Piece pieceAdjusted(Piece p, float hue, float4 tint)
 {
@@ -3203,7 +3203,7 @@ SPL_INLINE Piece pieceAdjusted(Piece p, float hue, float4 tint)
     o.surf = f4(0.0f, 0.0f, p.surf.z, p.surf.w);
     o.stain = float4(0.0f);
     o.lead = f4(0.0f, 0.0f, 0.0f, p.lead.w);
-    // Its wet paint is recoloured the same way and stays wet.
+    // Its wet paint is recolored the same way and stays wet.
     o.oil = p.oil;
     if (p.oil.w > 1e-6f) {
         float3 c = clamp(pieceOilFolded(p), float3(0.0f), float3(1.0f));

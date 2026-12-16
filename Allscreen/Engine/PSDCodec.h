@@ -46,7 +46,9 @@ typedef struct PSDLayer {
     uint8_t opacity;    // 0...255 (fill opacity folded in)
     uint8_t hidden;     // 1: the eye is off
     uint8_t kind;       // PSD_LAYER_*
-    uint8_t pad0;
+    /// Writing: 1 to clip the layer to the one under it (a clipping mask).
+    /// Reading: 0; a clipped layer comes with its base's alpha applied.
+    uint8_t clipping;
     /// Blend mode key as four bytes, big-endian ('norm' = 0x6E6F726D).
     uint32_t blend;
 } PSDLayer;

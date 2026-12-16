@@ -371,9 +371,9 @@ void liftAndCopy(const std::string& dir)
 }
 
 
-// The transform tools: a piece's colour turned or tinted, and repeated
+// The transform tools: a piece's color turned or tinted, and repeated
 // in a grid of copies.
-void colourAndRepeat(const std::string& dir)
+void colorAndRepeat(const std::string& dir)
 {
     // A full turn of the hue folds the piece into paint and changes
     // nothing that shows.
@@ -392,7 +392,7 @@ void colourAndRepeat(const std::string& dir)
     save(e, dir, "transform_folded");
     Diff d = diff(before, e.W, 18, 18, after, e.W, 188, 18, 104, 104);
     std::printf("folded (a full turn of hue): mean %.3f against the original\n", d.mean);
-    check(d.mean < 4.0, "folding a piece to recolour it keeps how it looks (pencil loses only its sheen)");
+    check(d.mean < 4.0, "folding a piece to recolor it keeps how it looks (pencil loses only its sheen)");
 
     // A third of a turn: the red ink goes green-ish, the blue oil red-ish.
     Engine f;
@@ -616,7 +616,7 @@ double sumOil(const Engine& e, int x0, int y0, int w, int h)
 
 // Wet paint cut, moved and placed stays wet (drawings made since): the
 // piece carries it, it mixes into wet paint where it lands, a sponge
-// still moves it, and Hue and Tint recolour it without drying it. Ink
+// still moves it, and Hue and Tint recolor it without drying it. Ink
 // still dries. Older drawings (wetPaint false) dry it as before.
 void wetPaintStaysWet(const std::string& dir)
 {
@@ -674,7 +674,7 @@ void wetPaintStaysWet(const std::string& dir)
                 dv = std::max(dv, double(std::abs(a.w - b.w)));
                 if (a.w > 0.05f) dc = std::max(dc, double(std::abs(a.x - b.x) + std::abs(a.y - b.y) + std::abs(a.z - b.z)));
             }
-        std::printf("  the paint itself: volume differs by %.4f at most, colour by %.4f\n", dv, dc);
+        std::printf("  the paint itself: volume differs by %.4f at most, color by %.4f\n", dv, dc);
         // The paper's grain under it differs, which changes its lighting.
         check(d.mean < 2.0 && dv < 0.01 && dc < 0.01, "moved wet paint looks as it did");
         check(sumOil(m, 180, 15, 120, 30) > 0.9 * pieceOil, "placed, it is still wet");
@@ -709,7 +709,7 @@ void wetPaintStaysWet(const std::string& dir)
         save(m, dir, "wet_oil_mixed");
         double after2 = sumOil(m, 190, 95, 100, 10);
         float4 c = m.oil.read(240, 100);
-        std::printf("blue on wet yellow: volume %.1f -> %.1f, colour (%.2f, %.2f, %.2f)\n", under, after2, c.x, c.y, c.z);
+        std::printf("blue on wet yellow: volume %.1f -> %.1f, color (%.2f, %.2f, %.2f)\n", under, after2, c.x, c.y, c.z);
         check(after2 > under * 1.3, "placed paint adds to the wet paint under it");
         check(c.y > c.x && c.y > c.z, "blue into wet yellow mixes green");
     }
@@ -723,13 +723,13 @@ void wetPaintStaysWet(const std::string& dir)
         save(m, dir, "wet_oil_hue");
         float4 c = m.oil.read(240, 30);
         std::printf("wet blue turned a third: (%.2f, %.2f, %.2f), volume %.2f\n", c.x, c.y, c.z, c.w);
-        check(c.w > 0.1f && c.x > c.z && c.x > c.y, "Hue recolours the wet paint and leaves it wet");
+        check(c.w > 0.1f && c.x > c.z && c.x > c.y, "Hue recolors the wet paint and leaves it wet");
         Engine t = e;
         Engine::PieceTex q = piece;
         q.P.tint = carnet::f4(1.0f, 0.75f, 0.1f, 1.0f);
         t.placePiece(q, true);
         float4 g = t.oil.read(240, 30);
-        check(g.w > 0.1f && g.x > g.z, "Tint recolours the wet paint and leaves it wet");
+        check(g.w > 0.1f && g.x > g.z, "Tint recolors the wet paint and leaves it wet");
     }
 
     // An older drawing redraws as it was recorded: everything dries.
@@ -756,7 +756,7 @@ int main(int argc, char** argv)
     overOtherMarks(dir);
     pastedImage(dir);
     emptyOutline();
-    colourAndRepeat(dir);
+    colorAndRepeat(dir);
     wetPaintStaysWet(dir);
     if (failures) std::printf("%d failed\n", failures);
     return failures ? 1 : 0;

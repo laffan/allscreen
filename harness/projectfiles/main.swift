@@ -1,5 +1,5 @@
 // Tests ProjectFiles.swift (coverage, composites, the Photoshop import's
-// colour groups, print sizes) on any platform. Run: make projectfiles
+// color groups, print sizes) on any platform. Run: make projectfiles
 import Foundation
 
 var failures = 0
@@ -25,6 +25,21 @@ check(Coverage.isOpaque([1, 2, 3, 255]) && !Coverage.isOpaque([1, 2, 3, 254]), "
 check(Coverage.rgba([0, 200]) == [0, 0, 0, 0, 0, 0, 0, 200], "black ink picture")
 check(Coverage.combine([([128], 1), ([128], 1)], count: 1) == [192], "ink over ink")
 check(Coverage.film([255, 0]) == [0, 0, 0, 255, 255, 255, 255, 255], "film is black where it prints")
+
+// Separations, bottom first: a lower group everywhere, an upper one at
+// pixel 1 fully and pixel 2 half.
+let lower: [UInt8] = [255, 255, 255, 0], upper: [UInt8] = [0, 255, 128, 0]
+let knock = Coverage.separations([lower, upper], mode: .subtractive)
+check(knock[1] == upper, "subtractive: the top film is its own")
+check(knock[0] == [255, 0, 127, 0], "subtractive: the lower film leaves out what prints above")
+let build = Coverage.separations([lower, upper], mode: .additive)
+check(build[1] == upper, "additive: the top film is its own")
+check(build[0] == [255, 255, 255, 0], "additive: the lower film holds what prints above")
+let build2 = Coverage.separations([[0, 0, 0, 0], upper], mode: .additive)
+check(build2[0] == upper, "additive: an empty lower group still prints under the upper")
+check(Coverage.separations([lower, upper], mode: .unchanged) == [lower, upper], "unchanged: each its own")
+let three = Coverage.separations([[255], [255], [255]], mode: .subtractive)
+check(three == [[0], [0], [255]], "subtractive: only the top prints where all three would")
 
 // Composite: white canvas, then a red group fully, then half a blue.
 let comp = Coverage.composite([([255, 255], SIMD3(1, 0, 0), 1), ([0, 255], SIMD3(0, 0, 1), 0.5)],
@@ -52,14 +67,14 @@ check(plan.groups[4].layers.map(\.name) == ["d", "e"], "E's layers merged into D
 check(plan.groups[0].layers.map(\.name) == ["a", "b"] && plan.groups[0].layers[1].opacity == 0.5,
       "inner folder flattened with its opacity")
 check(plan.groups[1].layers.count == 2, "loose run is one group")
-if let c = plan.canvas { check(abs(c.x - 250 / 255) < 0.01 && abs(c.z - 220 / 255) < 0.01, "canvas colour") } else {
+if let c = plan.canvas { check(abs(c.x - 250 / 255) < 0.01 && abs(c.z - 220 / 255) < 0.01, "canvas color") } else {
     check(false, "canvas found")
 }
 let g0 = plan.groups[0].color
-check(abs(g0.x - 220 / 255) < 0.02 && abs(g0.y - 30 / 255) < 0.02, "group takes its marks' colour: \(g0)")
+check(abs(g0.x - 220 / 255) < 0.02 && abs(g0.y - 30 / 255) < 0.02, "group takes its marks' color: \(g0)")
 check(plan.groups[0].layers[0].pixels?.rgba == [200], "layer pixels become coverage")
 check(plan.groups[3].layers.isEmpty, "empty folder stays a group")
-// An opaque scan in a group: covered by darkness, coloured black.
+// An opaque scan in a group: covered by darkness, colored black.
 let scan = PSDPicture(width: 2, height: 1, rows: [layer("scan", px(2, 1, [255, 255, 255, 255]))], hadBlendModes: false)
 let scanPlan = PSDImportPlan(scan)
 check(scanPlan.canvas != nil && scanPlan.groups.isEmpty, "a plain white file is canvas only")
@@ -80,7 +95,7 @@ check(PrintSize.length(2550, dpi: 300, units: .centimeters) == "21.59", PrintSiz
 check(PrintSize.length(2559, dpi: 300, units: .inches) == "8.53", "two decimals")
 check(PrintSize.length(2401, dpi: 300, units: .inches) == "8", "rounds to hundredths: \(PrintSize.length(2401, dpi: 300, units: .inches))")
 check(PrintSize.pixels(21.59, .centimeters, dpi: 300) == 2550, "cm to pixels")
-check(ColorGroups.nextColor(after: [ColorGroups.starting[0]]) == ColorGroups.starting[1], "next colour")
+check(ColorGroups.nextColor(after: [ColorGroups.starting[0]]) == ColorGroups.starting[1], "next color")
 
 // Fill: a ring of ink 10 x 10, its inside filled and grown by 1 under the
 // ring; outside the ring the rest of the canvas; on the ink, nothing.

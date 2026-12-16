@@ -99,7 +99,7 @@ psd: $(BUILD)/psd_test
 	$(BUILD)/psd_test
 	psd_test/crosscheck.sh $(BUILD)/psd_test
 
-# Ink coverage, colour groups from Photoshop files, composites and print
+# Ink coverage, color groups from Photoshop files, composites and print
 # sizes (App/ProjectFiles.swift, plain Swift).
 $(BUILD)/projectfiles: ../Allscreen/App/ProjectFiles.swift projectfiles/main.swift | $(BUILD)
 	$(SWIFTC) -O ../Allscreen/App/ProjectFiles.swift projectfiles/main.swift -o $@

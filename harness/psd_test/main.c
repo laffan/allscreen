@@ -131,7 +131,7 @@ static void round_trip(void) {
             }
         }
         CHECK(r.composite != NULL);
-        // The merged picture goes through a white matte, so colours can
+        // The merged picture goes through a white matte, so colors can
         // move by a step or two where it is see-through.
         if (r.composite) {
             int worst = 0;
@@ -171,6 +171,45 @@ static void round_trip(void) {
     free_doc(&d);
 }
 
+/// A layer written clipped to the one under it comes back with that
+/// layer's alpha applied (the reader keeps no clipping apart).
+static void clipped_layer(void) {
+    PSDDocument d;
+    memset(&d, 0, sizeof d);
+    d.width = 4;
+    d.height = 1;
+    d.layerCount = 2;
+    d.layers = calloc(2, sizeof(PSDLayer));
+    // Bottom: the base, opaque over its left half.
+    d.layers[0] = layer("Base", 0, 0, 2, 1, 255, PSD_LAYER_PIXELS);
+    // Over it, clipped: opaque everywhere.
+    d.layers[1] = layer("Clipped", 0, 0, 4, 1, 255, PSD_LAYER_PIXELS);
+    d.layers[1].clipping = 1;
+    for (int x = 0; x < 2; x++) memcpy(d.layers[0].rgba + x * 4, (uint8_t[]){10, 20, 30, 255}, 4);
+    for (int x = 0; x < 4; x++) memcpy(d.layers[1].rgba + x * 4, (uint8_t[]){90, 80, 70, 255}, 4);
+    d.composite = fill(4, 1, 0, 0);
+    size_t n = 0;
+    uint8_t *bytes = psd_write(&d, &n);
+    CHECK(bytes != NULL);
+    PSDDocument r;
+    char err[256] = {0};
+    int ok = bytes && psd_read(bytes, n, &r, err, sizeof err);
+    CHECK(ok);
+    if (ok) {
+        CHECK(r.layerCount == 2);
+        if (r.layerCount == 2 && r.layers[1].rgba && r.layers[1].width == 4) {
+            const uint8_t *a = r.layers[1].rgba;
+            CHECK(a[3] == 255 && a[7] == 255 && a[11] == 0 && a[15] == 0);
+            CHECK(r.layers[1].clipping == 0);
+        } else {
+            CHECK(0);
+        }
+        psd_free(&r);
+    }
+    psd_free_bytes(bytes);
+    free_doc(&d);
+}
+
 static void flat_only(void) {
     // No layers at all: the composite alone.
     PSDDocument d;
@@ -186,7 +225,7 @@ static void flat_only(void) {
     if (ok) {
         CHECK(r.layerCount == 0);
         CHECK(r.resolution == 0);
-        // A flat file keeps no transparency: colours come back, alpha is 255.
+        // A flat file keeps no transparency: colors come back, alpha is 255.
         CHECK(r.composite != NULL);
         int same = 1;
         for (size_t i = 0; r.composite && i < 33 * 17; i++) {
@@ -254,6 +293,7 @@ int main(int argc, char **argv) {
     if (argc == 3 && strcmp(argv[1], "read") == 0) { dump(argv[2]); return 0; }
     if (argc == 4 && strcmp(argv[1], "raw") == 0) { dump_raw(argv[2], argv[3]); return 0; }
     round_trip();
+    clipped_layer();
     flat_only();
     if (failures) { fprintf(stderr, "psd_test: %d failures\n", failures); return 1; }
     printf("psd_test: OK\n");

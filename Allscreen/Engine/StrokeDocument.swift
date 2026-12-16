@@ -101,7 +101,7 @@ public struct RecordedStroke {
 
 /// Where a piece lands: its centre in reference pixels, its scale and how
 /// far it is turned (radians, clockwise on screen), and how it was
-/// recoloured and repeated.
+/// recolored and repeated.
 public struct Placement: Equatable {
     public var center: SIMD2<Float>
     /// Lifted marks: times their size. An image: reference pixels per
@@ -128,10 +128,10 @@ public struct Placement: Equatable {
     }
 }
 
-/// The transform tools' colour change and repeats for a placed piece. Once
+/// The transform tools' color change and repeats for a placed piece. Once
 /// placed, the copies are marks like any others.
 public struct PieceStyle: Equatable {
-    /// How far its colours turn round the wheel (turns, -0.5...0.5;
+    /// How far its colors turn round the wheel (turns, -0.5...0.5;
     /// positive goes red to yellow to green).
     public var hue: Float
     /// A tint (sRGB) and how far it goes (w, 0...1): its middle tones take
@@ -559,7 +559,7 @@ public struct StampPrint {
     public var center: SIMD2<Float>
     public var side: Float
     public var rotation: Float
-    /// The ink: its colour (linear RGB), how much of it the pad gave the
+    /// The ink: its color (linear RGB), how much of it the pad gave the
     /// rubber (0...1), and the seed of the press's lean, grit and mottle.
     public var color: SIMD3<Float>
     public var ink: Float
@@ -1051,7 +1051,7 @@ extension StrokeDocument {
     // (event 7: a lift with its mode; a plain move is still event 6).
     // 6: torn pieces (events 8 and 9: an image or a lift with its tears).
     // 7: each pull's tear scale (an f32 after its point count).
-    // 8: recoloured and repeated pieces (events 10 and 11: an image or a
+    // 8: recolored and repeated pieces (events 10 and 11: an image or a
     // lift with its tears and its style; see write(_ style:)).
     // 9: wet paint kept wet by the scissors and placed images (events 12
     // and 13: as 10 and 11; events 5 to 11 dried everything first), and

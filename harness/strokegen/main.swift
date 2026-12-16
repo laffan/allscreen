@@ -489,7 +489,7 @@ func blendScenario() -> [Action] {
     return a
 }
 
-/// One set of marks shown on each paper in turn: graphite and coloured
+/// One set of marks shown on each paper in turn: graphite and colored
 /// pencil, an ink wash and line, oil paint. The paper changes underneath.
 func paperSwitchScenario() -> [Action] {
     var a: [Action] = []

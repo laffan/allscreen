@@ -48,6 +48,9 @@ final class PageRulers: UIView, UIGestureRecognizerDelegate {
     /// new (made from a ruler).
     private var dragging: Int?
     private var creating = false
+    /// Where along the dragged guide the finger is (project pixels across
+    /// it): its distances to the nearest edges or guides are shown there.
+    private var dragAcross: Float?
     /// The guide whose removal is being asked about.
     private var asking: Int?
     private let valueLabel = UILabel()
@@ -281,6 +284,7 @@ final class PageRulers: UIView, UIGestureRecognizerDelegate {
             ctx.strokePath()
         }
         ctx.setLineDash(phase: 0, lengths: [])
+        drawSpans(ctx)
         let fill = UIColor(white: 0.2, alpha: 0.94)
         ctx.setFillColor(fill.cgColor)
         ctx.fill(topBand)
@@ -305,6 +309,58 @@ final class PageRulers: UIView, UIGestureRecognizerDelegate {
         ctx.setLineWidth(0.5)
         ctx.stroke(topBand.insetBy(dx: 0.25, dy: 0.25))
         ctx.stroke(leftBand.insetBy(dx: 0.25, dy: 0.25))
+    }
+
+    /// While a guide on the page is dragged: how far it is from the nearest
+    /// edge or guide on its axis on each side, as a measured line across
+    /// to each at the finger, labelled in the rulers' units.
+    private func drawSpans(_ ctx: CGContext) {
+        guard let i = dragging, i < guides.count, let across0 = dragAcross, let map = toView else { return }
+        let g = guides[i]
+        let pos = g.position
+        let size = g.vertical ? pageSize.x : pageSize.y
+        guard pos >= 0, pos <= size else { return }
+        let acrossSize = g.vertical ? pageSize.y : pageSize.x
+        let across = min(max(across0, 0), acrossSize)
+        let others = guides.enumerated().filter { $0.offset != i && $0.element.vertical == g.vertical }
+            .map { $0.element.position }
+        let stops = [0, size] + others
+        let lower = stops.filter { $0 <= pos }.max()
+        let upper = stops.filter { $0 >= pos }.min()
+        func point(_ v: Float) -> CGPoint { map(g.vertical ? SIMD2<Float>(v, across) : SIMD2<Float>(across, v)) }
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold),
+            .foregroundColor: UIColor.white]
+        for n in [lower, upper].compactMap({ $0 }) where abs(n - pos) >= 0.5 {
+            let a = point(n), b = point(pos)
+            let len = hypot(b.x - a.x, b.y - a.y)
+            guard len >= 1 else { continue }
+            let d = CGVector(dx: (b.x - a.x) / len, dy: (b.y - a.y) / len)
+            let perp = CGVector(dx: -d.dy, dy: d.dx)
+            ctx.setStrokeColor(Self.guideColor.cgColor)
+            ctx.setLineWidth(1)
+            ctx.move(to: a)
+            ctx.addLine(to: b)
+            // End ticks across the line.
+            for e in [a, b] {
+                ctx.move(to: CGPoint(x: e.x - 5 * perp.dx, y: e.y - 5 * perp.dy))
+                ctx.addLine(to: CGPoint(x: e.x + 5 * perp.dx, y: e.y + 5 * perp.dy))
+            }
+            ctx.strokePath()
+            let text = describe(pixels: CGFloat(abs(pos - n))) as NSString
+            let ts = text.size(withAttributes: attrs)
+            let box = CGSize(width: ts.width + 10, height: ts.height + 4)
+            var mid = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+            // Beside a span too short to hold it.
+            if len < box.width + 8 {
+                let off = box.height / 2 + 8
+                mid = CGPoint(x: mid.x + off * perp.dx, y: mid.y + off * perp.dy)
+            }
+            let r = CGRect(x: mid.x - box.width / 2, y: mid.y - box.height / 2, width: box.width, height: box.height)
+            UIColor(white: 0.15, alpha: 0.9).setFill()
+            UIBezierPath(roundedRect: r, cornerRadius: 5).fill()
+            text.draw(at: CGPoint(x: r.minX + 5, y: r.minY + 2), withAttributes: attrs)
+        }
     }
 
     /// A ruler's ticks: whole units numbered, and as many halves, quarters
@@ -383,8 +439,11 @@ final class PageRulers: UIView, UIGestureRecognizerDelegate {
     }
 
     /// "3.25 in", "8.2 cm": a guide's place.
-    private func describe(_ g: PageGuide) -> String {
-        let u = CGFloat(g.position) / unitPixels
+    private func describe(_ g: PageGuide) -> String { describe(pixels: CGFloat(g.position)) }
+
+    /// A length of `pixels` project pixels in the rulers' units.
+    private func describe(pixels: CGFloat) -> String {
+        let u = pixels / unitPixels
         return String(format: units == .inches ? "%.3g in" : "%.3g cm", u)
     }
 
@@ -454,6 +513,7 @@ final class PageRulers: UIView, UIGestureRecognizerDelegate {
         case .began, .changed:
             let q = toPage(p)
             guides[i].position = guides[i].vertical ? q.x : q.y
+            dragAcross = guides[i].vertical ? q.y : q.x
             valueLabel.text = describe(guides[i])
             valueLabel.sizeToFit()
             // Beside the finger, but below the top ruler, not over it.
@@ -463,6 +523,7 @@ final class PageRulers: UIView, UIGestureRecognizerDelegate {
             setNeedsDisplay()
         default:
             dragging = nil
+            dragAcross = nil
             valueLabel.isHidden = true
             let size = guides[i].vertical ? pageSize.x : pageSize.y
             if creating {

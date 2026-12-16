@@ -1,7 +1,7 @@
 """Cuts the tool pictures in art/sheets/ into one image per size for the
 sidebar (Carnet/Assets.xcassets/Tools), smallest first, each cropped to the
 tool and with its faint left-edge halo removed, and writes beside each a
-grey mask of the part that takes the current colour (the pencil's lead,
+grey mask of the part that takes the current color (the pencil's lead,
 the brushes' bristles), strongest at the tip.
 
     python3 art/extract_tools.py
@@ -17,7 +17,7 @@ SCALE = {"pencil": 0.2, "ink": 0.26, "oil": 0.2, "cut": 0.23, "ruler": 0.1,
          # The guides' stencils (shown whole, about 44 points tall) and the
          # stamp (its rubber is the tip; the handle's knob runs off the edge).
          "circle": 0.104, "square": 0.092, "stamp": 0.125}
-# Pictures with one size and no tip colour, shown as they are.
+# Pictures with one size and no tip color, shown as they are.
 SINGLE = ("cut", "ruler", "circle", "square", "stamp")
 # Every picture is at least this long (points), its far end
 # made straight and long enough that the screen's edge always cuts through
@@ -151,7 +151,7 @@ def write(name, img):
 
 def save(name, p, f, mask=None):
     # Premultiply before resampling, so the edges don't pick up the
-    # transparent pixels' colour.
+    # transparent pixels' color.
     a = p[..., 3:4] / 255
     pre = Image.fromarray(np.clip(np.dstack([p[..., :3] * a, p[..., 3:]]), 0, 255).astype(np.uint8), "RGBA")
     small = np.array(resized(pre, f)).astype(np.float32)

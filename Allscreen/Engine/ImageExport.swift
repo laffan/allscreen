@@ -3,7 +3,7 @@
 // Encodes a composited canvas read back from the GPU. JPEG keeps the paper.
 // The transparent PNG comes from a composite on flat white whose alpha says
 // how much paint and pencil hide the paper; transparent glazes (ink) are
-// recovered from their colour against white.
+// recovered from their color against white.
 
 import Foundation
 #if canImport(ImageIO)
@@ -16,7 +16,7 @@ enum ImageExport {
 
     /// In place, RGBA8 (sRGB) rendered over white, alpha = paper hidden ->
     /// premultiplied RGBA that looks the same over white. The alpha is the
-    /// least that reproduces the colour (1 - darkest channel), raised to
+    /// least that reproduces the color (1 - darkest channel), raised to
     /// the covered share so that white paint stays opaque.
     static func whiteToAlpha(_ px: UnsafeMutablePointer<UInt8>, count: Int) {
         for i in 0..<count {
