@@ -78,7 +78,11 @@ struct Engine {
     // Transparent export: composite on flat white, then white-to-alpha.
     void compositeClear(std::vector<uint8_t>& rgba) const;
     // Allscreen's print look (CARNET_COMPOSITE_PRINT): coverage, black on white.
+    // With patternRect's width > 0, a pattern layer: every pixel shows the
+    // tile (as k_composite's patternCoverageAt).
     void compositePrint(std::vector<uint8_t>& rgb) const;
+    float4 patternRect = carnet::f4(0.0f, 0.0f, 0.0f, 0.0f);   // CarnetUniforms.patternRect
+    float4 patternParams = carnet::f4(0.0f, 0.0f, 0.0f, 0.0f); // CarnetUniforms.patternParams
     void compositeRGBA(std::vector<uint8_t>& rgba, bool clear, bool paperOnly = false) const;
     // The move tool (Renderer.encodeMove): Dry, then base, surf, stain,
     // lead and soluble slide by (dx, dy); uncovered pixels are cleared.

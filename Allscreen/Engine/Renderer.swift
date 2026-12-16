@@ -501,10 +501,28 @@ final class Renderer: NSObject, MTKViewDelegate {
         var seed: Float
         /// Canvas pixels to the reference pixel.
         var refScale: Float
+        /// A pattern layer's copy of the press: turned or mirrored with it.
+        var linear = PatternLinear.identity
     }
     /// The last stamp face made into a texture, by its PNG.
     private var stampFace: (data: [UInt8], texture: MTLTexture)?
     private var edits: [Edit] = [.surface(.flat), .clear]
+    // Allscreen: the open layer's pattern, if it is a pattern layer (render
+    // side: as the strokes redrawn so far left it). See PatternRepeat.
+    private var pattern: PatternRepeat?
+    /// Reference pixels the moves made or redrawn so far have slid its tile.
+    private var patternShift = SIMD2<Float>(0, 0)
+    /// While the tile's frame is dragged: the pattern shown (where it
+    /// stands, moves and all), not yet drawn with.
+    private var patternPreview: PatternRepeat?
+    /// The pattern in canvas pixels, as the composite reads it and strokes
+    /// are drawn into it.
+    private(set) var tiling: PatternTiling?
+    /// `tiling` changed (main thread): a pattern layer opened or closed,
+    /// or its tile moved or changed.
+    var onPatternChanged: (() -> Void)?
+    /// The next load redraws in place (the view stays where it is).
+    private var keepViewOnLoad = false
     private var needsFullComposite = true
     private var needsPresent = true
     /// Draws a notebook page's fold, a faint line down the middle of the
@@ -926,7 +944,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                 add(PixelRect(x0: tx * t, y0: ty * t, x1: (tx + 1) * t, y1: (ty + 1) * t))
             }
         }
-        let box = PixelRect(x0: max(x0, 0), y0: max(y0, 0), x1: min(x1, w), y1: min(y1, h))
+        var box = PixelRect(x0: max(x0, 0), y0: max(y0, 0), x1: min(x1, w), y1: min(y1, h))
+        // A pattern layer's marks show everywhere.
+        if tiling != nil && !box.isEmpty { box = PixelRect(x0: 0, y0: 0, x1: w, y1: h) }
         guard !box.isEmpty else {
             keep(nil, .zero)
             finish(LayerCoverage())
@@ -1083,6 +1103,81 @@ final class Renderer: NSObject, MTKViewDelegate {
         document.clear()
         documentEpoch = CACurrentMediaTime()
         enqueue(.clear)
+    }
+
+    // MARK: - Pattern layers
+
+    /// The open layer's pattern changes (`current`: its tile where it
+    /// stands now, after the moves; nil: none). Its strokes are redrawn
+    /// with it, so they repeat as it now does.
+    func setPattern(_ current: PatternRepeat?) {
+        guard replay == nil else { return }
+        if strokes.isActive { strokeEnded(nil) }
+        commitPiece()
+        var base = current
+        if var b = base {
+            let shift = document.patternShift
+            b.tile.x -= shift.x
+            b.tile.y -= shift.y
+            base = b
+        }
+        patternPreview = nil
+        guard base != document.pattern else { updateTiling(); return }
+        document.pattern = base
+        document.modified = Date()
+        keepViewOnLoad = true
+        load(document)
+    }
+
+    /// While the tile's frame is dragged: the pattern shows as `current`
+    /// would make it (nil: as it is), without redrawing.
+    func previewPattern(_ current: PatternRepeat?) {
+        patternPreview = current
+        updateTiling()
+        needsPresent = true
+    }
+
+    /// `force`: tell onPatternChanged even if it is the same (another
+    /// layer opened).
+    private func updateTiling(force: Bool = false) {
+        var next: PatternTiling?
+        if canvasWidth > 0, let p = patternPreview ?? pattern {
+            next = PatternTiling(p, scale: document.scale, shift: patternPreview == nil ? patternShift : SIMD2(0, 0),
+                                 canvas: SIMD2<Float>(Float(canvasWidth), Float(canvasHeight)))
+        }
+        if next != tiling || force {
+            tiling = next
+            needsFullComposite = true
+            if let tell = onPatternChanged {
+                if Thread.isMainThread { tell() } else { DispatchQueue.main.async(execute: tell) }
+            }
+        }
+    }
+
+    /// Where a change to the tiles in `tiles` shows besides: on every copy
+    /// of the tile (each tile index once, not those already in `seen`).
+    private func patternCopies(of tiles: [Int], seen: inout TileSet) -> [Int] {
+        guard let t = tiling, !tiles.isEmpty else { return [] }
+        let side = Float(grid.side)
+        var lo = SIMD2<Float>(repeating: .greatestFiniteMagnitude), hi = -lo
+        for i in tiles {
+            let x = Float(i % grid.columns) * side, y = Float(i / grid.columns) * side
+            lo = pointwiseMin(lo, SIMD2(x, y))
+            hi = pointwiseMax(hi, SIMD2(x + side, y + side))
+        }
+        var out: [Int] = []
+        let size = SIMD2<Float>(Float(canvasWidth), Float(canvasHeight))
+        for r in t.copies(of: SIMD4(lo.x, lo.y, hi.x, hi.y), size: size) {
+            let rect = PixelRect(x0: Int(r.x.rounded(.down)), y0: Int(r.y.rounded(.down)),
+                                 x1: Int(r.z.rounded(.up)), y1: Int(r.w.rounded(.up)))
+            grid.forEachTile(rect) { i in
+                if !seen.contains(i) {
+                    seen.insert(i)
+                    out.append(i)
+                }
+            }
+        }
+        return out
     }
 
     /// Renders the canvas once the edits before this call have run. JPEG
@@ -1280,7 +1375,10 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// brings it back.
     func endMove(viewTranslation t: CGPoint, scale: CGFloat) {
         guard moveShift != nil else { return }
-        let d = moveDelta(t, scale: scale)
+        var d = moveDelta(t, scale: scale)
+        // A pattern slides by any whole step of its repeat less and looks
+        // the same; its tile is kept on the canvas.
+        if let p = tiling { d = p.reduced(d, size: SIMD2<Float>(Float(canvasWidth), Float(canvasHeight))) }
         guard d.x != 0 || d.y != 0 else { cancelMove(); return }
         moveShift = d
         document.recordMove(d / document.scale, time: documentTime(CACurrentMediaTime()))
@@ -3265,11 +3363,13 @@ final class Renderer: NSObject, MTKViewDelegate {
                 compute?.endEncoding()
                 compute = nil
                 undoLast(cb, now: now, keepRedo: true)
+                if pattern != nil && replay == nil { patternShift = document.patternShift; updateTiling() }
             case .redo:
                 metrics?.touchdowns.removeAll()
                 compute?.endEncoding()
                 compute = nil
                 redoLast(cb, now: now)
+                if pattern != nil && replay == nil { patternShift = document.patternShift; updateTiling() }
             case .surface(let next):
                 // Only the paper changes; strokes, wet ink and undo remain.
                 surface = next
@@ -3287,6 +3387,10 @@ final class Renderer: NSObject, MTKViewDelegate {
                 oilTiles.clear()
                 solubleTiles.clear()
                 contentBlocks.clear()
+                // A pattern's tile stays where the moves left it.
+                pattern = document.pattern
+                patternShift = SIMD2<Float>(0, 0)
+                updateTiling()
                 needsFullComposite = true
             case .load(let doc):
                 // A new canvas for the document: size, paper, empty layers,
@@ -3311,8 +3415,15 @@ final class Renderer: NSObject, MTKViewDelegate {
                 solubleTiles.clear()
                 contentBlocks.clear()
                 movePaper = nil; moveMarks = nil; moveShift = nil
-                viewZoom = 1
-                viewShift = SIMD2<Float>(0, 0)
+                if !keepViewOnLoad {
+                    viewZoom = 1
+                    viewShift = SIMD2<Float>(0, 0)
+                }
+                keepViewOnLoad = false
+                pattern = doc.pattern
+                patternShift = SIMD2<Float>(0, 0)
+                patternPreview = nil
+                updateTiling(force: true)
                 needsFullComposite = true
                 startReplay(doc)
             case .restore(let doc, let snap):
@@ -3341,6 +3452,10 @@ final class Renderer: NSObject, MTKViewDelegate {
                 movePaper = nil; moveMarks = nil; moveShift = nil
                 viewZoom = 1
                 viewShift = SIMD2<Float>(0, 0)
+                pattern = doc.pattern
+                patternShift = doc.patternShift
+                patternPreview = nil
+                updateTiling(force: true)
                 needsFullComposite = true
                 needsPresent = true
                 if encodeRestore(cb, snap, now: now) {
@@ -3388,6 +3503,11 @@ final class Renderer: NSObject, MTKViewDelegate {
             case .move(let d):
                 metrics?.touchdowns.removeAll()
                 encodeMove(cb, compute: &compute, by: d, now: now)
+                // A pattern's tile slides with its marks.
+                if pattern != nil {
+                    patternShift += SIMD2<Float>(Float(d.x), Float(d.y)) / document.scale
+                    updateTiling()
+                }
                 // The moved canvas is composited below, before this refresh
                 // presents, so the preview gives way without a flash.
                 endMovePreview()
@@ -3409,7 +3529,20 @@ final class Renderer: NSObject, MTKViewDelegate {
                 encodePlace(cb, compute: &compute, piece: p, at: pose, torn: false, mask: mask)
             case .stamp(let press, let face):
                 metrics?.touchdowns.removeAll()
-                encodeStamp(cb, compute: &compute, press, face: face)
+                if let t = tiling {
+                    // A pattern layer: pressed into its tile, wherever on the
+                    // pattern it landed (once for each image that reaches it).
+                    let reach = press.side * 0.71 + 4 * press.refScale + 2
+                    openUndoLevel()
+                    for img in t.images(of: press.center, reach: reach, limit: 16) {
+                        var p = press
+                        p.center = img.apply(press.center)
+                        p.linear = img.linear
+                        encodeStamp(cb, compute: &compute, p, face: face, opensLevel: false)
+                    }
+                } else {
+                    encodeStamp(cb, compute: &compute, press, face: face)
+                }
             case .pieceAbort(let p):
                 encodePieceAbort(cb, compute: &compute, piece: p, now: now)
             case .dry:
@@ -3429,7 +3562,17 @@ final class Renderer: NSObject, MTKViewDelegate {
                 encodeCoarseClear(encoder())
                 inkTiles.reset()
                 oilTiles.clear()
-            case .stroke(let segment):
+            case .stroke(var segment):
+                // A pattern layer: the dabs are drawn into its tile, wherever
+                // on the pattern they fell.
+                if let t = tiling, !segment.dabs.isEmpty {
+                    let tool = segment.tool
+                    let kinds: [ToolKind] = tool.kind == .ink ? [.ink, .oil] : [tool.kind]
+                    segment.dabs = t.dabs(segment.dabs) { d in
+                        kinds.map { grid.reach(d, kind: $0, radius: tool.canvasRadius,
+                                               pencilHardness: tool.pencilReach) }.max() ?? 0
+                    }
+                }
                 if let start = segment.touchdown {
                     openUndoLevel()
                     metrics?.touchdowns.append(start)
@@ -3501,6 +3644,15 @@ final class Renderer: NSObject, MTKViewDelegate {
             for t in inkTiles.slowCompositeSlice(refreshesPerSlowStep: 6) where !composed.contains(t) {
                 composed.insert(t)
                 entries.append(SIMD2(grid.packed(t), 0))
+            }
+            // A pattern layer: what changed in its tile shows on every copy.
+            if tiling != nil && !entries.isEmpty {
+                let changed = entries.map { e in
+                    Int(e.x >> 16 & 0x7FFF) * grid.columns + Int(e.x & 0x7FFF)
+                }
+                for t in patternCopies(of: changed, seen: &composed) {
+                    entries.append(SIMD2(grid.packed(t), 0))
+                }
             }
         }
         if !entries.isEmpty {
@@ -3671,6 +3823,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         u.tool = (t ?? tool).params
         u.inkColor = SIMD4<Float>(inkColor, 1)
         u.canvasColor = SIMD4<Float>(canvasColor, 1)
+        if let t = tiling {
+            u.patternRect = t.rect
+            u.patternParams = t.params
+        }
         return u
     }
 
@@ -4675,13 +4831,16 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// wet), and the rubber's shape goes into the stain, flat (k_stamp).
     /// The press's ink, lean and seed are kept in the document but no
     /// longer change the print.
+    /// `opensLevel`: false for a pattern's further copies of one press,
+    /// which Undo takes back with the first.
     private func encodeStamp(_ cb: MTLCommandBuffer, compute: inout MTLComputeCommandEncoder?, _ s: StampPress,
-                             face: MTLTexture) {
+                             face: MTLTexture, opensLevel: Bool = true) {
         guard canvasWidth > 0, s.side > 0, s.side.isFinite, s.rotation.isFinite,
               s.center.x.isFinite, s.center.y.isFinite else { return }
-        openUndoLevel()
+        if opensLevel { openUndoLevel() }
         // The turned square, and a little past it for its edge.
-        let reach = s.side * 0.5 * (abs(cos(s.rotation)) + abs(sin(s.rotation))) + 4 * s.refScale + 2
+        let turned = s.linear.isIdentity ? 0.5 * (abs(cos(s.rotation)) + abs(sin(s.rotation))) : Float(0.71)
+        let reach = s.side * turned + 4 * s.refScale + 2
         let rect = PixelRect(x0: max(0, Int((s.center.x - reach).rounded(.down))),
                              y0: max(0, Int((s.center.y - reach).rounded(.down))),
                              x1: min(canvasWidth, Int((s.center.x + reach).rounded(.up))),
@@ -4697,8 +4856,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         let c = cos(s.rotation), sn = sin(s.rotation)
         var S = CarnetStampUniforms()
         S.center = s.center
-        S.axisX = SIMD2<Float>(c, sn) / k
-        S.axisY = SIMD2<Float>(-sn, c) / k
+        S.axisX = s.linear.apply(SIMD2<Float>(c, sn)) / k
+        S.axisY = s.linear.apply(SIMD2<Float>(-sn, c)) / k
         S.size = SIMD2<Float>(Float(face.width), Float(face.height))
         let density = SIMD3<Float>(-log(max(s.color.x, 0.003)), -log(max(s.color.y, 0.003)), -log(max(s.color.z, 0.003)))
         let lum = 0.2126 * s.color.x + 0.7152 * s.color.y + 0.0722 * s.color.z

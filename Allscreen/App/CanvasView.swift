@@ -68,6 +68,9 @@ final class CanvasView: MTKView {
     /// The scissors: the Pencil, one finger or a mouse draws a closed
     /// outline; `onCut` gets it (view points) when the touch lifts.
     var cutMode = false { didSet { if !cutMode { clearLasso() } } }
+    /// The open layer takes no lasso (a pattern layer): a touch in Cut
+    /// says so (onBlockedStroke) instead.
+    var lassoBlocked = false
     /// The stamp: the Pencil moves and prints the stamp (StampOverlay),
     /// and draws nothing here.
     var stampMode = false
@@ -259,6 +262,11 @@ final class CanvasView: MTKView {
             return
         }
         if cutMode {
+            if lassoBlocked {
+                activeTouch = nil
+                onBlockedStroke?()
+                return
+            }
             lasso = []
             addLassoPoint(t.location(in: self))
             return

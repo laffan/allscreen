@@ -2784,15 +2784,65 @@ SPL_INLINE float3 markerPrintDensity(float3 full, float m)
     return full * min(d / max(top, 1e-4f), 1.0f);
 }
 
-SPL_INLINE float printCoverage(CompositeIn c)
+// ---------------------------------------------------------------------------
+// Allscreen: pattern layers (PatternRepeat.swift). The tile is `rect`
+// (canvas pixels: x, y, width, height, whole pixels); params.x is how it
+// repeats (CARNET_REPEAT_*), y the radial copies, zw the middle they turn
+// about. Points are in canvas pixels, a pixel's middle at +0.5.
+// ---------------------------------------------------------------------------
+
+// The point of the tile that shows at p: the grid, brick, half drop and
+// mirror (PatternTiling.source in PatternRepeat.swift).
+SPL_INLINE float2 patternSource(float2 p, float4 rect, float4 params)
+{
+    float w = max(rect.z, 1.0f), h = max(rect.w, 1.0f);
+    float qx = p.x - rect.x, qy = p.y - rect.y;
+    int mode = int(params.x);
+    if (mode == CARNET_REPEAT_BRICK) qx -= floor(qy / h) * floor(w * 0.5f);
+    else if (mode == CARNET_REPEAT_DROP) qy -= floor(qx / w) * floor(h * 0.5f);
+    if (mode == CARNET_REPEAT_MIRROR) {
+        qx -= 2.0f * w * floor(qx / (2.0f * w));
+        qy -= 2.0f * h * floor(qy / (2.0f * h));
+        if (qx >= w) qx = 2.0f * w - qx;
+        if (qy >= h) qy = 2.0f * h - qy;
+    } else {
+        qx -= w * floor(qx / w);
+        qy -= h * floor(qy / h);
+    }
+    return f2(rect.x + qx, rect.y + qy);
+}
+
+// Radial: the point that copy k (turned k / count of a full turn about
+// params.zw) shows at p. Copy k shows there only if it is in the tile.
+SPL_INLINE float2 patternTurnBack(float2 p, float4 params, int k)
+{
+    float a = -6.2831853f * float(k) / max(params.y, 1.0f);
+    float co = cos(a), si = sin(a);
+    float dx = p.x - params.z, dy = p.y - params.w;
+    return f2(params.z + co * dx - si * dy, params.w + si * dx + co * dy);
+}
+
+SPL_INLINE bool patternInside(float2 p, float4 rect)
+{
+    return p.x >= rect.x && p.y >= rect.y && p.x < rect.x + rect.z && p.y < rect.y + rect.w;
+}
+
+// base: the base layer's rgb; oil: wet paint (rgb = colour, a = volume);
+// ink: stain and suspended ink together; graphite: surf.x.
+SPL_INLINE float printCoverageOf(float3 base, float4 oil, float3 ink, float graphite)
 {
     // What is baked into the base (paint dried under fresh paint, a
     // pasted picture), as it reads on white; then wet paint over it, ink
     // over that, and pencil on top.
-    float d = printDarkness(c.base.xyz);
-    d = mix(d, printDarkness(c.oilC), oilCoverage(c.oilV));
-    d = 1.0f - (1.0f - d) * (1.0f - printInk(c.stain + c.susp));
-    return saturate(mix(d, 1.0f, graphiteCoverage(c.graphite)));
+    float d = printDarkness(base);
+    d = mix(d, printDarkness(oil.xyz), oilCoverage(oil.w));
+    d = 1.0f - (1.0f - d) * (1.0f - printInk(ink));
+    return saturate(mix(d, 1.0f, graphiteCoverage(graphite)));
+}
+
+SPL_INLINE float printCoverage(CompositeIn c)
+{
+    return printCoverageOf(c.base.xyz, f4(c.oilC, c.oilV), c.stain + c.susp, c.graphite);
 }
 
 

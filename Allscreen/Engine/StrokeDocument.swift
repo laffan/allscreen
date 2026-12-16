@@ -638,6 +638,24 @@ public final class StrokeDocument {
     public var surface: Int
     /// Dry time at the start of the document (later changes are events).
     public var dryTime: Float?
+    /// Allscreen: a pattern layer's tile and how it repeats, where the
+    /// history starts (nil for any other layer). See PatternRepeat.
+    public var pattern: PatternRepeat?
+    /// How far the move tool has slid the marks (reference pixels). A
+    /// pattern's tile slides with them.
+    public var patternShift: SIMD2<Float> {
+        var shift = SIMD2<Float>(0, 0)
+        for e in events { if case .move(let o, _) = e { shift += o } }
+        return shift
+    }
+    /// The pattern as it stands after the last move.
+    public var currentPattern: PatternRepeat? {
+        guard var p = pattern else { return nil }
+        let shift = patternShift
+        p.tile.x += shift.x
+        p.tile.y += shift.y
+        return p
+    }
     /// Dry time after the last change.
     public var currentDryTime: Float? {
         for e in events.reversed() { if case .dryTime(let s, _) = e { return s } }
@@ -819,6 +837,7 @@ public final class StrokeDocument {
     public func clear() {
         modified = Date()
         dryTime = currentDryTime
+        pattern = currentPattern
         events.removeAll()
         ids.removeAll()
         undoable.removeAll()
@@ -1018,7 +1037,9 @@ extension StrokeDocument {
     // a pivot (a style's grid kind 4).
     // A document with no tears is still written as version 5, so the
     // versions before tearing still open it.
-    private static let fileVersion: UInt32 = 15
+    // 16: a pattern layer (Allscreen): after the header's elapsed time, 1
+    // and its repeat, copies and tile (x, y, width, height), or 0.
+    private static let fileVersion: UInt32 = 16
 
     public enum FileError: Error { case notADocument, newerVersion, damaged }
 
@@ -1077,7 +1098,7 @@ extension StrokeDocument {
             default: return false
             }
         }
-        let version: UInt32 = jittered ? 15 : stamped ? 13 : graded ? 12 : faded ? 11 : shaped ? 10 : wet || overlapping ? 9 : styled ? 8 : torn ? 7 : 5
+        let version: UInt32 = pattern != nil ? 16 : jittered ? 15 : stamped ? 13 : graded ? 12 : faded ? 11 : shaped ? 10 : wet || overlapping ? 9 : styled ? 8 : torn ? 7 : 5
         func writeSurface(_ k: Int) {
             w.i32(Int32(truncatingIfNeeded: k))
             if version >= 11 { w.u8(UInt8(truncatingIfNeeded: (k >> 32) & 0xFF)) }
@@ -1093,6 +1114,16 @@ extension StrokeDocument {
         w.f32(dryTime ?? .nan)
         w.f32(scale); w.f32(density)
         w.f64(elapsed)
+        if version >= 16 {
+            if let p = pattern {
+                w.u8(1)
+                w.u8(UInt8(p.mode.rawValue))
+                w.u8(UInt8(p.count))
+                w.f32(p.tile.x); w.f32(p.tile.y); w.f32(p.tile.z); w.f32(p.tile.w)
+            } else {
+                w.u8(0)
+            }
+        }
         w.u32(UInt32(events.count))
         // Each stamp face once: later prints of it name the first.
         var faces: [[UInt8]: Int] = [:]
@@ -1191,11 +1222,20 @@ extension StrokeDocument {
         let dry = try r.f32()
         let scale = try r.f32(), density = try r.f32()
         let elapsed = try r.f64()
+        var pattern: PatternRepeat?
+        if version >= 16, try r.u8() != 0 {
+            let mode = PatternRepeat.Mode(rawValue: Int(try r.u8())) ?? .grid
+            let count = Int(try r.u8())
+            let tile = SIMD4<Float>(try r.f32(), try r.f32(), try r.f32(), try r.f32())
+            guard tile.z > 0, tile.w > 0, tile.x.isFinite, tile.y.isFinite else { throw FileError.damaged }
+            pattern = PatternRepeat(mode: mode, tile: tile, count: count)
+        }
         guard size.x > 0, size.y > 0, scale > 0, density > 0 else { throw FileError.damaged }
         let doc = StrokeDocument(name: name, size: size, scale: scale, surface: surface,
                                  paperOrigin: origin, density: density)
         doc.id = UUID(uuid: uuid)
         doc.dryTime = dry.isNaN ? nil : dry
+        doc.pattern = pattern
         doc.elapsed = elapsed
         let count = Int(try r.u32())
         var faces: [Int: PlacedImage] = [:]

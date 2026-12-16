@@ -153,6 +153,14 @@
 #define CARNET_COMPOSITE_PRINT 8
 #define CARNET_COMPOSITE_MODE(flags) ((flags) & 3)
 
+// Allscreen's pattern layers (CarnetUniforms.patternParams.x; PatternRepeat
+// in PatternRepeat.swift): how the tile repeats across the canvas.
+#define CARNET_REPEAT_GRID    0   // side by side, in rows and columns
+#define CARNET_REPEAT_BRICK   1   // each row offset by half a tile
+#define CARNET_REPEAT_DROP    2   // each column offset by half a tile
+#define CARNET_REPEAT_MIRROR  3   // each copy the mirror image of its neighbours
+#define CARNET_REPEAT_RADIAL  4   // patternParams.y copies turned about patternParams.zw
+
 #define CARNET_KERNEL_FLAG_FULL 1
 
 // k_dryAll modes (CarnetUniforms.flags)
@@ -250,7 +258,10 @@ typedef struct {
     float patternFade;      // k_paperInit: how faint the paper's printed pattern is (0 = as printed, 1 = gone)
     simd_float4 inkColor;   // k_composite with CARNET_COMPOSITE_PRINT: the ink's colour (sRGB, a = 1)
     simd_float4 canvasColor; // k_composite with CARNET_COMPOSITE_PRINT: the canvas colour under it (sRGB, a = 1)
-} CarnetUniforms;            // 320 bytes
+    simd_float4 patternRect; // k_composite with CARNET_COMPOSITE_PRINT: a pattern layer's tile (canvas
+                             // pixels: x, y, width, height); width 0 when the open layer is no pattern
+    simd_float4 patternParams; // x = CARNET_REPEAT_*, y = radial copies, zw = the middle they turn about
+} CarnetUniforms;            // 352 bytes
 
 // ---------------------------------------------------------------------------
 // Uniforms for drawing the composited canvas into the view.

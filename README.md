@@ -21,7 +21,7 @@ A project is a layered drawing that maps onto a Photoshop file (see [Photoshop f
 
 The **Colour Groups** panel opens from the top bar, where Carnet's layers button was. It lists the groups, top first, and each group's layers.
 
-* A group is a top-level folder with one colour. It can hold any number of layers, and a project has at most five groups.
+* A group is a top-level folder with one colour. It can hold any number of layers, and a project has at most five groups. Groups are shown by their colour alone, with no name; a Photoshop export still names them (Colour 1, Colour 2 …).
 * The colour dot at the right of a group's row opens the colour picker. The picker has a big colour wheel, recent colours, and the palettes under the wheel. At the top, a swatch split in two shows the original colour and the new one side by side.
 * Under the groups is the **canvas colour**, the paper the print is shown on. It goes into exports.
 * Rows can be dragged between groups, hidden, renamed and deleted. The row menu also has **Merge Down**: it draws the layer onto the drawing layer under it, at the canvas's resolution, then removes it. Undo on that layer takes the marks back off.
@@ -45,13 +45,19 @@ The sidebar holds the brush tools and the selection, stamp and text tools. Hold 
 
 Carnet's sponge is not offered. The engine still has it, so a drawing with sponge strokes from before it was taken out redraws as it was.
 
+Above the tools are four buttons:
+* **Move**: while it is on, no other tool is. A drag moves the open layer: a drawing layer's marks, or an image or text layer itself. Tap it again to go back to the tool.
+* **Zoom**: the page's zoom.
+* **Guides**: rulers along the top and left of the page, in the project's units (inches or centimetres). Drag from a ruler to make a guide across the page; drag a guide to move it, and drop it on a ruler or off the page to delete it. Guides are saved with the project and hide when the rulers do.
+* **Recent brushes**: the brushes used last.
+
 ### Image layers
 
 A pasted or dropped image becomes a layer of its own, like a Photoshop smart object. The original is kept at its own resolution, up to 16 megapixels. The layer is drawn from it wherever the image is placed, so moving, turning and scaling never wear it down. Its ink is the image's darkness, or its alpha where it has transparency.
 
 An image layer is not painted on. Tap the canvas while it is open to float it in the transform frame, which offers only Cancel and Done. Merge Down draws it, at the canvas's resolution, into the layer below.
 
-Image and text layers can't be drawn on. A Pencil stroke on one, or dragged from outside its transform frame, does nothing to the layer: the colour groups button turns red for a moment and says so, with a warning tap. A finger dragged outside the frame still moves the layer.
+Image and text layers can't be drawn on or cut with the lasso. A Pencil stroke on one, or dragged from outside its transform frame, does nothing to the layer: the colour groups button turns red for a moment and says so ("Text layer: can't draw here", or "Text layer: No lasso select" in Cut), with a warning tap. A finger dragged outside the frame still moves the layer, and with Move on, any drag does.
 
 In the transform frame, and when turning the stamp, a guide or a piece in the stamp editor, holding **Shift** on a hardware keyboard turns in 45° steps only. Without Shift, the stamp and guides still hold briefly at each 45°.
 
@@ -67,6 +73,19 @@ Text is typed in place, at the canvas's zoom and turn, in its group's colour. **
 Done makes the text a layer of its own. Like an image layer, tapping it floats it in the transform frame, which adds **Edit Text**. Scaling a text layer changes its type size rather than its pixels, so it stays sharp.
 
 **Fonts** come in through **Import Font…** (in the menu or the font list), or by dropping font files on the canvas. They go into an app-wide library in Application Support/Fonts, which every project can use. Imported families can be removed from the font list. A project opened on another iPad keeps its text pictures. Editing text there needs the font, and text whose font is missing is set in Helvetica.
+
+### Pattern layers
+
+**New Pattern Layer**, in a group's menu, makes a layer whose tile repeats over the whole canvas. The tile shows as a dashed frame, a quarter of the page's shorter side to start, in the middle. Draw in the tile or on any copy of it: every stroke is drawn into the tile, so it shows on every copy. A stroke that crosses the tile's edge carries on at the far edge, so the copies meet without a seam. Drag a handle of the frame with a finger to size the tile; the layer is redrawn from its strokes when you let go.
+
+While a pattern layer is open, the top bar shows how its tile repeats:
+* **Grid**: side by side, in rows and columns.
+* **Brick**: each row offset by half a tile.
+* **Half Drop**: each column offset by half a tile.
+* **Mirror**: each copy the mirror image of its neighbours.
+* **Radial**: copies turned about the page's middle, 2 to 24 of them (set with the stepper). Copies may overlap, and outside them nothing shows. A tile over the middle makes a rosette.
+
+Changing the repeat also redraws the layer. **Move** slides the whole pattern; its tile moves by less than one repeat and stays on the page, which looks the same. Stamps print on every copy. The lasso is not offered: a cut piece would not repeat, so Cut says "Pattern layer: No lasso select". Exports, the layer's thumbnail and its picture under other layers show the repeated pattern.
 
 ## Export
 
@@ -104,7 +123,7 @@ Limits on Photoshop round trips:
 Projects are kept in Application Support/Drawings:
 * Each project has a `<id>.layers` file (JSON): its groups and layers, canvas colour, resolution and units.
 * Each layer is a drawing:
-  * `<id>.carnet`: the recorded strokes (the engine's format);
+  * `<id>.carnet`: the recorded strokes (the engine's format; from version 16, a pattern layer's tile and repeat too);
   * `.json`: name and size;
   * `.jpg`: thumbnail;
   * `.canvas`: the canvas as it was left;
@@ -126,6 +145,7 @@ These run on Linux or macOS from `harness/`:
 * `sh swiftstubs/typecheck.sh` type-checks every app Swift file against stub UIKit, Metal, CoreGraphics, CoreText and other modules. The stubs are written from memory, so this checks the app's own code: names, types, optionals and C struct fields. It cannot confirm Apple's exact signatures.
 * `make check` mock-compiles `Kernels.metal` and checks the Metal names.
 * `make test` runs the engine's stroke, style, media, erase and placement tests and the PSD codec tests.
+* `./build/strokegen pattern <grid|brick|half|mirror|radial> out.dabs` draws strokes across a pattern tile's edges, inside it and on a far copy, and prints the `CARNET_PATTERN=…` setting to render them with: `CARNET_PATTERN=… CARNET_PRINT=1 ./build/run out.dabs 0 out`. The Swift that draws strokes into the tile (`Engine/PatternRepeat.swift`) and the shader code that shows it (`patternSource` in `CarnetCore.h`) are the app's own.
 * `make projectfiles` runs the tests for colour groups, coverage, composites, the PSD import plan, print sizes and the flood fill (FloodFill, kept for a fill of a closed shape though no tool uses it now).
 
 `make test` stops at one check in `media_test` (the move preview on dark graph paper differs by 6.3 of 255 against a limit of 6). Carnet's own harness fails the same check, and Allscreen doesn't offer that paper. The tests after it (`erase_test`, `place_test`) pass when run on their own. Three `stroke_test` checks inherited from Carnet assumed rules its engine no longer has. They now test the current rules.
@@ -135,4 +155,5 @@ These run on Linux or macOS from `harness/`:
 * Not yet built with Xcode or tried on a device. The stubs catch most errors, but not mistakes in Apple API signatures or runtime behaviour.
 * While text is being typed, a tap off it is Done, and the canvas can't be zoomed or slid. The keyboard can cover text set low on the page.
 * Films are anti-aliased in grey, not halftoned or thresholded.
+* Pattern layers: wet ink and paint flow only where they were drawn, so a pool that spreads across the tile's edge after the stroke does not carry on at the far edge, and can leave a slight seam. Undo takes back strokes, not a change of tile or repeat. Merge Down onto a pattern layer repeats what is merged (only its part inside the tile shows).
 * Carnet's engine notes in docs/ENGINE.md still describe features Allscreen hides (paper surfaces, colour mixing, the scratch paper).

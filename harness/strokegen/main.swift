@@ -81,12 +81,21 @@ final class Simulator {
     var pendingFlags: Int32 = 0
     var pendingSnap: Int32 = -1
     var pendingSurface: Int32 = -1
+    /// A pattern layer (PatternRepeat.swift): each frame's dabs are drawn
+    /// into its tile as Renderer's stroke edit draws them.
+    var pattern: PatternTiling?
 
     init(width: Int, height: Int) { w.header(width: width, height: height) }
 
     func emitFrame() {
         engine.tick(now: time)
-        let dabs = engine.drainDabs()
+        var dabs = engine.drainDabs()
+        if let p = pattern {
+            // How far a dab reaches (CanvasTiles.reach, roughly: a tilted
+            // pencil reaches furthest).
+            let spec = lastSpec
+            dabs = p.dabs(dabs) { _ in spec.radius * (spec.tool == .pencil ? 4.2 : 1.6) + 4 }
+        }
         w.frame(time: Float(time - 1000), flags: pendingFlags, spec: lastSpec, surface: pendingSurface,
                 snapshot: pendingSnap, dabs: dabs)
         pendingFlags = 0
@@ -656,6 +665,37 @@ func markerScenario() -> [Action] {
     return a
 }
 
+// A pattern layer (render with CARNET_PRINT=1 and the CARNET_PATTERN this
+// prints): strokes across the tile's edges and corner, one inside it and
+// one made on a copy far from it, which must show on every copy.
+func patternScenario(_ mode: PatternRepeat.Mode, sim: Simulator) -> [Action] {
+    let tile: SIMD4<Float> = mode == .radial ? SIMD4(260, 40, 120, 150) : SIMD4(240, 180, 160, 120)
+    let p = PatternRepeat(mode: mode, tile: tile, count: 6)
+    let t = PatternTiling(p, scale: 1, shift: SIMD2(0, 0), canvas: SIMD2(Float(W), Float(H)))
+    sim.pattern = t
+    print(String(format: "CARNET_PATTERN=%.0f,%.0f,%.0f,%.0f,%d,%d", t.x0, t.y0, t.w, t.h, mode.rawValue, t.count))
+    let hand: (Float) -> Float = { t in 0.6 * min(t / 0.08, 1) * min((1 - t) / 0.1, 1) + 0.05 }
+    let x0 = tile.x, y0 = tile.y, w = tile.z, h = tile.w
+    var a: [Action] = []
+    // Across the right edge (back in at the left).
+    a.append(.stroke(StrokeSpec(tool: .ink, radius: 7, load: 1, color: black, duration: 0.5,
+                                path: wave(SIMD2(x0 + w * 0.45, y0 + h * 0.3), SIMD2(x0 + w * 1.25, y0 + h * 0.3),
+                                           amp: 10, cycles: 1), pressure: hand)))
+    // Across the top left corner.
+    a.append(.stroke(StrokeSpec(tool: .marker, radius: 8, load: 1, seed: 0.3, color: black, duration: 0.4,
+                                path: line(SIMD2(x0 - 30, y0 - 25), SIMD2(x0 + 40, y0 + 35)), pressure: hand)))
+    // Inside.
+    a.append(.stroke(StrokeSpec(tool: .pencil, radius: 2.5, color: black, duration: 0.6,
+                                path: wave(SIMD2(x0 + 20, y0 + h * 0.75), SIMD2(x0 + w * 0.7, y0 + h * 0.7),
+                                           amp: 12, cycles: 2), pressure: { _ in 0.7 })))
+    // On a copy far from the tile.
+    a.append(.stroke(StrokeSpec(tool: .marker, radius: 5, load: 1, seed: 0.7, color: black, duration: 0.4,
+                                path: line(SIMD2(40, 420), SIMD2(110, 380)), pressure: hand)))
+    a.append(.wait(1.5))
+    a.append(.snapshot(0))
+    return a
+}
+
 // Ink pooling and pulling (render with CARNET_PRINT=1). Left: a slow
 // stroke that rests at Ink 70, 85 and 100%. Right, a row each: an Ink 100%
 // pool, then while it is wet a stroke through it and out, at Ink 100, 50
@@ -763,6 +803,9 @@ case "print": sim.run(printScenario())
 case "markers": sim.run(markerScenario())
 case "review": sim.run(reviewScenario())
 case "review-markers": sim.run(reviewScenario(markers: true))
+case "pattern":
+    let mode = PatternRepeat.Mode.allCases.first { args.count > 3 && $0.title.lowercased().hasPrefix(args[3]) } ?? .grid
+    sim.run(patternScenario(mode, sim: sim))
 case "pull": sim.run(pullScenario())
 case "pullonly": sim.run(pullScenario(pullOnly: true))
 case "trim": sim.run(trimScenario(trimmed: args.count > 3 && args[3] == "trimmed", sim: sim))

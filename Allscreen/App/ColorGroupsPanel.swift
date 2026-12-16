@@ -14,6 +14,8 @@ enum GroupAction {
     case open(UUID)
     /// A new layer at the top of a group.
     case newLayer(group: UUID)
+    /// A new pattern layer (PatternRepeat) at the top of a group.
+    case newPatternLayer(group: UUID)
     /// A new group (with a layer) at the top of the list.
     case newGroup
     case rename(UUID, String)
@@ -188,6 +190,9 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
         header.menu.menu = UIMenu(children: [
             UIAction(title: "New Layer", image: UIImage(systemName: "plus")) { [weak self] _ in
                 self?.onAction?(.newLayer(group: id))
+            },
+            UIAction(title: "New Pattern Layer", image: UIImage(systemName: "square.grid.3x3")) { [weak self] _ in
+                self?.onAction?(.newPatternLayer(group: id))
             },
             UIAction(title: "Move Up", image: UIImage(systemName: "arrow.up"),
                      attributes: section == 0 ? .disabled : []) { [weak self] _ in

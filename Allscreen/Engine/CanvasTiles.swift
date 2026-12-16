@@ -26,6 +26,24 @@ struct CanvasTiles {
     /// `pencilHardness`: a graded pencil's hardness (pencilDabGraded), nil
     /// for the pencil before grades and the eraser end.
     func contact(_ dab: Dab, kind: ToolKind, radius: Float, pencilHardness: Float? = nil) -> PixelRect {
+        let (centre, extent) = contactBox(dab, kind: kind, radius: radius, pencilHardness: pencilHardness)
+        return PixelRect(x0: max(0, Int(floor(centre.x - extent.x))),
+                         y0: max(0, Int(floor(centre.y - extent.y))),
+                         x1: min(width, Int(ceil(centre.x + extent.x)) + 1),
+                         y1: min(height, Int(ceil(centre.y + extent.y)) + 1))
+    }
+
+    /// How far a dab's marks reach from its position (canvas pixels, along
+    /// either axis), wherever it is: past the canvas's edge too.
+    func reach(_ dab: Dab, kind: ToolKind, radius: Float, pencilHardness: Float? = nil) -> Float {
+        let (centre, extent) = contactBox(dab, kind: kind, radius: radius, pencilHardness: pencilHardness)
+        let off = centre - dab.pos
+        return max(abs(off.x) + extent.x, abs(off.y) + extent.y) + 1
+    }
+
+    /// The middle and half size of the box a dab's marks fall in.
+    private func contactBox(_ dab: Dab, kind: ToolKind, radius: Float,
+                            pencilHardness: Float?) -> (SIMD2<Float>, SIMD2<Float>) {
         var centre = dab.pos
         let extent: SIMD2<Float>
         switch kind {
@@ -62,10 +80,7 @@ struct CanvasTiles {
             centre -= dab.dir * (0.5 * ds)
             extent = SIMD2(repeating: StrokeEngine.markerReach(radius: radius, ds: 0.5 * ds, bleed: dab.bleed))
         }
-        return PixelRect(x0: max(0, Int(floor(centre.x - extent.x))),
-                         y0: max(0, Int(floor(centre.y - extent.y))),
-                         x1: min(width, Int(ceil(centre.x + extent.x)) + 1),
-                         y1: min(height, Int(ceil(centre.y + extent.y)) + 1))
+        return (centre, extent)
     }
 
     private func ellipseExtent(axis: SIMD2<Float>, major: Float, minor: Float) -> SIMD2<Float> {

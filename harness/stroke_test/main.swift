@@ -375,4 +375,90 @@ do {
     require(dot.count == 1 && dot[0].ds == 0, "a marker tap is the nib's round print")
 }
 
+// Pattern layers (PatternRepeat.swift): what the composite shows at each
+// point (source, as patternSource in CarnetCore.h), the images a dab is
+// drawn at, the copies a change shows on, and a move's reduction.
+do {
+    let canvas = SIMD2<Float>(1400, 900)
+    var rng = SystemRandomNumberGenerator()
+    func rand(_ lo: Float, _ hi: Float) -> Float { Float.random(in: lo..<hi, using: &rng) }
+    func near(_ a: SIMD2<Float>, _ b: SIMD2<Float>, _ eps: Float = 0.01) -> Bool {
+        abs(a.x - b.x) < eps && abs(a.y - b.y) < eps
+    }
+    func inside(_ t: PatternTiling, _ p: SIMD2<Float>) -> Bool {
+        p.x >= t.x0 && p.y >= t.y0 && p.x < t.x0 + t.w && p.y < t.y0 + t.h
+    }
+    for mode in [PatternRepeat.Mode.grid, .brick, .drop, .mirror] {
+        let p = PatternRepeat(mode: mode, tile: SIMD4(240, 180, 161, 123))
+        let t = PatternTiling(p, scale: 1, shift: SIMD2(0, 0), canvas: canvas)
+        for _ in 0..<2000 {
+            let q = SIMD2(rand(0, canvas.x), rand(0, canvas.y))
+            let s = t.source(q)
+            require(inside(t, s), "\(mode): every point shows a point of the tile")
+            let images = t.images(of: q, reach: 12)
+            require(images.contains { inside(t, $0.apply(q)) }, "\(mode): a dab anywhere is drawn into the tile")
+            for g in images {
+                require(near(t.source(g.apply(q)), s, 0.02), "\(mode): each image of a dab shows as the dab does")
+            }
+            if inside(t, q) {
+                require(images.contains { near($0.apply(q), q) }, "\(mode): a dab in the tile is drawn where it is")
+            }
+        }
+        // Over an edge: a dab just inside the right edge also lands just
+        // past the left (or, mirrored, past the right edge itself).
+        let edge = SIMD2(t.x0 + t.w - 2, t.y0 + t.h * 0.5)
+        let across = t.images(of: edge, reach: 6).map { $0.apply(edge) }
+        require(across.contains { $0.x < t.x0 + 6 } || mode == .mirror, "\(mode): the edge's far side gets the dab")
+        // Copies: every canvas pixel showing a changed tile pixel is in one.
+        let part = SIMD4<Float>(t.x0 + 30, t.y0 + 20, t.x0 + 62, t.y0 + 52)
+        let copies = t.copies(of: part, size: canvas)
+        for _ in 0..<3000 {
+            let q = SIMD2(rand(0, canvas.x), rand(0, canvas.y))
+            let s = t.source(q)
+            if s.x >= part.x && s.x < part.z && s.y >= part.y && s.y < part.w {
+                require(copies.contains { q.x >= $0.x - 0.5 && q.x <= $0.z + 0.5 && q.y >= $0.y - 0.5 && q.y <= $0.w + 0.5 },
+                        "\(mode): a changed tile pixel's copies are all refreshed")
+            }
+        }
+        // A move by d: marks and tile slide by the reduced d, and the
+        // pattern looks as if slid by d.
+        for _ in 0..<200 {
+            let d = SIMD2(rand(-900, 900), rand(-600, 600)).rounded(.toNearestOrAwayFromZero)
+            let r = t.reduced(d, size: canvas)
+            require(abs(r.x) <= max(t.w, t.h) * 3 + 1 && abs(r.y) <= max(t.w, t.h) * 3 + 1, "\(mode): a move is reduced")
+            var moved = p
+            moved.tile.x += r.x
+            moved.tile.y += r.y
+            let tm = PatternTiling(moved, scale: 1, shift: SIMD2(0, 0), canvas: canvas)
+            require(tm.x0 >= 0 && tm.y0 >= 0 && tm.x0 + tm.w <= canvas.x && tm.y0 + tm.h <= canvas.y,
+                    "\(mode): a moved tile stays on the canvas")
+            for _ in 0..<20 {
+                let q = SIMD2(rand(0, canvas.x), rand(0, canvas.y)).rounded(.down) + 0.5
+                require(near(tm.source(q) - r, t.source(q - d), 0.02), "\(mode): a move slides the whole pattern")
+            }
+        }
+    }
+    // Radial: copies turned about the middle.
+    let radial = PatternTiling(PatternRepeat(mode: .radial, tile: SIMD4(600, 100, 200, 160), count: 6), scale: 1,
+                               shift: SIMD2(0, 0), canvas: canvas)
+    let q = SIMD2<Float>(700, 180)
+    let turned = radial.images(of: q, reach: 4)
+    require(turned.count == 1 && near(turned[0].apply(q), q), "radial: a dab in the tile is drawn once, there")
+    let r60 = PatternLinear.turn(.pi / 3)
+    let elsewhere = r60.apply(q - radial.centre) + radial.centre
+    require(radial.images(of: elsewhere, reach: 4).contains { near($0.apply(elsewhere), q, 0.05) },
+            "radial: a dab on a copy is turned back into the tile")
+    // The document keeps a pattern, and a move slides it.
+    let doc = StrokeDocument(name: "p", size: SIMD2(700, 450), scale: 2, surface: 0)
+    doc.pattern = PatternRepeat(mode: .drop, tile: SIMD4(100, 80, 64, 48), count: 9)
+    doc.recordMove(SIMD2(10, -4), time: 1)
+    let back = try! StrokeDocument.decode(doc.encoded())
+    require(back.pattern == doc.pattern, "a pattern layer's tile and repeat are saved")
+    require(back.currentPattern?.tile == SIMD4(110, 76, 64, 48), "a move slides the tile")
+    back.clear()
+    require(back.pattern?.tile == SIMD4(110, 76, 64, 48), "Clear keeps the tile where it was moved")
+    let plain = StrokeDocument(name: "q", size: SIMD2(700, 450), scale: 1, surface: 0)
+    require(try! StrokeDocument.decode(plain.encoded()).pattern == nil, "other layers have no pattern")
+}
+
 print("Stroke and tile checks passed")

@@ -1333,6 +1333,49 @@ static inline float2 gatherHeights(int2 q, constant CarnetUniforms& U,
     return heights(paper.read(c), surf.read(c), oil.read(c), ink.read(c), U);
 }
 
+// Allscreen: how much of the paper the open layer's marks cover at canvas
+// pixel c, as they print (carnet::printCoverage).
+static inline float printCoverageAt(uint2 c,
+                                    texture2d<float, access::read> base,
+                                    texture2d<float, access::read> surf,
+                                    texture2d<float, access::read> oil,
+                                    texture2d<float, access::read> ink,
+                                    texture2d<float, access::read> stain)
+{
+    return carnet::printCoverageOf(base.read(c).xyz, oil.read(c), stain.read(c).xyz + ink.read(c).xyz,
+                                   surf.read(c).x);
+}
+
+// The same at canvas pixel p for a pattern layer: what its tile shows there
+// (U.patternRect; the canvas outside the tile holds no marks of its own).
+static inline float patternCoverageAt(int2 p, constant CarnetUniforms& U,
+                                      texture2d<float, access::read> base,
+                                      texture2d<float, access::read> surf,
+                                      texture2d<float, access::read> oil,
+                                      texture2d<float, access::read> ink,
+                                      texture2d<float, access::read> stain)
+{
+    if (U.patternRect.z <= 0.0f) {
+        return printCoverageAt(carnet::toU2(clampToCanvas(p, U)), base, surf, oil, ink, stain);
+    }
+    float2 q = carnet::toF2(p) + carnet::f2(0.5f, 0.5f);
+    if (int(U.patternParams.x) == CARNET_REPEAT_RADIAL) {
+        // Copies may overlap: the darkest shows.
+        float cov = 0.0f;
+        int n = clamp(int(U.patternParams.y), 1, 64);
+        for (int k = 0; k < n; k++) {
+            float2 s = carnet::patternTurnBack(q, U.patternParams, k);
+            if (!carnet::patternInside(s, U.patternRect)) continue;
+            int2 sp = carnet::i2(int(floor(s.x)), int(floor(s.y)));
+            cov = max(cov, printCoverageAt(carnet::toU2(clampToCanvas(sp, U)), base, surf, oil, ink, stain));
+        }
+        return cov;
+    }
+    float2 s = carnet::patternSource(q, U.patternRect, U.patternParams);
+    int2 sp = carnet::i2(int(floor(s.x)), int(floor(s.y)));
+    return printCoverageAt(carnet::toU2(clampToCanvas(sp, U)), base, surf, oil, ink, stain);
+}
+
 kernel void k_composite(constant CarnetUniforms& U               [[buffer(BUF_UNIFORMS)]],
                         device const uint2* tiles                 [[buffer(BUF_TILES)]],
                         device const uchar* wetFlags              [[buffer(BUF_WET_FLAGS)]],
@@ -1358,6 +1401,35 @@ kernel void k_composite(constant CarnetUniforms& U               [[buffer(BUF_UN
     // The paper alone (move preview): every layer reads as just cleared.
     bool paperOnly = CARNET_COMPOSITE_MODE(U.flags) == CARNET_COMPOSITE_PAPER;
     bool layered = (U.flags & CARNET_COMPOSITE_LAYERS) != 0;
+
+    if ((U.flags & CARNET_COMPOSITE_PRINT) != 0) {
+        // Allscreen: the marks as flat ink (carnet::printCoverage) in the
+        // open group's colour, over the canvas colour and the layers under
+        // the open one, under the layers over it (all premultiplied sRGB,
+        // already in their groups' colours). An export of the marks alone
+        // is their coverage as grey on white, alpha = coverage. A pattern
+        // layer shows its tile everywhere. (The flags are the same for the
+        // whole dispatch, so leaving before the barrier below is safe.)
+        if (!insideCanvas(p, U)) return;
+        float cov = paperOnly ? 0.0f : patternCoverageAt(p, U, base, surf, oil, ink, stain);
+        if (CARNET_COMPOSITE_MODE(U.flags) == CARNET_COMPOSITE_CLEAR) {
+            display.write(carnet::f4(float3(1.0f - cov), cov), c);
+            return;
+        }
+        float3 col = U.canvasColor.xyz;
+        if (layered) {
+            float4 below = layersUnder.read(c);
+            col = col * (1.0f - below.w) + below.xyz;
+        }
+        col = carnet::lerp(col, U.inkColor.xyz, cov * (layered ? saturate(U.layerOpacity) : 1.0f));
+        if (layered && !paperOnly) {
+            float4 above = layersOver.read(c);
+            col = above.xyz + (1.0f - above.w) * col;
+        }
+        display.write(carnet::f4(clamp(col, float3(0.0f), float3(1.0f)), 1.0f), c);
+        return;
+    }
+
     float4 pa = paper.read(c);
     float4 sf = paperOnly ? float4(0.0f) : surf.read(c);
     float4 ol = paperOnly ? float4(0.0f) : oil.read(c);
@@ -1399,30 +1471,6 @@ kernel void k_composite(constant CarnetUniforms& U               [[buffer(BUF_UN
     ci.hu = height[i - side].x;  ci.wu = height[i - side].y;
     ci.hd = height[i + side].x;  ci.wd = height[i + side].y;
 
-    if ((U.flags & CARNET_COMPOSITE_PRINT) != 0) {
-        // Allscreen: the marks as flat ink (carnet::printCoverage) in the
-        // open group's colour, over the canvas colour and the layers under
-        // the open one, under the layers over it (all premultiplied sRGB,
-        // already in their groups' colours). An export of the marks alone
-        // is their coverage as grey on white, alpha = coverage.
-        float cov = paperOnly ? 0.0f : carnet::printCoverage(ci);
-        if (CARNET_COMPOSITE_MODE(U.flags) == CARNET_COMPOSITE_CLEAR) {
-            display.write(carnet::f4(float3(1.0f - cov), cov), c);
-            return;
-        }
-        float3 col = U.canvasColor.xyz;
-        if (layered) {
-            float4 below = layersUnder.read(c);
-            col = col * (1.0f - below.w) + below.xyz;
-        }
-        col = carnet::lerp(col, U.inkColor.xyz, cov * (layered ? saturate(U.layerOpacity) : 1.0f));
-        if (layered && !paperOnly) {
-            float4 above = layersOver.read(c);
-            col = above.xyz + (1.0f - above.w) * col;
-        }
-        display.write(carnet::f4(clamp(col, float3(0.0f), float3(1.0f)), 1.0f), c);
-        return;
-    }
     float4 lit = carnet::composite(ci, U.surface, U.light.xyz);
     float3 srgb = carnet::linearToSrgb(lit.xyz);
     uint h = carnet::hash2i(p.x, p.y, 7u);

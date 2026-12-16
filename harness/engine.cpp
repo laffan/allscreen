@@ -1197,27 +1197,48 @@ void Engine::composite(std::vector<uint8_t>& rgb) const
 }
 
 // k_composite with CARNET_COMPOSITE_PRINT: the marks as flat ink
-// (carnet::printCoverage), black on white.
+// (carnet::printCoverage), black on white; a pattern layer's tile
+// everywhere (patternCoverageAt in Kernels.metal).
 void Engine::compositePrint(std::vector<uint8_t>& rgb) const
 {
     rgb.assign(size_t(W) * H * 3, 255);
+    auto coverAt = [&](int x, int y) {
+        x = std::min(std::max(x, 0), W - 1);
+        y = std::min(std::max(y, 0), H - 1);
+        float4 sf = surf.read(x, y), ol = oil.read(x, y), wt = ink.read(x, y);
+        CompositeIn ci{};
+        ci.base = base.read(x, y);
+        ci.paper = float3(1.0f);
+        ci.lead = lead.read(x, y).xyz;
+        ci.oilC = ol.xyz;
+        ci.oilV = ol.w;
+        ci.graphite = sf.x;
+        float4 st = stain.read(x, y);
+        ci.stain = st.xyz;
+        ci.body = st.w;
+        ci.susp = wt.xyz;
+        ci.water = wt.w;
+        return printCoverage(ci);
+    };
     #pragma omp parallel for schedule(dynamic, 8)
     for (int y = 0; y < H; ++y) {
         for (int x = 0; x < W; ++x) {
-            float4 sf = surf.read(x, y), ol = oil.read(x, y), wt = ink.read(x, y);
-            CompositeIn ci{};
-            ci.base = base.read(x, y);
-            ci.paper = float3(1.0f);
-            ci.lead = lead.read(x, y).xyz;
-            ci.oilC = ol.xyz;
-            ci.oilV = ol.w;
-            ci.graphite = sf.x;
-            float4 st = stain.read(x, y);
-            ci.stain = st.xyz;
-            ci.body = st.w;
-            ci.susp = wt.xyz;
-            ci.water = wt.w;
-            float cov = printCoverage(ci);
+            float cov;
+            float2 q = f2(float(x) + 0.5f, float(y) + 0.5f);
+            if (patternRect.z <= 0.0f) {
+                cov = coverAt(x, y);
+            } else if (int(patternParams.x) == CARNET_REPEAT_RADIAL) {
+                cov = 0.0f;
+                int n = std::min(std::max(int(patternParams.y), 1), 64);
+                for (int k = 0; k < n; ++k) {
+                    float2 s = patternTurnBack(q, patternParams, k);
+                    if (!patternInside(s, patternRect)) continue;
+                    cov = std::max(cov, coverAt(int(std::floor(s.x)), int(std::floor(s.y))));
+                }
+            } else {
+                float2 s = patternSource(q, patternRect, patternParams);
+                cov = coverAt(int(std::floor(s.x)), int(std::floor(s.y)));
+            }
             uint8_t v = uint8_t((1.0f - cov) * 255.0f + 0.5f);
             uint8_t* px = &rgb[(size_t(y) * W + x) * 3];
             px[0] = px[1] = px[2] = v;

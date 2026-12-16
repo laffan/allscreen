@@ -82,6 +82,15 @@ int main(int argc, char** argv)
     // Tuning: CARNET_SWIRL overrides the strength of eddies in standing ink.
     if (getenv("CARNET_SWIRL")) e.U.surface.swirl = float(atof(getenv("CARNET_SWIRL")));
     if (getenv("CARNET_FEATHER")) e.U.surface.feather = float(atof(getenv("CARNET_FEATHER")));
+    // CARNET_PATTERN="x,y,w,h,repeat,copies": a pattern layer's tile (canvas
+    // pixels) and how it repeats (CARNET_REPEAT_*), for CARNET_PRINT. The
+    // dabs should already be drawn into it (strokegen's pattern scenarios).
+    if (const char* pt = getenv("CARNET_PATTERN")) {
+        float v[6] = {0, 0, 0, 0, 0, 6};
+        sscanf(pt, "%f,%f,%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]);
+        e.patternRect = carnet::f4(v[0], v[1], v[2], v[3]);
+        e.patternParams = carnet::f4(v[4], v[5], float(W) * 0.5f, float(H) * 0.5f);
+    }
     // CARNET_DRY_K scales every drying rate (Renderer's dry-time slider);
     // as Renderer.redrawDryingFactor, drying is sped up on denser canvases
     // and magnified crops so ink stays wet as long as at 1x (CARNET_RAW_DRY=1

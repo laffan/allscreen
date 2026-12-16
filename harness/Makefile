@@ -30,8 +30,8 @@ $(BUILD):
 $(BUILD)/run: run.cpp engine.cpp engine.h $(SHADERS)/CarnetCore.h $(SHADERS)/CarnetCompat.h $(SHADERS)/CarnetTypes.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) run.cpp engine.cpp -o $@
 
-$(BUILD)/strokegen: strokegen/main.swift ../Allscreen/Engine/StrokeEngine.swift ../Allscreen/Engine/StrokeDocument.swift | $(BUILD)
-	$(SWIFTC) -O ../Allscreen/Engine/StrokeEngine.swift ../Allscreen/Engine/StrokeDocument.swift strokegen/main.swift -o $@
+$(BUILD)/strokegen: strokegen/main.swift ../Allscreen/Engine/StrokeEngine.swift ../Allscreen/Engine/StrokeDocument.swift ../Allscreen/Engine/PatternRepeat.swift | $(BUILD)
+	$(SWIFTC) -O ../Allscreen/Engine/StrokeEngine.swift ../Allscreen/Engine/StrokeDocument.swift ../Allscreen/Engine/PatternRepeat.swift strokegen/main.swift -o $@
 
 check:
 	$(CXX) -std=c++17 -fsyntax-only -x c++ -D__METAL_VERSION__=300 -flax-vector-conversions=none \
@@ -53,7 +53,8 @@ $(BUILD)/place_test: place_test.cpp engine.cpp engine.h $(SHADERS)/CarnetCore.h 
 	$(CXX) $(CXXFLAGS) place_test.cpp engine.cpp -o $@
 
 STROKE_TEST_SRC := ../Allscreen/Engine/StrokeEngine.swift ../Allscreen/Engine/CanvasTiles.swift \
-                   ../Allscreen/Engine/ImageExport.swift ../Allscreen/Engine/StrokeDocument.swift
+                   ../Allscreen/Engine/ImageExport.swift ../Allscreen/Engine/StrokeDocument.swift \
+                   ../Allscreen/Engine/PatternRepeat.swift
 
 $(BUILD)/pencil_preview: pencil_preview.cpp engine.cpp engine.h $(SHADERS)/CarnetCore.h $(SHADERS)/CarnetCompat.h $(SHADERS)/CarnetTypes.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) pencil_preview.cpp engine.cpp -o $@

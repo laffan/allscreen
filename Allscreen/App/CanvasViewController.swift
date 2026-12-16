@@ -227,6 +227,10 @@ final class CanvasViewController: UIViewController {
     private let guideOverlay = GuideOverlay()
     /// The rulers and the guides dragged out of them (the sidebar's Guides).
     private let pageRulers = PageRulers()
+    /// A pattern layer's tile: its frame on the canvas, and the top bar's
+    /// repeat options.
+    private let patternZone = PatternZoneOverlay()
+    private let patternBar = PatternOptionsBar()
     private var guidesButton = UIButton()
     private static let guidesShownKey = "pageGuidesShown"
     /// The ruler (the sidebar's Ruler shows and hides it).
@@ -371,10 +375,12 @@ final class CanvasViewController: UIViewController {
         guideOverlay.onEdit = { [weak self] in self?.editGuide() }
         guideOverlay.onRelease = { [weak self] in self?.renderer?.releaseGuide() }
         r.onGuideChanged = { [weak self] in self?.guideOverlay.refresh() }
+        r.onPatternChanged = { [weak self] in self?.updatePatternControls() }
         r.onViewChanged = { [weak self] in
             if Thread.isMainThread {
                 self?.guideOverlay.refresh()
                 self?.pageRulers.refresh()
+                self?.patternZone.refresh()
                 self?.updateViewControls()
                 self?.updateStampSide()
                 self?.textEditor.refresh()
@@ -382,6 +388,7 @@ final class CanvasViewController: UIViewController {
                 DispatchQueue.main.async {
                     self?.guideOverlay.refresh()
                     self?.pageRulers.refresh()
+                    self?.patternZone.refresh()
                     self?.updateViewControls()
                     self?.updateStampSide()
                     self?.textEditor.refresh()
@@ -422,6 +429,23 @@ final class CanvasViewController: UIViewController {
         // A finger on a guide drags it before the page slides.
         let guideDrag = pageRulers.install(on: cv)
         panGesture?.require(toFail: guideDrag)
+        // A pattern layer's tile: a finger on one of its handles sizes it.
+        patternZone.frame = cv.bounds
+        patternZone.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        patternZone.isHidden = true
+        patternZone.toView = { [weak self] p in
+            guard let r = self?.renderer, let cv = self?.canvasView else { return .zero }
+            return r.viewPoint(fromCanvasPoint: p, scale: cv.contentScaleFactor)
+        }
+        patternZone.toCanvas = { [weak self] p in
+            guard let r = self?.renderer, let cv = self?.canvasView else { return .zero }
+            return r.canvasPoint(fromViewPoint: p, scale: cv.contentScaleFactor)
+        }
+        patternZone.onChange = { [weak self] tile in self?.patternTileDragged(tile, done: false) }
+        patternZone.onCommit = { [weak self] tile in self?.patternTileDragged(tile, done: true) }
+        let tileDrag = patternZone.install(on: cv)
+        panGesture?.require(toFail: tileDrag)
+        cv.addSubview(patternZone)
         cv.addSubview(pageRulers)
         cv.addSubview(guideOverlay)
         cv.addSubview(rulerOverlay)
@@ -558,7 +582,10 @@ final class CanvasViewController: UIViewController {
         layersButton.heightAnchor.constraint(equalToConstant: 40).isActive = true
         layersButton.widthAnchor.constraint(lessThanOrEqualToConstant: 260).isActive = true
         layersButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let leftGroup = UIStackView(arrangedSubviews: [nav, layersButton, progress])
+        // A pattern layer: how its tile repeats.
+        patternBar.isHidden = true
+        patternBar.onChange = { [weak self] mode, count in self?.setPatternRepeat(mode, count: count) }
+        let leftGroup = UIStackView(arrangedSubviews: [nav, layersButton, patternBar, progress])
         leftGroup.axis = .horizontal
         leftGroup.spacing = 16
         leftGroup.alignment = .center
@@ -2837,6 +2864,62 @@ final class CanvasViewController: UIViewController {
         applyLayers()
         showTextFrame()
         loadGuides()
+        updatePatternControls()
+    }
+
+    // MARK: - Pattern layers
+
+    /// The open layer's tile and repeat, as the canvas shows them (its
+    /// frame and the top bar's options), or none.
+    private func updatePatternControls() {
+        canvasView?.lassoBlocked = renderer?.tiling != nil
+        guard let r = renderer, let t = r.tiling, !opening, !r.isRedrawing, !r.hasPendingLoad else {
+            patternZone.tile = nil
+            patternZone.isHidden = true
+            patternBar.isHidden = true
+            return
+        }
+        patternZone.canvasSize = SIMD2<Float>(Float(r.latestDocument.canvasSize.width),
+                                              Float(r.latestDocument.canvasSize.height))
+        patternZone.tile = t.rect
+        patternZone.isHidden = false
+        patternBar.show(mode: t.mode, count: t.count)
+        patternBar.isHidden = false
+    }
+
+    /// The pattern as it stands, with `tile` (canvas pixels) for its tile.
+    private func currentPattern(tile: SIMD4<Float>? = nil) -> PatternRepeat? {
+        guard let r = renderer, let p = r.latestDocument.currentPattern else { return nil }
+        guard let t = tile else { return p }
+        var next = p
+        next.tile = t / r.latestDocument.scale
+        return next
+    }
+
+    /// A handle of the tile's frame moved (shown at once), or let go: the
+    /// layer is redrawn with the new tile. nil: put back.
+    private func patternTileDragged(_ tile: SIMD4<Float>?, done: Bool) {
+        guard let r = renderer else { return }
+        guard let t = tile, let next = currentPattern(tile: t) else {
+            r.previewPattern(nil)
+            return
+        }
+        if done {
+            r.setPattern(next)
+        } else {
+            r.previewPattern(next)
+        }
+    }
+
+    /// The top bar's repeat options: the layer is redrawn to repeat so.
+    private func setPatternRepeat(_ mode: PatternRepeat.Mode, count: Int) {
+        guard let r = renderer, !opening, !r.isRedrawing, var p = currentPattern() else {
+            updatePatternControls()
+            return
+        }
+        p.mode = mode
+        p.count = count
+        r.setPattern(p)
     }
 
     // MARK: - Rulers and guides
@@ -2888,11 +2971,13 @@ final class CanvasViewController: UIViewController {
     /// it is the first tenth of the bar and redrawing its strokes the rest.
     private func redrawProgress(_ p: Double?) {
         showBusy(p.map { opening ? 0.1 + 0.9 * $0 : $0 }, opening ? "Opening" : "Redrawing")
+        if p != nil, !patternBar.isHidden { updatePatternControls() }
         if let p = p, afterOpen != nil { browser?.setBusy(String(format: "Preparing export %.0f%%", (0.1 + 0.9 * p) * 100)) }
         if p == nil {
             let wasOpening = opening
             opening = false
             updateCanvasControls()
+            updatePatternControls()
             if wasOpening { finishOpen() }
         }
     }
@@ -3428,7 +3513,8 @@ final class CanvasViewController: UIViewController {
 
     private func warnBlockedStroke() {
         UINotificationFeedbackGenerator().notificationOccurred(.warning)
-        let layer = openPictureLayer?.isTextLayer == true ? "Text layer" : "Image layer"
+        let layer = openPictureLayer == nil ? "Pattern layer"
+            : openPictureLayer?.isTextLayer == true ? "Text layer" : "Image layer"
         let message = cutMode ? "\(layer): No lasso select" : "\(layer): can't draw here"
         UIAccessibility.post(notification: .announcement, argument: message)
         guard !layersButton.isHidden else { return }
@@ -3663,6 +3749,8 @@ final class CanvasViewController: UIViewController {
             mergeDown(id)
         case .newLayer(let group):
             addLayer(in: group)
+        case .newPatternLayer(let group):
+            addLayer(in: group, pattern: true)
         case .newGroup:
             guard s.groups.count < ColorGroups.limit else { return }
             addLayer(in: nil)
@@ -3728,18 +3816,20 @@ final class CanvasViewController: UIViewController {
 
     /// A new, empty layer, opened: at the top of `group`, or (nil) in a
     /// new colour group of its own at the top of the list.
-    private func addLayer(in group: UUID?) {
+    private func addLayer(in group: UUID?, pattern: Bool = false) {
         guard let r = renderer, !opening, let s = currentStack else { return }
         finishPlacing(apply: true)
         autosave(force: true)
         let open = r.latestDocument
         let size = open.size, scale = open.scale
-        let name = Self.unusedName("Layer", in: s)
+        let name = Self.unusedName(pattern ? "Pattern" : "Layer", in: s)
         // The layer left is kept as ink, to show under the new one at once.
         keepOpenLayerInk()
         // (As finishing a placement may have changed it.)
         guard var stack = currentStack else { return }
         let doc = r.newDocument(scale: scale, name: name, size: size)
+        // A pattern layer: a tile in the middle to start, repeated in a grid.
+        if pattern { doc.pattern = PatternRepeat.starting(size: doc.size) }
         let slot: LayerSlot
         if let g = group, stack.node(g)?.isFolder == true {
             slot = LayerSlot(folder: g, index: 0)
