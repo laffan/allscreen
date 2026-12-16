@@ -4,10 +4,13 @@
 // of the canvas, counting in the project's units (inches or centimetres),
 // and the guides dragged out of them: straight lines across the page,
 // kept with the project. Drag out of the top ruler for a guide across
-// the page, out of the left one for a guide down it. A finger (or a
-// pointer) on a guide drags it; dropped back on a ruler, or off the page,
-// it goes. The guides hide with the rulers. The Pencil is never taken by
-// a guide: it draws through them.
+// the page, out of the left one for a guide down it; a new guide dropped
+// back on a ruler, or off the page, is not made. Each guide has a marker
+// on the ruler it crosses: drag the marker (or the guide itself, with a
+// finger or a pointer) to move it, tap the marker to remove it (once
+// confirmed). A guide moved off the page stops at its edge. The guides
+// hide with the rulers. The Pencil is never taken by a guide: it draws
+// through them.
 //
 // The rulers follow the page as it slides, zooms and turns: each ruler
 // counts along whichever of the page's edges runs most nearly along it.
@@ -27,6 +30,9 @@ final class PageRulers: UIView, UIGestureRecognizerDelegate {
     var guides: [PageGuide] = [] { didSet { if guides != oldValue { setNeedsDisplay() } } }
     /// A guide was made, moved or removed (when the drag ends).
     var onGuidesChanged: (([PageGuide]) -> Void)?
+    /// A guide's marker was tapped: the controller asks whether to remove
+    /// it (removeGuide(at:), or endAsking() to keep it).
+    var onRemoveAsked: ((Int) -> Void)?
     /// Project pixels -> view points, and back; nil before a project is open.
     var toView: ((SIMD2<Float>) -> CGPoint)?
     var toPage: ((CGPoint) -> SIMD2<Float>)?
@@ -41,11 +47,16 @@ final class PageRulers: UIView, UIGestureRecognizerDelegate {
     /// The guide being dragged (an index into `guides`), and whether it is
     /// new (made from a ruler).
     private var dragging: Int?
+    private var creating = false
+    /// The guide whose removal is being asked about.
+    private var asking: Int?
     private let valueLabel = UILabel()
     /// On the canvas view: a finger near a guide drags it.
     private let guideDrag = UIPanGestureRecognizer()
-    /// On the rulers: a drag makes a guide.
+    /// On the rulers: a drag makes a guide, or moves one by its marker.
     private let rulerDrag = UIPanGestureRecognizer()
+    /// On the rulers: a tap on a marker asks to remove its guide.
+    private let markerTap = UITapGestureRecognizer()
 
     private static let guideColor = UIColor(red: 0.0, green: 0.78, blue: 1.0, alpha: 0.95)
 
@@ -65,6 +76,9 @@ final class PageRulers: UIView, UIGestureRecognizerDelegate {
         rulerDrag.addTarget(self, action: #selector(rulerDragged(_:)))
         rulerDrag.maximumNumberOfTouches = 1
         addGestureRecognizer(rulerDrag)
+        markerTap.addTarget(self, action: #selector(markerTapped(_:)))
+        markerTap.delegate = self
+        addGestureRecognizer(markerTap)
         guideDrag.addTarget(self, action: #selector(guideDragged(_:)))
         guideDrag.maximumNumberOfTouches = 1
         guideDrag.delegate = self
@@ -86,7 +100,7 @@ final class PageRulers: UIView, UIGestureRecognizerDelegate {
     override var isHidden: Bool {
         didSet {
             guideDrag.isEnabled = !isHidden
-            if isHidden { valueLabel.isHidden = true; dragging = nil }
+            if isHidden { valueLabel.isHidden = true; dragging = nil; creating = false }
         }
     }
 
@@ -107,6 +121,12 @@ final class PageRulers: UIView, UIGestureRecognizerDelegate {
     }
 
     func refresh() { setNeedsDisplay() }
+
+    /// Whether a finger at `p` (view points) is the rulers' or a guide's.
+    func claims(_ p: CGPoint) -> Bool {
+        guard !isHidden else { return false }
+        return topBand.contains(p) || leftBand.contains(p) || guide(near: p) != nil
+    }
 
     // MARK: Geometry
 
@@ -173,6 +193,76 @@ final class PageRulers: UIView, UIGestureRecognizerDelegate {
         return best?.0
     }
 
+    /// Where guide `g` meets the ruler it crosses: its marker's middle
+    /// (view points) and whether that is the top ruler; nil when that part
+    /// of the ruler is not on screen. A guide crosses the ruler whose ticks
+    /// are lines like it (the top one counts along x, unless the page is
+    /// turned a quarter or more).
+    private func marker(of g: PageGuide, _ f: (o: CGPoint, ex: CGVector, ey: CGVector)) -> (at: CGPoint, top: Bool)? {
+        let v = CGFloat(g.position)
+        if g.vertical == topCountsX(f) {
+            let band = topBand
+            guard let x = crossing(v, vertical: g.vertical, screenHorizontal: true, at: band.midY, f),
+                  x >= band.minX + Self.thickness, x <= band.maxX else { return nil }
+            return (CGPoint(x: x, y: band.midY), true)
+        }
+        let band = leftBand
+        guard let y = crossing(v, vertical: g.vertical, screenHorizontal: false, at: band.midX, f),
+              y >= band.minY + Self.thickness, y <= band.maxY else { return nil }
+        return (CGPoint(x: band.midX, y: y), false)
+    }
+
+    /// The guide whose marker is under `p` (view points), if any.
+    private func markerIndex(at p: CGPoint, reach: CGFloat = 11) -> Int? {
+        guard let f = frameOfPage(), topBand.contains(p) || leftBand.contains(p) else { return nil }
+        var best: (Int, CGFloat)?
+        for (i, g) in guides.enumerated() {
+            guard let m = marker(of: g, f) else { continue }
+            guard m.top ? topBand.contains(p) : leftBand.contains(p) else { continue }
+            let d = m.top ? abs(p.x - m.at.x) : abs(p.y - m.at.y)
+            if d <= reach, d < (best?.1 ?? .greatestFiniteMagnitude) { best = (i, d) }
+        }
+        return best?.0
+    }
+
+    /// A marker: a tab across its ruler pointing at the page, along the guide.
+    private func markerPath(at m: CGPoint, top: Bool) -> UIBezierPath {
+        let half: CGFloat = 5, t = Self.thickness, tip: CGFloat = 5
+        let path = UIBezierPath()
+        if top {
+            let y0 = m.y - t / 2 + 2, y1 = m.y + t / 2
+            path.move(to: CGPoint(x: m.x - half, y: y0))
+            path.addLine(to: CGPoint(x: m.x + half, y: y0))
+            path.addLine(to: CGPoint(x: m.x + half, y: y1 - tip))
+            path.addLine(to: CGPoint(x: m.x, y: y1))
+            path.addLine(to: CGPoint(x: m.x - half, y: y1 - tip))
+        } else {
+            let x0 = m.x - t / 2 + 2, x1 = m.x + t / 2
+            path.move(to: CGPoint(x: x0, y: m.y - half))
+            path.addLine(to: CGPoint(x: x0, y: m.y + half))
+            path.addLine(to: CGPoint(x: x1 - tip, y: m.y + half))
+            path.addLine(to: CGPoint(x: x1, y: m.y))
+            path.addLine(to: CGPoint(x: x1 - tip, y: m.y - half))
+        }
+        path.close()
+        return path
+    }
+
+    /// The guide asked about goes.
+    func removeGuide(at i: Int) {
+        asking = nil
+        guard i >= 0, i < guides.count else { setNeedsDisplay(); return }
+        guides.remove(at: i)
+        setNeedsDisplay()
+        onGuidesChanged?(guides)
+    }
+
+    /// The guide asked about stays.
+    func endAsking() {
+        asking = nil
+        setNeedsDisplay()
+    }
+
     // MARK: Drawing
 
     /// Project pixels in one of the rulers' units.
@@ -185,7 +275,7 @@ final class PageRulers: UIView, UIGestureRecognizerDelegate {
         ctx.setStrokeColor(Self.guideColor.cgColor)
         for (i, g) in guides.enumerated() {
             let (a, b) = line(of: g, f)
-            ctx.setLineDash(phase: 0, lengths: i == dragging ? [6, 4] : [])
+            ctx.setLineDash(phase: 0, lengths: i == dragging || i == asking ? [6, 4] : [])
             ctx.move(to: a)
             ctx.addLine(to: b)
             ctx.strokePath()
@@ -198,6 +288,16 @@ final class PageRulers: UIView, UIGestureRecognizerDelegate {
         let countsX = topCountsX(f)
         drawTicks(ctx, f, band: topBand, screenHorizontal: true, vertical: countsX)
         drawTicks(ctx, f, band: leftBand.insetBy(dx: 0, dy: 0), screenHorizontal: false, vertical: !countsX)
+        // Each guide's marker on its ruler (white while held or asked about).
+        for (i, g) in guides.enumerated() {
+            guard let m = marker(of: g, f) else { continue }
+            let path = markerPath(at: m.at, top: m.top)
+            (i == dragging || i == asking ? UIColor.white : Self.guideColor).setFill()
+            path.fill()
+            UIColor(white: 0, alpha: 0.5).setStroke()
+            path.lineWidth = 0.75
+            path.stroke()
+        }
         // The corner square, over both.
         ctx.setFillColor(UIColor(white: 0.16, alpha: 1).cgColor)
         ctx.fill(CGRect(x: origin.x, y: origin.y, width: Self.thickness, height: Self.thickness))
@@ -290,9 +390,11 @@ final class PageRulers: UIView, UIGestureRecognizerDelegate {
 
     // MARK: Dragging
 
-    // UIView's own (for the rulers' drag) and, as its delegate, the
-    // canvas's guide drag: that one begins only on a guide.
+    // UIView's own (for the rulers' drag) and, as their delegate, the
+    // canvas's guide drag, which begins only on a guide, and the tap,
+    // only on a marker.
     override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        if g === markerTap { return !isHidden && dragging == nil && markerIndex(at: markerTap.location(in: self)) != nil }
         guard g === guideDrag else { return super.gestureRecognizerShouldBegin(g) }
         guard !isHidden else { return false }
         let t = guideDrag.translation(in: self)
@@ -300,13 +402,20 @@ final class PageRulers: UIView, UIGestureRecognizerDelegate {
         return guide(near: CGPoint(x: p.x - t.x, y: p.y - t.y)) != nil
     }
 
-    /// From a ruler: a new guide, parallel to that ruler.
+    /// From a ruler: a guide's marker moves it; anywhere else on the
+    /// ruler, a new guide, parallel to that ruler.
     @objc private func rulerDragged(_ g: UIPanGestureRecognizer) {
         guard let f = frameOfPage() else { return }
         let p = g.location(in: self)
         if g.state == .began {
             let t = g.translation(in: self)
             let start = CGPoint(x: p.x - t.x, y: p.y - t.y)
+            if let i = markerIndex(at: start) {
+                dragging = i
+                creating = false
+                follow(g, at: p)
+                return
+            }
             let countsX = topCountsX(f)
             // The top ruler's guides run along it: the page's lines that
             // cross the left ruler; and the other way round.
@@ -315,8 +424,17 @@ final class PageRulers: UIView, UIGestureRecognizerDelegate {
             let vertical = fromTop ? !countsX : countsX
             guides.append(PageGuide(vertical: vertical, position: 0))
             dragging = guides.count - 1
+            creating = true
         }
         follow(g, at: p)
+    }
+
+    /// A tap on a marker: ask whether its guide goes.
+    @objc private func markerTapped(_ g: UITapGestureRecognizer) {
+        guard g.state == .ended, let i = markerIndex(at: g.location(in: self)) else { return }
+        asking = i
+        setNeedsDisplay()
+        onRemoveAsked?(i)
     }
 
     /// A finger on a guide: it moves.
@@ -325,6 +443,7 @@ final class PageRulers: UIView, UIGestureRecognizerDelegate {
         if g.state == .began {
             let t = g.translation(in: self)
             dragging = guide(near: CGPoint(x: p.x - t.x, y: p.y - t.y))
+            creating = false
         }
         follow(g, at: p)
     }
@@ -337,17 +456,26 @@ final class PageRulers: UIView, UIGestureRecognizerDelegate {
             guides[i].position = guides[i].vertical ? q.x : q.y
             valueLabel.text = describe(guides[i])
             valueLabel.sizeToFit()
-            valueLabel.frame = CGRect(x: p.x + 14, y: p.y - 30, width: valueLabel.bounds.width + 12, height: 20)
+            // Beside the finger, but below the top ruler, not over it.
+            let y = max(p.y - 30, origin.y + Self.thickness + 6)
+            valueLabel.frame = CGRect(x: p.x + 14, y: y, width: valueLabel.bounds.width + 12, height: 20)
             valueLabel.isHidden = false
             setNeedsDisplay()
         default:
             dragging = nil
             valueLabel.isHidden = true
-            // On a ruler, or off the page: it goes.
             let size = guides[i].vertical ? pageSize.x : pageSize.y
-            if topBand.contains(p) || leftBand.contains(p) || guides[i].position < 0 || guides[i].position > size {
-                guides.remove(at: i)
+            if creating {
+                // A new guide dropped back on a ruler, or off the page, is
+                // not made.
+                if topBand.contains(p) || leftBand.contains(p) || guides[i].position < 0 || guides[i].position > size {
+                    guides.remove(at: i)
+                }
+            } else {
+                // One moved stays on the page (only its marker's tap removes it).
+                guides[i].position = min(max(guides[i].position, 0), size)
             }
+            creating = false
             setNeedsDisplay()
             onGuidesChanged?(guides)
         }

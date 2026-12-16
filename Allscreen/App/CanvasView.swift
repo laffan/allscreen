@@ -472,6 +472,8 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
     private let editTextButton = PieceOverlay.iconButton("character.cursor.ibeam", label: "Edit Text")
     /// The piece is the guide, taken up to be moved (Edit Guide).
     private var editingGuide = false
+    /// The piece is a selection round nothing: its outline, Fill and Cancel.
+    private var emptySelection = false
     /// The piece is a picture layer being moved, turned or scaled: Cancel
     /// and Done alone, no crop, copies or tearing.
     private var editingLayer = false
@@ -1215,9 +1217,15 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
     /// For the guide taken up to be moved (`guide`), Cancel, Copy and
     /// Fill go; Remove deletes the guide, Guide (filled) holds it again (as
     /// a tap outside the frame does) and Place releases it onto the page.
+    ///
+    /// A selection round nothing (the renderer's pieceIsEmpty) shows its
+    /// outline alone, and only Fill and Cancel can be used until it is
+    /// filled; the rest wait, dimmed. A tap outside drops it.
     func update(cut: Bool, copied: Bool, tearing: Bool, guide: Bool = false, layer: Bool = false, text: Bool = false) {
         editingGuide = guide
         editingLayer = layer
+        let empty = renderer?.pieceIsEmpty ?? false
+        emptySelection = empty
         cancelButton.isHidden = guide
         tearButton.isHidden = layer
         guideButton.isHidden = layer
@@ -1229,11 +1237,13 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         removeButton.isHidden = !cut && !guide
         leftDivider.isHidden = removeButton.isHidden
         fillButton.isHidden = !cut || guide
-        copyButton.isEnabled = !copied && !tearing
-        removeButton.isEnabled = !tearing
-        guideButton.isEnabled = !tearing
-        placeButton.isEnabled = !tearing
+        copyButton.isEnabled = !copied && !tearing && !empty
+        removeButton.isEnabled = !tearing && !empty
+        guideButton.isEnabled = !tearing && !empty
+        placeButton.isEnabled = !tearing && !empty
         fillButton.isEnabled = !tearing
+        cutButton.isEnabled = !tearing && !empty
+        tearButton.isEnabled = !empty
         copyButton.accessibilityLabel = copied ? "Copied" : "Copy"
         copyButton.configuration?.image = UIImage(systemName: copied ? "doc.on.doc.fill" : "doc.on.doc",
                                                   withConfiguration: UIImage.SymbolConfiguration(pointSize: 17,
@@ -1360,6 +1370,29 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         frameShade.path = frame
         // The copies' outer edge, dashed.
         gridLayer.path = copies.count > 1 ? outline : nil
+        // A selection round nothing: its outline, dashed, and no handles
+        // (nothing to move until it is filled).
+        if emptySelection {
+            let lasso = CGMutablePath()
+            if let r = renderer, let points = r.pieceOutline(), points.count >= 3 {
+                lasso.addLines(between: points.map { r.viewPoint(fromCanvasPoint: $0, scale: viewScale) })
+                lasso.closeSubpath()
+            }
+            frameLayer.path = lasso
+            frameShade.path = lasso
+            frameLayer.lineDashPattern = [6, 4]
+            gridLayer.path = nil
+            knob = nil
+            handleLayer.path = nil
+            repeatLayer.path = nil
+            meshLayer.path = nil
+            dotLayer.path = nil
+            pinLayer.path = nil
+            repeatHandles = []
+            cropHandles = []
+            dots = []
+            return
+        }
         // While tearing, the frame alone, dashed, and no handles.
         if tearing {
             let torn = CGMutablePath()
@@ -1844,6 +1877,13 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
     func gestureRecognizer(_ g: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
         (g === pinch && other === twist) || (g === twist && other === pinch)
+    }
+
+    // A selection round nothing is not moved, scaled or turned: only a tap
+    // (outside, to drop it) and the undo and redo taps.
+    override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        if emptySelection, g === dragGesture || g === pinch || g === twist { return false }
+        return super.gestureRecognizerShouldBegin(g)
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {

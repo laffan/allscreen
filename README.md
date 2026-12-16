@@ -38,7 +38,7 @@ The sidebar holds the brush tools and the selection, stamp and text tools. Hold 
 | **Pencil** | Graphite with less paper grain than Carnet's, for cleaner screens. |
 | **Marker** | A poster marker's felt nib laying opaque ink. By default the nib's broad edge lies square across the stroke, so every line is the same width and starts and ends flat, with frayed, fibrous ends rather than a hard cut. The **Chisel** switch makes it a chisel nib instead: its broad edge lies across the way the Pencil leans, as a real one sits flat on the paper, so a line drawn across the edge is broad, one drawn along it thin, and every stroke starts and ends on the edge's slanted cut. Its **Age** setting is how dried out it is. A fresh marker lays a solid line whose edge follows the paper's fibres and wanders a little, with specks of paper along its edges and a small lip of ink where it lands. An old one streaks along the stroke, breaks at its rim and skips on the paper's tooth, more the faster it moves. A stroke drains the nib and a pause refills it. Ends landed or lifted on the move thin and streak. Held still, a fresh nib bleeds into the paper round its print; an old one stays streaked. |
 | **Oil** | Heavy paint that keeps its strokes, with no highlights or shadows, from a flat brush: its ends are square and ragged with its bristles, and lifted on the move it frays into streaks. |
-| **Cut** | Draw around marks to float them. Then move, turn, scale, repeat, tear, copy, remove, or **Fill** the outline with ink (the bucket). Colour tools such as Tint are gone. |
+| **Cut** | Draw around marks to float them. Then move, turn, scale, repeat, tear, copy, remove, or **Fill** the outline with ink (the bucket). An outline round nothing stays up as an empty selection: only Fill and Cancel can be used on it, and the other tools are dimmed until it is filled. After Fill the selection stays up, holding the fill (and anything under it), ready to move, copy and the rest; tap outside it to put it down. Colour tools such as Tint are gone. |
 | **Ruler** | Carnet's guides: ruler, circle, square and curve. |
 | **Stamp** | Carnet's stamps, printed clean: the stamp's shape laid flat at full ink, without the paper's grain, the pad's clouds or grit. |
 | **Text** | Tap to set text, or tap text to edit it. Once a text layer is set or opened, its frame shows: drag its handles to move, scale or turn it (the text is set again at the new size), or use Edit Text. Put down with Done or a tap off it; with another tool, a tap on the canvas brings the frame back. See below. |
@@ -48,7 +48,7 @@ Carnet's sponge is not offered. The engine still has it, so a drawing with spong
 Above the tools are four buttons:
 * **Move**: while it is on, no other tool is. A drag moves the open layer: a drawing layer's marks, or an image or text layer itself. Tap it again to go back to the tool.
 * **Zoom**: the page's zoom.
-* **Guides**: rulers along the top and left of the page, in the project's units (inches or centimetres). Drag from a ruler to make a guide across the page; drag a guide to move it, and drop it on a ruler or off the page to delete it. Guides are saved with the project and hide when the rulers do.
+* **Guides**: rulers along the top and left of the page, in the project's units (inches or centimetres). Drag from a ruler to make a guide across the page (dropped back on the ruler, or off the page, it isn't made). Each guide has a marker on the ruler it crosses: drag the marker along the ruler, or the guide itself with a finger, to move it; tap the marker to remove the guide, after a confirmation. A guide moved off the page stops at its edge. Guides are saved with the project and hide when the rulers do.
 * **Recent brushes**: the brushes used last.
 
 ### Image layers
@@ -76,14 +76,14 @@ Done makes the text a layer of its own. Like an image layer, tapping it floats i
 
 ### Pattern layers
 
-**New Pattern Layer**, in a group's menu, makes a layer whose tile repeats over the whole canvas. The tile shows as a dashed frame, a quarter of the page's shorter side to start, in the middle. Draw in the tile or on any copy of it: every stroke is drawn into the tile, so it shows on every copy. A stroke that crosses the tile's edge carries on at the far edge, so the copies meet without a seam. Drag a handle of the frame with a finger to size the tile; the layer is redrawn from its strokes when you let go.
+**New Pattern Layer**, in a group's menu, makes a layer whose tile repeats over the whole canvas. The tile shows as a dashed frame, a quarter of the page's shorter side to start, in the middle. Draw in the tile or on any copy of it: every stroke is drawn into the tile, so it shows on every copy. A stroke that crosses the tile's edge carries on at the far edge, so the copies meet without a seam. Drag a handle of the frame with a finger to size the tile. With a brush as the tool, one finger dragged from anywhere outside the tile moves the tile (it stays on the page); inside the tile, one finger still slides the page, and two fingers slide it anywhere. The layer is redrawn from its strokes when you let go. Mirror shows the lines the tile is mirrored about as dotted lines across the page; Radial shows each turned copy's outline and a cross at the middle they turn about.
 
-While a pattern layer is open, the top bar shows how its tile repeats:
+While a pattern layer is open, the top bar shows how its tile repeats, as a menu on a button shaded like the colour groups button:
 * **Grid**: side by side, in rows and columns.
 * **Brick**: each row offset by half a tile.
 * **Half Drop**: each column offset by half a tile.
 * **Mirror**: each copy the mirror image of its neighbours.
-* **Radial**: copies turned about the page's middle, 2 to 24 of them (set with the stepper). Copies may overlap, and outside them nothing shows. A tile over the middle makes a rosette.
+* **Radial**: copies turned about the page's middle, 2 to 24 of them (set with the − and + beside the menu, or pick a number from the count between them). Copies may overlap, and outside them nothing shows. A tile over the middle makes a rosette.
 
 Changing the repeat also redraws the layer. **Move** slides the whole pattern; its tile moves by less than one repeat and stays on the page, which looks the same. Stamps print on every copy. The lasso is not offered: a cut piece would not repeat, so Cut says "Pattern layer: No lasso select". Exports, the layer's thumbnail and its picture under other layers show the repeated pattern.
 

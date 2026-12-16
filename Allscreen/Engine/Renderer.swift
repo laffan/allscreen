@@ -1432,8 +1432,13 @@ final class Renderer: NSObject, MTKViewDelegate {
         let origin: SIMD2<Int>                 // a lift: canvas pixel of piece pixel (0, 0)
         let start: PiecePose
         var pose: PiecePose
-        /// Shown and movable (a lift: once it turned out to hold marks).
+        /// Shown and movable (a lift: once it turned out to hold marks, or
+        /// kept empty, see `empty`).
         var ready = false
+        /// A lift that found nothing, kept as a selection to fill: its
+        /// outline alone, not moved, copied, cut, torn or placed (placing
+        /// it drops it, as Cancel does).
+        var empty = false
         // Set on the render side when the piece is lifted.
         var soluble = false
         /// It may carry wet paint (tiles under it were wet when it was lifted).
@@ -1603,6 +1608,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// The floating piece is cut out (not a pasted image), so it can be
     /// copied or removed.
     var pieceIsCut: Bool { piece.map { !$0.isImage } ?? false }
+    /// The floating piece is a selection that holds nothing (yet): only
+    /// Fill (or Cancel) can be used on it.
+    var pieceIsEmpty: Bool { piece?.empty ?? false }
     /// Copy was used on the floating piece.
     var pieceIsCopied: Bool { piece?.copied ?? false }
     /// The floating piece is the guide, taken up to be moved (Edit Guide).
@@ -1643,7 +1651,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// says whether it was made; the piece is gone then either way but on
     /// failure.
     func makeGuide(completion: @escaping (Bool) -> Void) {
-        guard let p = piece, p.ready else { completion(false); return }
+        guard let p = piece, p.ready, !p.empty else { completion(false); return }
         tearEnded()
         tearing = nil
         if !p.isGuide {
@@ -1771,27 +1779,38 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// Cuts out the marks inside a closed outline drawn on the view (view
     /// points) and floats them. Everything wet dries first. `completion`
     /// runs on the main queue: false if the outline held no marks (the
-    /// canvas is left as it was, wet paint and all).
-    func beginLift(viewOutline: [CGPoint], scale: CGFloat, completion: @escaping (Bool) -> Void) {
-        guard replay == nil, canvasWidth > 0, piece == nil, moveShift == nil, viewOutline.count >= 3 else {
+    /// canvas is left as it was, wet paint and all), unless `keepsEmpty`.
+    func beginLift(viewOutline: [CGPoint], scale: CGFloat, keepsEmpty: Bool = false,
+                   completion: @escaping (Bool) -> Void) {
+        guard viewOutline.count >= 3 else { completion(false); return }
+        beginLift(canvasOutline: viewOutline.map { canvasPoint(fromViewPoint: $0, scale: scale) },
+                  keepsEmpty: keepsEmpty, completion: completion)
+    }
+
+    /// As beginLift(viewOutline:), the outline in canvas pixels. With
+    /// `keepsEmpty`, an outline round nothing stays up as an empty
+    /// selection (Piece.empty) and `completion` gets true.
+    func beginLift(canvasOutline outline: [SIMD2<Float>], keepsEmpty: Bool = false,
+                   completion: @escaping (Bool) -> Void) {
+        guard replay == nil, canvasWidth > 0, piece == nil, moveShift == nil, outline.count >= 3 else {
             completion(false)
             return
         }
         if strokes.isActive { strokeEnded(nil) }
-        let outline = viewOutline.map { canvasPoint(fromViewPoint: $0, scale: scale) }
         guard let p = makeLiftPiece(outline: outline) else { completion(false); return }
         p.tearUnit = document.scale
         piece = p
         edits.append(.lift(p, completion: { [weak self, weak p] found in
             guard let self = self, let p = p, self.piece === p else { completion(false); return }
-            if found {
+            if found || keepsEmpty {
                 p.ready = true
+                p.empty = !found
             } else {
                 self.piece = nil
                 self.edits.append(.pieceAbort(p))
             }
             self.needsPresent = true
-            completion(found)
+            completion(found || keepsEmpty)
         }))
     }
 
@@ -1885,7 +1904,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// Moves, turns or scales the floating piece. Its centre stays on the
     /// canvas, and it stays between a few pixels and a few canvases across.
     func setPiecePose(_ pose: PiecePose) {
-        guard let p = piece, p.ready else { return }
+        guard let p = piece, p.ready, !p.empty else { return }
         p.pose = clampedPose(pose, for: p)
         needsPresent = true
     }
@@ -1903,7 +1922,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// Recolours or repeats the floating piece (see PieceStyle); shown at
     /// once, applied when it is placed. Not for the guide being moved.
     func setPieceStyle(_ style: PieceStyle) {
-        guard let p = piece, p.ready, !p.isGuide, !p.isLayer else { return }
+        guard let p = piece, p.ready, !p.empty, !p.isGuide, !p.isLayer else { return }
         var s = style
         s.hue = s.hue.isFinite ? min(max(s.hue, -0.5), 0.5) : 0
         s.tint = s.tint.clamped(lowerBound: SIMD4<Float>(repeating: 0), upperBound: SIMD4<Float>(repeating: 1))
@@ -2037,7 +2056,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// what the frame turns and scales about.
     var pieceBoxShift: SIMD2<Float> { piece?.boxShift ?? .zero }
     /// The piece can be cropped (not the guide being moved).
-    var pieceCanCrop: Bool { piece.map { $0.ready && !$0.isGuide && !$0.isLayer } ?? false }
+    var pieceCanCrop: Bool { piece.map { $0.ready && !$0.empty && !$0.isGuide && !$0.isLayer } ?? false }
 
     /// The floating piece is a picture layer being moved (see beginLayerPiece).
     var pieceIsLayer: Bool { piece?.isLayer ?? false }
@@ -2053,7 +2072,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// a cut's outline).
     @discardableResult
     func setPieceCrop(_ rect: SIMD4<Float>?) -> Bool {
-        guard let p = piece, p.ready, !p.isGuide else { return false }
+        guard let p = piece, p.ready, !p.empty, !p.isGuide else { return false }
         var crop: SIMD4<Float>?
         var box: SIMD4<Float>?
         var frame: SIMD4<Float>?
@@ -2268,7 +2287,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// of its original is dropped too).
     func commitPiece() {
         guard let p = piece else { return }
-        guard p.ready else { cancelPiece(); return }
+        guard p.ready, !p.empty else { cancelPiece(); return }
         tearEnded()
         if case .lift = p.source, p.pose == p.start, p.tears.isEmpty, p.style.isPlain { cancelPiece(); return }
         piece = nil
@@ -2314,7 +2333,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// floats on, to be moved and placed (Cancel takes the copy away).
     /// Once per piece; not for a pasted image.
     func copyPiece() {
-        guard let p = piece, p.ready, !p.isImage, !p.copied else { return }
+        guard let p = piece, p.ready, !p.empty, !p.isImage, !p.copied else { return }
         p.copied = true
         edits.append(.place(p, at: p.start, torn: false))
         needsPresent = true
@@ -2326,7 +2345,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// and the original stays). `completion` (main queue) gets the
     /// picture; nil when it could not be made, and nothing is removed.
     func cutPiece(completion: @escaping (CGImage?) -> Void) {
-        guard let p = piece, p.ready, !p.isImage, !p.isGuide else { completion(nil); return }
+        guard let p = piece, p.ready, !p.empty, !p.isImage, !p.isGuide else { completion(nil); return }
         tearEnded()
         edits.append(.pieceRaster(p, completion: { [weak self, weak p] picture in
             guard let self = self, let p = p, self.piece === p, let picture = picture else {
@@ -2342,7 +2361,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// Remove: the cut marks come off the page, as one step Undo takes
     /// back. After Copy, the copy is dropped and the original stays.
     func removePiece() {
-        guard let p = piece, p.ready, case .lift(let outline) = p.source else { return }
+        guard let p = piece, p.ready, !p.empty, case .lift(let outline) = p.source else { return }
         if p.copied { cancelPiece(); return }
         piece = nil
         tearing = nil
@@ -2395,7 +2414,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     /// Turns the tear tool on for the floating piece.
     func beginTearing() {
-        guard let p = piece, p.ready, !p.isLayer, tearing == nil else { return }
+        guard let p = piece, p.ready, !p.empty, !p.isLayer, tearing == nil else { return }
         if p.tear == nil { p.tear = untornTexture(for: p) }
         guard p.tear != nil else { return }
         tearing = TearSession()

@@ -426,6 +426,7 @@ final class CanvasViewController: UIViewController {
             return r.canvasPoint(fromViewPoint: p, scale: cv.contentScaleFactor) / self.canvasPerProjectPixel
         }
         pageRulers.onGuidesChanged = { [weak self] guides in self?.saveGuides(guides) }
+        pageRulers.onRemoveAsked = { [weak self] i in self?.askToRemoveGuide(i) }
         // A finger on a guide drags it before the page slides.
         let guideDrag = pageRulers.install(on: cv)
         panGesture?.require(toFail: guideDrag)
@@ -443,8 +444,22 @@ final class CanvasViewController: UIViewController {
         }
         patternZone.onChange = { [weak self] tile in self?.patternTileDragged(tile, done: false) }
         patternZone.onCommit = { [weak self] tile in self?.patternTileDragged(tile, done: true) }
+        // One finger outside the tile moves it where it would slide the
+        // page: a brush is the tool, and the Pencil is not drawing.
+        patternZone.movesFromOutside = { [weak self] in
+            guard let self = self else { return false }
+            return !self.moveMode && !self.cutMode && !self.textMode && !self.stampMode && !self.placing
+                && self.canvasView?.isDrawing != true
+        }
+        // The rulers, a guide and the straight edge take a finger first.
+        patternZone.yields = { [weak self] p in
+            guard let self = self else { return false }
+            return self.pageRulers.claims(p) || (self.rulerOverlay.isShown && self.rulerOverlay.isOnGuide(p))
+        }
         let tileDrag = patternZone.install(on: cv)
         panGesture?.require(toFail: tileDrag)
+        // A handle of the tile is taken before a guide under it.
+        guideDrag.require(toFail: tileDrag)
         cv.addSubview(patternZone)
         cv.addSubview(pageRulers)
         cv.addSubview(guideOverlay)
@@ -1829,11 +1844,52 @@ final class CanvasViewController: UIViewController {
     // MARK: - Fill
 
     /// Fill in the selection's tray: the selection is placed where it
-    /// floats, then its outline is filled with ink there.
+    /// floats, its outline is filled with ink there, and the selection
+    /// stays up, holding the fill (and what was under it), so that it can
+    /// be moved, copied and the rest (an empty selection offers only Fill).
     private func fillSelection() {
         guard let r = renderer, let outline = r.pieceOutline(), outline.count >= 3 else { return }
         finishPlacing(apply: true)
         fillPolygon(outline)
+        // Lifted a pixel and a half wider than the fill, so its smoothed
+        // edge comes away whole when it is moved.
+        r.beginLift(canvasOutline: Self.grown(outline, by: 1.5), keepsEmpty: true) { [weak self] found in
+            guard let self = self, found, !self.placing else { return }
+            self.startPlacing()
+        }
+    }
+
+    /// A closed outline (canvas pixels) pushed out by `d` along its
+    /// corners' normals (mitres held to twice `d`). Repeated points are
+    /// dropped first. For a lasso: which side is out is from its winding.
+    static func grown(_ outline: [SIMD2<Float>], by d: Float) -> [SIMD2<Float>] {
+        var pts: [SIMD2<Float>] = []
+        for q in outline where pts.last.map({ simd_distance($0, q) > 1e-3 }) ?? true { pts.append(q) }
+        if pts.count > 1, let first = pts.first, let last = pts.last, simd_distance(first, last) <= 1e-3 { pts.removeLast() }
+        let n = pts.count
+        guard n >= 3, d != 0 else { return outline }
+        var area: Float = 0
+        for i in 0..<n {
+            let a = pts[i], b = pts[(i + 1) % n]
+            area += a.x * b.y - b.x * a.y
+        }
+        // Positive area: the inside is to the left of each edge (as x and y
+        // run), so out is to the right.
+        let out: Float = area >= 0 ? 1 : -1
+        func normal(_ a: SIMD2<Float>, _ b: SIMD2<Float>) -> SIMD2<Float> {
+            let e = simd_normalize(b - a)
+            return SIMD2(e.y, -e.x) * out
+        }
+        return (0..<n).map { i in
+            let prev = pts[(i + n - 1) % n], cur = pts[i], next = pts[(i + 1) % n]
+            let n1 = normal(prev, cur), n2 = normal(cur, next)
+            let sum = n1 + n2
+            let len = simd_length(sum)
+            guard len > 1e-4 else { return cur + n1 * d }
+            let m = sum / len
+            let k = max(simd_dot(m, n1), 0.5)
+            return cur + m * (d / k)
+        }
     }
 
     /// Lays a closed outline (canvas pixels) as flat ink, its edge smoothed.
@@ -1948,18 +2004,19 @@ final class CanvasViewController: UIViewController {
     // MARK: - Pieces (the scissors, pasted and dropped images)
 
     /// The scissors' outline lifted: cut out what it holds and float it.
+    /// Round nothing, it stays as an empty selection, to be filled.
     private func cut(_ outline: [CGPoint]) {
         guard let r = renderer, let cv = canvasView, editsEnabled, canvasShowing, !placing else {
             canvasView?.clearLasso()
             return
         }
-        r.beginLift(viewOutline: outline, scale: cv.contentScaleFactor) { [weak self] found in
+        r.beginLift(viewOutline: outline, scale: cv.contentScaleFactor, keepsEmpty: true) { [weak self] found in
             guard let self = self else { return }
             self.canvasView?.clearLasso()
             if found {
                 self.startPlacing()
             } else {
-                // Nothing there to cut.
+                // The outline could not be used (too small, or off the page).
                 UINotificationFeedbackGenerator().notificationOccurred(.warning)
             }
         }
@@ -2882,6 +2939,8 @@ final class CanvasViewController: UIViewController {
         patternZone.canvasSize = SIMD2<Float>(Float(r.latestDocument.canvasSize.width),
                                               Float(r.latestDocument.canvasSize.height))
         patternZone.tile = t.rect
+        patternZone.mode = t.mode
+        patternZone.count = t.count
         patternZone.isHidden = false
         patternBar.show(mode: t.mode, count: t.count)
         patternBar.isHidden = false
@@ -2947,6 +3006,19 @@ final class CanvasViewController: UIViewController {
         guard var s = currentStack else { return }
         s.guides = guides
         library.writeStack(s)
+    }
+
+    /// A guide's marker on its ruler was tapped: remove the guide, once
+    /// confirmed.
+    private func askToRemoveGuide(_ i: Int) {
+        let alert = UIAlertController(title: "Remove Guide?", message: nil, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in
+            self?.pageRulers.endAsking()
+        })
+        alert.addAction(UIAlertAction(title: "Remove", style: .destructive) { [weak self] _ in
+            self?.pageRulers.removeGuide(at: i)
+        })
+        present(alert, animated: true)
     }
 
     /// The sidebar's Guides: the rulers and guides show or hide (the page
