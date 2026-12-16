@@ -433,6 +433,13 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
     var onTear: (() -> Void)?
     /// Fill was pressed: the selection's outline filled with ink.
     var onFill: (() -> Void)?
+    /// Flip Horizontal (false) or Flip Vertical (true) was pressed.
+    var onFlip: ((Bool) -> Void)?
+    /// Invert Selection was pressed: the rest of the layer is selected
+    /// instead.
+    var onInvert: (() -> Void)?
+    /// Copy to New Layer (false) or Cut to New Layer (true) was chosen.
+    var onNewLayer: ((Bool) -> Void)?
     /// Create Guide (or, for a guide being moved, Done) was pressed, or,
     /// for a guide, the canvas outside the frame was tapped.
     var onGuide: (() -> Void)?
@@ -467,6 +474,15 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
     private let fillButton = PieceOverlay.iconButton(nil, label: "Fill",
                                                       image: UIImage(named: "fill-bucket")?.withRenderingMode(.alwaysTemplate))
     private let guideButton = PieceOverlay.iconButton(nil, label: "Create Guide", image: PieceOverlay.dashedGridIcon())
+    // (SF Symbols 6 names first, then the names before it.)
+    private let flipHButton = PieceOverlay.iconButton(nil, label: "Flip Horizontal", image: PieceOverlay.symbol([
+        "arrow.trianglehead.left.and.right.righttriangle.left.righttriangle.right",
+        "arrow.left.and.right.righttriangle.left.righttriangle.right", "arrow.left.and.right"]))
+    private let flipVButton = PieceOverlay.iconButton(nil, label: "Flip Vertical", image: PieceOverlay.symbol([
+        "arrow.trianglehead.up.and.down.righttriangle.up.righttriangle.down",
+        "arrow.up.and.down.righttriangle.up.righttriangle.down", "arrow.up.and.down"]))
+    private let invertButton = PieceOverlay.iconButton(nil, label: "Invert Selection", image: PieceOverlay.invertIcon())
+    private let newLayerButton = PieceOverlay.iconButton("square.stack.3d.up", label: "To New Layer")
     private let removeButton = PieceOverlay.iconButton("trash", label: "Remove")
     private let placeButton = PieceOverlay.iconButton("checkmark", label: "Place", filled: true)
     private let editTextButton = PieceOverlay.iconButton("character.cursor.ibeam", label: "Edit Text")
@@ -645,6 +661,18 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         removeButton.addAction(UIAction { [weak self] _ in self?.onRemove?() }, for: .touchUpInside)
         tearButton.addAction(UIAction { [weak self] _ in self?.onTear?() }, for: .touchUpInside)
         fillButton.addAction(UIAction { [weak self] _ in self?.onFill?() }, for: .touchUpInside)
+        flipHButton.addAction(UIAction { [weak self] _ in self?.onFlip?(false) }, for: .touchUpInside)
+        flipVButton.addAction(UIAction { [weak self] _ in self?.onFlip?(true) }, for: .touchUpInside)
+        invertButton.addAction(UIAction { [weak self] _ in self?.onInvert?() }, for: .touchUpInside)
+        newLayerButton.showsMenuAsPrimaryAction = true
+        newLayerButton.menu = UIMenu(children: [
+            UIAction(title: "Copy to New Layer", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+                self?.onNewLayer?(false)
+            },
+            UIAction(title: "Cut to New Layer", image: UIImage(systemName: "scissors")) { [weak self] _ in
+                self?.onNewLayer?(true)
+            },
+        ])
         editTextButton.addAction(UIAction { [weak self] _ in self?.onEditText?() }, for: .touchUpInside)
         buildTray()
         buildPanel()
@@ -657,6 +685,47 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
     private var viewScale: CGFloat { (superview ?? self).contentScaleFactor }
 
     // MARK: The tray
+
+    /// A closed outline's edges, but for those it runs along both ways (the
+    /// seam an inverted selection's outline has, from the page's corner to
+    /// the shape inside it).
+    static func addOutline(_ points: [SIMD2<Float>], to path: CGMutablePath, _ view: (SIMD2<Float>) -> CGPoint) {
+        let n = points.count
+        guard n >= 2 else { return }
+        func key(_ a: SIMD2<Float>, _ b: SIMD2<Float>) -> [Int] {
+            [Int((a.x * 100).rounded()), Int((a.y * 100).rounded()), Int((b.x * 100).rounded()), Int((b.y * 100).rounded())]
+        }
+        var edges = Set<[Int]>()
+        for i in 0..<n { edges.insert(key(points[i], points[(i + 1) % n])) }
+        var open = false
+        for i in 0..<n {
+            let a = points[i], b = points[(i + 1) % n]
+            if a == b || edges.contains(key(b, a)) { open = false; continue }
+            if !open { path.move(to: view(a)) }
+            path.addLine(to: view(b))
+            open = true
+        }
+    }
+
+    /// The first of `names` this system has, as the tray's symbols are drawn.
+    private static func symbol(_ names: [String]) -> UIImage? {
+        let c = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
+        for n in names { if let i = UIImage(systemName: n, withConfiguration: c) { return i } }
+        return nil
+    }
+
+    /// Invert Selection's icon: a sheet with a round hole, everything but
+    /// the shape.
+    private static func invertIcon() -> UIImage {
+        let image = UIGraphicsImageRenderer(size: iconSize).image { _ in
+            UIColor.black.setFill()
+            let sheet = UIBezierPath(roundedRect: CGRect(x: 3, y: 4, width: 18, height: 16), cornerRadius: 2.5)
+            sheet.append(UIBezierPath(ovalIn: CGRect(x: 7, y: 7, width: 10, height: 10)))
+            sheet.usesEvenOddFillRule = true
+            sheet.fill()
+        }
+        return image.withRenderingMode(.alwaysTemplate)
+    }
 
     private static func iconButton(_ symbol: String?, label: String, image: UIImage? = nil,
                                    filled: Bool = false) -> UIButton {
@@ -770,8 +839,8 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         handleArea.addSubview(grabber)
         // Remove at the far left and Cancel and Place at the far right,
         // each set off by a divider.
-        for v in [removeButton, leftDivider, copyButton, cutButton, tearButton, fillButton, guideButton, editTextButton,
-                  rightDivider, cancelButton, placeButton] {
+        for v in [removeButton, leftDivider, copyButton, cutButton, newLayerButton, tearButton, flipHButton, flipVButton,
+                  invertButton, fillButton, guideButton, editTextButton, rightDivider, cancelButton, placeButton] {
             bar.addArrangedSubview(v)
         }
         bar.setCustomSpacing(10, after: removeButton)
@@ -780,7 +849,7 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         bar.setCustomSpacing(10, after: editTextButton)
         bar.setCustomSpacing(10, after: rightDivider)
         bar.axis = .horizontal
-        bar.spacing = 6
+        bar.spacing = 4
         bar.alignment = .center
         bar.translatesAutoresizingMaskIntoConstraints = false
         tray.contentView.addSubview(handleArea)
@@ -1237,6 +1306,16 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         removeButton.isHidden = !cut && !guide
         leftDivider.isHidden = removeButton.isHidden
         fillButton.isHidden = !cut || guide
+        // Flips for anything but a layer; Invert and To New Layer for a
+        // selection.
+        flipHButton.isHidden = layer
+        flipVButton.isHidden = layer
+        invertButton.isHidden = !cut || guide
+        newLayerButton.isHidden = !cut || guide
+        flipHButton.isEnabled = !tearing && !empty
+        flipVButton.isEnabled = !tearing && !empty
+        invertButton.isEnabled = !tearing && !empty
+        newLayerButton.isEnabled = !tearing && !empty
         copyButton.isEnabled = !copied && !tearing && !empty
         removeButton.isEnabled = !tearing && !empty
         guideButton.isEnabled = !tearing && !empty
@@ -1375,8 +1454,7 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         if emptySelection {
             let lasso = CGMutablePath()
             if let r = renderer, let points = r.pieceOutline(), points.count >= 3 {
-                lasso.addLines(between: points.map { r.viewPoint(fromCanvasPoint: $0, scale: viewScale) })
-                lasso.closeSubpath()
+                Self.addOutline(points, to: lasso) { r.viewPoint(fromCanvasPoint: $0, scale: self.viewScale) }
             }
             frameLayer.path = lasso
             frameShade.path = lasso
@@ -1742,9 +1820,7 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
 
     /// Where the frame's middle (the crop's) lands at `pose` (canvas pixels).
     private func boxCenter(_ pose: Renderer.PiecePose) -> SIMD2<Float> {
-        let b = renderer?.pieceBoxShift ?? .zero
-        let c = cos(pose.rotation) * pose.scale, s = sin(pose.rotation) * pose.scale
-        return pose.center + SIMD2<Float>(c * b.x - s * b.y, s * b.x + c * b.y)
+        pose.apply(renderer?.pieceBoxShift ?? .zero)
     }
 
     /// `pose` moved so the frame's middle lands at `m`.
@@ -1897,12 +1973,14 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
 
 /// The guide's menu: a button at the guide's top right corner and, when it
 /// is tapped, a panel with the guide's tint (none, or a hue), its opacity,
-/// Edit Guide and Release Guide. Everywhere else, touches go through to the
+/// Edit Guide, Delete Guide and Release Guide. Everywhere else, touches go through to the
 /// canvas, which is drawn on as usual under the guide.
 final class GuideOverlay: UIView {
     weak var renderer: Renderer?
     var onEdit: (() -> Void)?
     var onRelease: (() -> Void)?
+    /// Delete Guide was pressed (the app asks first).
+    var onDelete: (() -> Void)?
 
     private let menuButton = UIButton(type: .system)
     private let panel = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
@@ -1973,11 +2051,24 @@ final class GuideOverlay: UIView {
         let releaseButton = UIButton(configuration: release)
         releaseButton.addAction(UIAction { [weak self] _ in self?.closePanel(); self?.onRelease?() },
                                 for: .touchUpInside)
-        let buttons = UIStackView(arrangedSubviews: [editButton, releaseButton])
+        var delete = UIButton.Configuration.gray()
+        delete.title = "Delete Guide"
+        delete.cornerStyle = .capsule
+        delete.baseForegroundColor = .systemRed
+        let deleteButton = UIButton(configuration: delete)
+        deleteButton.addAction(UIAction { [weak self] _ in self?.closePanel(); self?.onDelete?() },
+                               for: .touchUpInside)
+        let buttons = UIStackView(arrangedSubviews: [deleteButton, releaseButton])
         buttons.spacing = 12
         buttons.distribution = .fillEqually
+        // What each does with the marks.
+        let note = UILabel()
+        note.text = "Release puts the guide on the page where it is. Delete removes it and leaves nothing behind."
+        note.font = .preferredFont(forTextStyle: .footnote)
+        note.textColor = .secondaryLabel
+        note.numberOfLines = 0
 
-        let column = UIStackView(arrangedSubviews: [tintRow, opacityRow, buttons])
+        let column = UIStackView(arrangedSubviews: [tintRow, opacityRow, editButton, buttons, note])
         column.axis = .vertical
         column.spacing = 12
         column.translatesAutoresizingMaskIntoConstraints = false

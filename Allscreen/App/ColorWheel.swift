@@ -98,7 +98,11 @@ final class GroupColorViewController: UIViewController {
             for p in source.palettes { content.addArrangedSubview(chipRows(Palettes.colors(p), perRow: 8)) }
         }
 
-        let scroll = UIScrollView()
+        // It scrolls from its gray background only: a touch on the wheel,
+        // a swatch or the colours compared is theirs alone.
+        let scroll = BackgroundScrollView()
+        scroll.owned = [wheel, compare]
+        scroll.delaysContentTouches = false
         scroll.alwaysBounceVertical = true
         scroll.translatesAutoresizingMaskIntoConstraints = false
         content.translatesAutoresizingMaskIntoConstraints = false
@@ -414,4 +418,27 @@ private final class Knob: UIView {
         rim.lineWidth = 1
         rim.stroke()
     }
+}
+
+/// A scroll view that scrolls only when the drag starts on its background:
+/// not on a control (the wheel, a swatch, a button) or a view in `owned`.
+final class BackgroundScrollView: UIScrollView {
+    var owned: [UIView] = []
+
+    override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        guard g === panGestureRecognizer else { return super.gestureRecognizerShouldBegin(g) }
+        // Where the drag began.
+        let now = panGestureRecognizer.location(in: self)
+        let moved = panGestureRecognizer.translation(in: self)
+        let start = CGPoint(x: now.x - moved.x, y: now.y - moved.y)
+        var v = hitTest(start, with: nil)
+        while let view = v, view !== self {
+            if view is UIControl || owned.contains(where: { $0 === view }) { return false }
+            v = view.superview
+        }
+        return super.gestureRecognizerShouldBegin(g)
+    }
+
+    // A control's touch is never taken back for a scroll.
+    override func touchesShouldCancel(in view: UIView) -> Bool { false }
 }

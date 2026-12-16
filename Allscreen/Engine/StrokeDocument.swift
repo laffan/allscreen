@@ -113,14 +113,18 @@ public struct Placement: Equatable {
     /// ink dries). False for what older versions recorded, which dried
     /// everything first; their drawings redraw that way.
     public var keepsPaintWet: Bool
+    /// Flipped: mirrored left to right on its own axes before it is scaled
+    /// and turned (file version 17, written as a negative scale).
+    public var mirrored: Bool
 
     public init(center: SIMD2<Float>, scale: Float, rotation: Float, style: PieceStyle = PieceStyle(),
-                keepsPaintWet: Bool = true) {
+                keepsPaintWet: Bool = true, mirrored: Bool = false) {
         self.center = center
         self.scale = scale
         self.rotation = rotation
         self.style = style
         self.keepsPaintWet = keepsPaintWet
+        self.mirrored = mirrored
     }
 }
 
@@ -901,6 +905,36 @@ public final class StrokeDocument {
                                  paperOrigin: paperOrigin + origin,
                                  density: density * Float(longEdge) / fullLong)
         doc.dryTime = dryTime
+        copyEvents(into: doc, origin: origin, size: cropSize, onlyInside: onlyInside)
+        doc.resetUndoToEnd()
+        return doc
+    }
+
+    /// Crop (a project's): this drawing showing only the region at
+    /// `origin`, `size` (reference pixels) of its page, at its own scale
+    /// on the same paper (nothing is magnified), every stroke redrawn
+    /// whole. It keeps its id, name and time; a pattern's tile moves with
+    /// the page.
+    public func trimmed(origin: SIMD2<Float>, size cropSize: SIMD2<Float>) -> StrokeDocument {
+        let doc = StrokeDocument(name: name, size: cropSize, scale: scale, surface: surface,
+                                 paperOrigin: paperOrigin + origin, density: density)
+        doc.id = id
+        doc.dryTime = dryTime
+        doc.elapsed = elapsed
+        if var p = pattern {
+            p.tile.x -= origin.x
+            p.tile.y -= origin.y
+            doc.pattern = p
+        }
+        copyEvents(into: doc, origin: origin, size: cropSize, onlyInside: false)
+        doc.resetUndoToEnd()
+        return doc
+    }
+
+    /// This drawing's events into `doc`, moved so `origin` is its page's
+    /// top left (see cropped).
+    private func copyEvents(into doc: StrokeDocument, origin: SIMD2<Float>, size cropSize: SIMD2<Float>,
+                            onlyInside: Bool) {
         // How far later moves carry each event's marks: a stroke moved into
         // the region counts as near it.
         var later = [SIMD2<Float>](repeating: SIMD2<Float>(0, 0), count: events.count)
@@ -953,8 +987,6 @@ public final class StrokeDocument {
                 doc.append(.stamp(print, time: time), undoable: false)
             }
         }
-        doc.resetUndoToEnd()
-        return doc
     }
 
     /// The stretches of `stroke` within reach of a region: runs of samples
@@ -1039,7 +1071,9 @@ extension StrokeDocument {
     // versions before tearing still open it.
     // 16: a pattern layer (Allscreen): after the header's elapsed time, 1
     // and its repeat, copies and tile (x, y, width, height), or 0.
-    private static let fileVersion: UInt32 = 16
+    // 17: a placement may be flipped (Placement.mirrored): its scale is
+    // written negative.
+    private static let fileVersion: UInt32 = 17
 
     public enum FileError: Error { case notADocument, newerVersion, damaged }
 
@@ -1098,7 +1132,13 @@ extension StrokeDocument {
             default: return false
             }
         }
-        let version: UInt32 = pattern != nil ? 16 : jittered ? 15 : stamped ? 13 : graded ? 12 : faded ? 11 : shaped ? 10 : wet || overlapping ? 9 : styled ? 8 : torn ? 7 : 5
+        let mirrored = events.contains { e in
+            switch e {
+            case .image(_, let at, _, _), .lift(_, let at, _, _, _): return at.mirrored
+            default: return false
+            }
+        }
+        let version: UInt32 = mirrored ? 17 : pattern != nil ? 16 : jittered ? 15 : stamped ? 13 : graded ? 12 : faded ? 11 : shaped ? 10 : wet || overlapping ? 9 : styled ? 8 : torn ? 7 : 5
         func writeSurface(_ k: Int) {
             w.i32(Int32(truncatingIfNeeded: k))
             if version >= 11 { w.u8(UInt8(truncatingIfNeeded: (k >> 32) & 0xFF)) }
@@ -1280,7 +1320,7 @@ extension StrokeDocument {
                 doc.append(.move(offset: offset, time: try r.f64()), undoable: false)
             case 5, 8, 10, 12:
                 guard tag < 12 || version >= 9 else { throw FileError.damaged }
-                var at = try readPlacement(&r)
+                var at = try readPlacement(&r, mirrorable: version >= 17)
                 if tag >= 10 { at.style = try readStyle(&r) }
                 at.keepsPaintWet = tag == 12
                 let width = Int(try r.u32()), height = Int(try r.u32())
@@ -1296,7 +1336,7 @@ extension StrokeDocument {
                     guard let m = LiftMode(rawValue: try r.u8()) else { throw FileError.damaged }
                     mode = m
                 }
-                var to = try readPlacement(&r)
+                var to = try readPlacement(&r, mirrorable: version >= 17)
                 if tag >= 11 { to.style = try readStyle(&r) }
                 to.keepsPaintWet = tag == 13
                 let n = Int(try r.u32())
@@ -1342,7 +1382,7 @@ extension StrokeDocument {
 
 extension StrokeDocument {
     fileprivate static func write(_ p: Placement, to w: inout ByteWriter) {
-        w.f32(p.center.x); w.f32(p.center.y); w.f32(p.scale); w.f32(p.rotation)
+        w.f32(p.center.x); w.f32(p.center.y); w.f32(p.mirrored ? -p.scale : p.scale); w.f32(p.rotation)
     }
 
     /// The hue (f32), the tint (4 f32), then a u8: 1 when a grid follows
@@ -1476,8 +1516,13 @@ extension StrokeDocument {
         return tears
     }
 
-    fileprivate static func readPlacement(_ r: inout ByteReader) throws -> Placement {
-        let p = Placement(center: SIMD2<Float>(try r.f32(), try r.f32()), scale: try r.f32(), rotation: try r.f32())
+    /// `mirrorable` (version 17 on): a negative scale is a flipped one.
+    fileprivate static func readPlacement(_ r: inout ByteReader, mirrorable: Bool) throws -> Placement {
+        var p = Placement(center: SIMD2<Float>(try r.f32(), try r.f32()), scale: try r.f32(), rotation: try r.f32())
+        if mirrorable && p.scale < 0 {
+            p.scale = -p.scale
+            p.mirrored = true
+        }
         guard p.center.x.isFinite, p.center.y.isFinite, p.scale.isFinite, p.scale > 0, p.rotation.isFinite else {
             throw FileError.damaged
         }

@@ -366,6 +366,9 @@ final class CanvasViewController: UIViewController {
         pieceOverlay.onRemove = { [weak self] in self?.removePiece() }
         pieceOverlay.onTear = { [weak self] in self?.toggleTearing() }
         pieceOverlay.onFill = { [weak self] in self?.fillSelection() }
+        pieceOverlay.onFlip = { [weak self] vertical in self?.flipPiece(vertical: vertical) }
+        pieceOverlay.onInvert = { [weak self] in self?.invertSelection() }
+        pieceOverlay.onNewLayer = { [weak self] cut in self?.pieceToNewLayer(cut: cut) }
         pieceOverlay.onGuide = { [weak self] in self?.createGuide() }
         pieceOverlay.onUndo = { [weak self] in self?.undoTapped() }
         pieceOverlay.onRedo = { [weak self] in self?.redoTapped() }
@@ -374,7 +377,12 @@ final class CanvasViewController: UIViewController {
         guideOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         guideOverlay.onEdit = { [weak self] in self?.editGuide() }
         guideOverlay.onRelease = { [weak self] in self?.renderer?.releaseGuide() }
-        r.onGuideChanged = { [weak self] in self?.guideOverlay.refresh() }
+        guideOverlay.onDelete = { [weak self] in self?.deleteGuide() }
+        r.onGuideChanged = { [weak self] in
+            self?.guideOverlay.refresh()
+            // A guide kept while the app was away is out of date now.
+            self?.dropKeptGuide()
+        }
         r.onPatternChanged = { [weak self] in self?.updatePatternControls() }
         r.onViewChanged = { [weak self] in
             if Thread.isMainThread {
@@ -609,6 +617,11 @@ final class CanvasViewController: UIViewController {
         sizeLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
         sizeLabel.textColor = .secondaryLabel
         sizeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // Tapped: Crop.
+        sizeLabel.isUserInteractionEnabled = true
+        sizeLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(sizeTapped)))
+        sizeLabel.accessibilityTraits = .button
+        sizeLabel.accessibilityHint = "Crops the page"
 
         let topRow = LayoutReportingView(frame: .zero)
         topRowView = topRow
@@ -2055,7 +2068,7 @@ final class CanvasViewController: UIViewController {
                                scale: CGFloat) {
         guard let r = renderer, !opening, editsEnabled, let s = currentStack else { return }
         finishPlacing(apply: true)
-        autosave(force: true)
+        autosave(force: true, leaving: true)
         let open = r.latestDocument
         let size = open.size, docScale = open.scale
         let name = Self.unusedName("Image", in: s)
@@ -2366,7 +2379,7 @@ final class CanvasViewController: UIViewController {
         }
         // A layer of its own over the open one, which is kept as ink to
         // show under it at once.
-        autosave(force: true)
+        autosave(force: true, leaving: true)
         let open = r.latestDocument
         let size = open.size, scale = open.scale
         keepOpenLayerInk()
@@ -2525,8 +2538,7 @@ final class CanvasViewController: UIViewController {
     private func removePiece() {
         guard let r = renderer, placing else { return }
         if r.pieceIsGuide {
-            let alert = UIAlertController(title: "Delete Guide?",
-                                          message: "The guide goes without being placed on the drawing.",
+            let alert = UIAlertController(title: "Delete Guide?", message: Self.deleteGuideMessage,
                                           preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
             alert.addAction(UIAlertAction(title: "Delete", style: .destructive) { [weak self] _ in
@@ -2539,6 +2551,288 @@ final class CanvasViewController: UIViewController {
         }
         r.removePiece()
         pieceEnded()
+    }
+
+    private static let deleteGuideMessage =
+        "The guide goes without being placed on the drawing. Marks made into it stay off the page (Undo brings them back)."
+
+    /// Delete Guide (the guide's menu), once confirmed: the guide goes and
+    /// nothing is placed.
+    private func deleteGuide() {
+        guard let r = renderer, r.hasGuide else { return }
+        let alert = UIAlertController(title: "Delete Guide?", message: Self.deleteGuideMessage, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Delete", style: .destructive) { [weak self] _ in
+            self?.renderer?.dropGuide()
+        })
+        present(alert, animated: true)
+    }
+
+    /// Flip Horizontal or Flip Vertical: the floating piece is flipped as
+    /// it is seen, about its frame's middle.
+    private func flipPiece(vertical: Bool) {
+        guard let r = renderer, placing, !r.isTearing else { return }
+        r.flipPiece(vertical: vertical)
+        pieceOverlay.refresh()
+    }
+
+    /// Invert Selection: what was selected is put down where it is, and the
+    /// rest of the layer is selected instead (an outline round the page
+    /// with the shape cut out of it, joined by a seam that has no width).
+    /// Selecting nothing leaves an empty selection, to fill.
+    private func invertSelection() {
+        guard let r = renderer, placing, !r.isTearing, !r.pieceIsEmpty, let outline = r.pieceOutline(),
+              outline.count >= 3 else { return }
+        let page = SIMD2<Float>(Float(r.canvasWidth), Float(r.canvasHeight))
+        let inverted = Self.inverted(outline, page: page)
+        finishPlacing(apply: true)
+        r.beginLift(canvasOutline: inverted, keepsEmpty: true) { [weak self] found in
+            guard let self = self, found, !self.placing else { return }
+            self.startPlacing()
+        }
+    }
+
+    /// The outline of everything on a page (canvas pixels) but what
+    /// `outline` closes round, for a fill with the nonzero rule: a frame a
+    /// little past the page and the outline, run the other way round, joined
+    /// to it from the frame's corner and back. The inverse of an outline
+    /// made this way is the outline inside it. Where a lasso crosses
+    /// itself, a part it runs round the other way stays selected.
+    static func inverted(_ outline: [SIMD2<Float>], page: SIMD2<Float>) -> [SIMD2<Float>] {
+        if let inner = keyholeInside(outline, page: page) { return inner }
+        var pts: [SIMD2<Float>] = []
+        for q in outline where pts.last.map({ simd_distance($0, q) > 1e-3 }) ?? true { pts.append(q) }
+        if pts.count > 1, let a = pts.first, let b = pts.last, simd_distance(a, b) <= 1e-3 { pts.removeLast() }
+        guard pts.count >= 3 else { return outline }
+        var lo = SIMD2<Float>(0, 0), hi = page
+        for q in pts {
+            lo = pointwiseMin(lo, q)
+            hi = pointwiseMax(hi, q)
+        }
+        lo -= SIMD2<Float>(2, 2)
+        hi += SIMD2<Float>(2, 2)
+        // The frame runs with positive area (a.x * b.y - b.x * a.y summed);
+        // the shape inside, negative.
+        var area: Float = 0
+        for i in pts.indices {
+            let a = pts[i], b = pts[(i + 1) % pts.count]
+            area += a.x * b.y - b.x * a.y
+        }
+        if area > 0 { pts.reverse() }
+        let corner = lo
+        let start = pts.indices.min { simd_distance_squared(pts[$0], corner) < simd_distance_squared(pts[$1], corner) } ?? 0
+        let ring = Array(pts[start...] + pts[..<start])
+        return [corner, SIMD2(hi.x, lo.y), hi, SIMD2(lo.x, hi.y), corner] + ring + [ring[0]]
+    }
+
+    /// The shape inside an outline `inverted` made (its frame still square
+    /// to the page and round all of it), run its own way round again; nil
+    /// for any other.
+    private static func keyholeInside(_ o: [SIMD2<Float>], page: SIMD2<Float>) -> [SIMD2<Float>]? {
+        guard o.count >= 9 else { return nil }
+        func same(_ a: SIMD2<Float>, _ b: SIMD2<Float>) -> Bool { simd_distance(a, b) < 0.01 }
+        let lo = o[0], hi = o[2]
+        guard same(o[4], lo), same(o[1], SIMD2(hi.x, lo.y)), same(o[3], SIMD2(lo.x, hi.y)),
+              lo.x <= 0, lo.y <= 0, hi.x >= page.x, hi.y >= page.y, same(o[5], o[o.count - 1]) else { return nil }
+        return Array(o[5..<(o.count - 1)].reversed())
+    }
+
+    /// Copy to New Layer or Cut to New Layer: the selected marks as they
+    /// float (torn and recoloured, without their copies) go onto a new
+    /// layer just above this one, where they lie, as a placed picture.
+    /// Copy leaves them here as they were; Cut takes them off this layer
+    /// (one step Undo takes back here). The new layer opens.
+    private func pieceToNewLayer(cut: Bool) {
+        guard let r = renderer, placing, !r.isTearing, r.pieceIsCut, !r.pieceIsGuide, !r.pieceIsEmpty, !opening,
+              currentStack != nil else { return }
+        pieceOverlay.isUserInteractionEnabled = false
+        r.pieceForNewLayer(cut: cut) { [weak self] made in
+            guard let self = self else { return }
+            self.pieceOverlay.isUserInteractionEnabled = true
+            guard let made = made else {
+                self.showMessage(cut ? "Can't Cut to New Layer" : "Can't Copy to New Layer",
+                                 "A picture of these marks could not be made.")
+                return
+            }
+            self.pieceEnded()
+            self.addLayerAboveOpen(holding: made)
+        }
+    }
+
+    /// A new drawing layer just above the open one (in its group), holding
+    /// a picture placed where `made` says, opened.
+    private func addLayerAboveOpen(holding made: (image: PlacedImage, at: Placement)) {
+        guard let r = renderer, !opening, currentStack != nil else { return }
+        autosave(force: true, leaving: true)
+        let open = r.latestDocument
+        keepOpenLayerInk()
+        guard let stack = currentStack else { return }
+        let name = Self.unusedName("Layer", in: stack)
+        let doc = r.newDocument(scale: open.scale, name: name, size: open.size) { doc in
+            doc.recordImage(made.image, at: made.at, time: 0)
+        }
+        let slot = stack.slot(of: open.id) ?? LayerSlot(folder: stack.groups.first?.id, index: 0)
+        library.addLayer(doc, to: stack.id, at: slot)
+        savedAt[doc.id] = doc.modified
+        afterLoad()
+    }
+
+    // MARK: Crop
+
+    private var cropOverlay: CropOverlayView?
+
+    @objc private func sizeTapped() { startCrop() }
+
+    /// The page in the canvas view's points, as it is shown now.
+    private func pageOnScreen() -> CGRect? {
+        guard let r = renderer, let cv = canvasView else { return nil }
+        let scale = cv.contentScaleFactor
+        let c = r.latestDocument.canvasSize
+        let a = r.viewPoint(fromCanvasPoint: SIMD2<Float>(0, 0), scale: scale)
+        let b = r.viewPoint(fromCanvasPoint: SIMD2<Float>(Float(c.width), Float(c.height)), scale: scale)
+        return CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
+    }
+
+    /// Crop (the print size tapped): the whole page fitted and square to
+    /// the screen, with a box over it to cut the project to.
+    private func startCrop() {
+        guard let r = renderer, let cv = canvasView, cropOverlay == nil, editsEnabled, canvasShowing, !opening,
+              presentedViewController == nil, !r.isRedrawing, !r.hasPendingLoad, !cv.isDrawing,
+              let s = currentStack else { return }
+        if textEditor.isEditing { textEditor.done() }
+        finishPlacing(apply: true)
+        r.viewTurn = 0
+        r.resetView()
+        guard let page = pageOnScreen(), page.width > 1, page.height > 1 else { return }
+        let overlay = CropOverlayView(frame: cv.bounds, page: page,
+                                      pixels: CGSize(width: CGFloat(s.width), height: CGFloat(s.height)))
+        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        let dpi = s.resolution, units = s.printUnits
+        overlay.describe = { w, h in PrintSize.describe(width: w, height: h, dpi: dpi, units: units) }
+        overlay.pageNow = { [weak self] in self?.pageOnScreen() }
+        overlay.onCancel = { [weak self] in self?.endCrop() }
+        overlay.onCrop = { [weak self] crop in self?.confirmCrop(crop) }
+        overlay.onNew = { [weak self] crop in self?.cropProject(crop, asCopy: true) }
+        cv.addSubview(overlay)
+        cropOverlay = overlay
+        editsEnabled = false
+        for b in editButtons { b.isEnabled = false }
+    }
+
+    private func endCrop() {
+        guard let overlay = cropOverlay else { return }
+        overlay.removeFromSuperview()
+        cropOverlay = nil
+        editsEnabled = true
+        for b in editButtons { b.isEnabled = true }
+    }
+
+    /// Crop, in place: asked first, as it can't be undone.
+    private func confirmCrop(_ crop: DocumentLibrary.PageCrop) {
+        guard let s = currentStack else { return }
+        if crop.x == 0 && crop.y == 0 && crop.width == s.width && crop.height == s.height { endCrop(); return }
+        let size = PrintSize.describe(width: crop.width, height: crop.height, dpi: s.resolution, units: s.printUnits)
+        let alert = UIAlertController(title: "Crop to \(size)?",
+                                      message: "Every layer is cut to the box. This can't be undone; New Copy makes a "
+                                        + "cropped copy and keeps this project as it is.",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Crop", style: .destructive) { [weak self] _ in
+            self?.cropProject(crop, asCopy: false)
+        })
+        present(alert, animated: true)
+    }
+
+    /// Cuts the project (or, `asCopy`, a copy of it, which then opens) to
+    /// `crop`, project pixels. Everything is written first; the guide held
+    /// over the canvas is released onto the page.
+    private func cropProject(_ crop: DocumentLibrary.PageCrop, asCopy: Bool) {
+        endCrop()
+        guard let r = renderer, !opening, let s = currentStack else { return }
+        finishPlacing(apply: true)
+        r.releaseGuide()
+        autosave(force: true)
+        let project = s.id, open = r.latestDocument.id
+        let name = (library.entry(project)?.name ?? "Project") + " (Cropped)"
+        // Nothing else is written or opened meanwhile.
+        opening = true
+        showBusy(0, "Cropping")
+        let failed = { [weak self] in
+            guard let self = self else { return }
+            self.opening = false
+            self.showBusy(nil, "")
+            self.showMessage("Can't Crop", "A layer of this project could not be read.")
+        }
+        whenCanvasSaved { [weak self] in
+            guard let self = self else { return }
+            guard asCopy else {
+                self.library.cropProject(project, to: crop) { [weak self] ok in
+                    guard let self = self else { return }
+                    guard ok else { failed(); return }
+                    self.reopenCropped(open)
+                }
+                return
+            }
+            self.library.duplicateProject(project, name: name) { [weak self] copy in
+                guard let self = self, let copy = copy else { failed(); return }
+                self.library.cropProject(copy, to: crop) { [weak self] ok in
+                    guard let self = self else { return }
+                    guard ok else { failed(); return }
+                    self.opening = false
+                    self.showBusy(nil, "")
+                    self.afterOpen = { [weak self] in self?.applyLayers(thenThumbnail: true) }
+                    self.openDocument(copy)
+                }
+            }
+        }
+    }
+
+    /// The layer that was open, read again from its cropped drawing. What
+    /// the canvas holds is of the page before the crop: it is not written,
+    /// and no layer's ink kept from before is used.
+    private func reopenCropped(_ id: UUID) {
+        guard let r = renderer else { return }
+        savedAt[id] = .distantFuture
+        canvasSavedAt[id] = r.document.modified
+        canvasSavedWet.remove(id)
+        r.forgetLayerInks(keeping: [])
+        inkCache = nil
+        afterOpen = { [weak self] in self?.applyLayers(thenThumbnail: true) }
+        showBusy(0, "Opening")
+        readAndOpen(id)
+    }
+
+    // MARK: The guide kept while away
+
+    /// The drawing a guide was last kept beside (see appWillPause).
+    private var keptGuideOf: UUID?
+
+    /// The guide is written beside its drawing while the app is away, so
+    /// marks made into it are not lost if the app is ended there.
+    private func keepGuide() {
+        dropKeptGuide()
+        guard let r = renderer, let kept = r.keptGuide(), let data = try? PropertyListEncoder().encode(kept) else { return }
+        let id = r.document.id
+        guard library.contains(id) else { return }
+        keptGuideOf = id
+        library.writeKeptGuide(data, for: id)
+    }
+
+    private func dropKeptGuide() {
+        guard let id = keptGuideOf else { return }
+        keptGuideOf = nil
+        library.writeKeptGuide(nil, for: id)
+    }
+
+    /// A guide kept beside the drawing just opened (the app was ended
+    /// while away) is held over it again.
+    private func restoreKeptGuide() {
+        guard let r = renderer else { return }
+        let id = r.latestDocument.id
+        guard let data = library.keptGuide(for: id),
+              let kept = try? PropertyListDecoder().decode(Renderer.KeptGuide.self, from: data) else { return }
+        library.writeKeptGuide(nil, for: id)
+        r.restoreGuide(kept)
     }
 
     /// Place, or for the guide taken up to be moved, Release Guide.
@@ -2922,6 +3216,7 @@ final class CanvasViewController: UIViewController {
         showTextFrame()
         loadGuides()
         updatePatternControls()
+        restoreKeptGuide()
     }
 
     // MARK: - Pattern layers
@@ -3080,7 +3375,7 @@ final class CanvasViewController: UIViewController {
     private func showBrowser(animated: Bool) {
         endReorder()
         finishPlacing(apply: true)
-        autosave(force: true)
+        autosave(force: true, leaving: true)
         // The open layer's picture is brought up to date, for the grid's exports.
         refreshLayerPicture { [weak self] in self?.browser?.refresh() }
         let b: ProjectBrowserViewController
@@ -3158,7 +3453,7 @@ final class CanvasViewController: UIViewController {
     /// A copy of a project, with all its layers, beside it in the grid.
     private func duplicateProject(_ id: UUID) {
         guard renderer != nil, !opening, let name = library.entry(id)?.name else { return }
-        autosave(force: true)
+        autosave(force: true, leaving: true)
         browser?.setBusy("Duplicating")
         refreshLayerPicture { [weak self] in
             self?.whenCanvasSaved { [weak self] in
@@ -3189,7 +3484,7 @@ final class CanvasViewController: UIViewController {
         guard renderer != nil, !opening else { return }
         let id = layerToOpen(id)
         finishPlacing(apply: true)
-        autosave(force: true)
+        autosave(force: true, leaving: true)
         opening = true
         showBusy(0, "Opening")
         // The layer left is kept as ink, to show under or over the next at
@@ -3280,7 +3575,7 @@ final class CanvasViewController: UIViewController {
     private func createProject(_ spec: NewProjectViewController.Spec) {
         guard let r = renderer, !opening else { return }
         finishPlacing(apply: true)
-        autosave(force: true)
+        autosave(force: true, leaving: true)
         refreshLayerPicture { [weak self] in
             self?.whenCanvasSaved { [weak self] in
                 guard let self = self, !self.opening else { return }
@@ -3301,8 +3596,12 @@ final class CanvasViewController: UIViewController {
     /// Writes the open layer if it changed since it was last written.
     /// Skipped mid-stroke and while a layer opens or redraws (its canvas is
     /// not the layer yet). Only a project's layers are written (the empty
-    /// canvas behind the grid, with no project open, is not).
-    private func autosave(force: Bool = false) {
+    /// canvas behind the grid, with no project open, is not). `force`:
+    /// now, whatever is under way. `leaving`: another drawing is about to
+    /// be loaded, so the guide is released first and written with this one
+    /// (marks made into it are off the page until then).
+    private func autosave(force: Bool = false, leaving: Bool = false) {
+        if leaving, let r = renderer, r.hasGuide, !opening { r.releaseGuide() }
         saveToolSettings()
         guard let r = renderer, !opening, !r.isRedrawing, !r.hasPendingLoad else { return }
         if !force && canvasView?.isDrawing == true { return }
@@ -3371,6 +3670,7 @@ final class CanvasViewController: UIViewController {
     @objc private func appWillPause() {
         // A Shift let go while away isn't seen.
         TurnSnap.shiftHeld = false
+        keepGuide()
         autosave(force: true)
         library.flush()
         // The canvas is read back from the GPU first; finish in the background.
@@ -3858,9 +4158,6 @@ final class CanvasViewController: UIViewController {
         case .move(let id, let slot):
             s.move(id, to: slot)
             commitStack(s, relayer: true)
-        case .shiftGroup(let id, let up):
-            s.shift(id, up: up)
-            commitStack(s, relayer: true)
         case .delete(let id):
             deleteLayerRow(id, of: s)
         }
@@ -3891,7 +4188,7 @@ final class CanvasViewController: UIViewController {
     private func addLayer(in group: UUID?, pattern: Bool = false) {
         guard let r = renderer, !opening, let s = currentStack else { return }
         finishPlacing(apply: true)
-        autosave(force: true)
+        autosave(force: true, leaving: true)
         let open = r.latestDocument
         let size = open.size, scale = open.scale
         let name = Self.unusedName(pattern ? "Pattern" : "Layer", in: s)

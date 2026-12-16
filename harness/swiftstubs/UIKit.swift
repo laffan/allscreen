@@ -572,6 +572,7 @@ open class UIScrollView: UIView {
   open var keyboardDismissMode: KeyboardDismissMode = .none; open var contentInsetAdjustmentBehavior: ContentInsetAdjustmentBehavior = .automatic
   open var minimumZoomScale: CGFloat = 1; open var maximumZoomScale: CGFloat = 1; open var zoomScale: CGFloat = 1; open var delaysContentTouches = true; open var canCancelContentTouches = true
   open var isDragging: Bool { false }; open var isDecelerating: Bool { false }; open var isTracking: Bool { false }
+  open func touchesShouldCancel(in view: UIView) -> Bool { true }; open func touchesShouldBegin(_ touches: Set<UITouch>, with event: UIEvent?, in view: UIView) -> Bool { true }
   open var panGestureRecognizer: UIPanGestureRecognizer { UIPanGestureRecognizer(target: nil, action: nil) }
   open var contentLayoutGuide: UILayoutGuide { UILayoutGuide() }; open var frameLayoutGuide: UILayoutGuide { UILayoutGuide() }
   open func setContentOffset(_ p: CGPoint, animated: Bool) {}; open func scrollRectToVisible(_ r: CGRect, animated: Bool) {}; open func flashScrollIndicators() {}
@@ -908,6 +909,7 @@ open class UITableView: UIScrollView {
   open var dragInteractionEnabled = false; open var hasActiveDrag: Bool { false }; open var hasActiveDrop: Bool { false }
   open var style: Style { .plain }; open var rowHeight: CGFloat = 44; open var estimatedRowHeight: CGFloat = 44; open var sectionHeaderHeight: CGFloat = 0; open var sectionFooterHeight: CGFloat = 0
   open var sectionHeaderTopPadding: CGFloat = 0; open var separatorStyle: SeparatorStyle = .singleLine; open var separatorColor: UIColor?; open var separatorInset: UIEdgeInsets = .zero
+  open func rect(forSection s: Int) -> CGRect { .zero }; open func rectForHeader(inSection s: Int) -> CGRect { .zero }
   open var backgroundView: UIView?; open var tableHeaderView: UIView?; open var tableFooterView: UIView?; open var allowsSelection = true; open var allowsMultipleSelection = false
   open var allowsSelectionDuringEditing = false; open var allowsMultipleSelectionDuringEditing = false; open var remembersLastFocusedIndexPath = false
   open var isEditingTable: Bool { false }; open var cellLayoutMarginsFollowReadableWidth = false

@@ -50,3 +50,42 @@ j.scales = true
 j.scaleAmount = 0.2
 let sc = j.jitterReach(size: size)
 check(abs(sc - 10) < 1e-3, "sized 20% about the middle: a tenth of the width past the box")
+// A flipped placement (version 17): written as a negative scale, read back
+// as mirrored with its scale; a drawing with none keeps its older version.
+let flip = StrokeDocument(name: "f", size: SIMD2<Float>(400, 300), scale: 1, surface: 0)
+flip.recordLift(outline: [SIMD2(10, 10), SIMD2(60, 10), SIMD2(60, 50)],
+                to: Placement(center: SIMD2(100, 100), scale: 1.5, rotation: -0.4, mirrored: true), time: 1)
+flip.recordImage(PlacedImage(data: [1, 2, 3], width: 1, height: 1),
+                 at: Placement(center: SIMD2(50, 60), scale: 0.5, rotation: 0, mirrored: true), tears: [], time: 2)
+let flipData = flip.encoded()
+let flipVersion = flipData.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 4, as: UInt32.self) }
+check(flipVersion == 17, "a flipped placement is written as version 17")
+let flipBack = try StrokeDocument.decode(flipData)
+guard case .lift(_, let fl, _, _, _)? = flipBack.events.first,
+      case .image(_, let fi, _, _)? = flipBack.events.last else { check(false, "the flipped events come back"); exit(1) }
+check(fl.mirrored && fl.scale == 1.5 && abs(fl.rotation + 0.4) < 1e-6, "a flipped lift comes back flipped, its scale positive")
+check(fi.mirrored && fi.scale == 0.5, "a flipped image comes back flipped")
+let plainVersion = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 4, as: UInt32.self) }
+check(plainVersion == 15, "with nothing flipped, the version stays as it was (15 here)")
+// Crop (a project's): the drawing shows the region alone, at its own scale
+// and on the same paper, keeping its id; its marks and a pattern's tile move
+// by the region's corner.
+let page = StrokeDocument(name: "p", size: SIMD2<Float>(400, 300), scale: 2, surface: 0)
+page.pattern = PatternRepeat.starting(size: page.size)
+page.recordLift(outline: [SIMD2(110, 60), SIMD2(160, 60), SIMD2(160, 100)],
+                to: Placement(center: SIMD2(150, 90), scale: 1, rotation: 0), time: 1)
+page.recordImage(PlacedImage(data: [1, 2, 3], width: 1, height: 1),
+                 at: Placement(center: SIMD2(200, 150), scale: 0.5, rotation: 0), tears: [], time: 2)
+let cut = page.trimmed(origin: SIMD2<Float>(100, 50), size: SIMD2<Float>(200, 120))
+check(cut.id == page.id && cut.name == page.name, "a cropped drawing keeps its id and name")
+check(cut.scale == page.scale && cut.density == page.density, "same scale and paper density")
+check(cut.canvasSize.width == 400 && cut.canvasSize.height == 240, "its canvas is the region's pixels (200 x 120 at 2)")
+check(cut.paperOrigin == page.paperOrigin + SIMD2<Float>(100, 50), "the paper stays where it was under the marks")
+guard case .lift(let cutOutline, let cutTo, _, _, _)? = cut.events.first,
+      case .image(_, let cutAt, _, _)? = cut.events.last else { check(false, "the cropped events come"); exit(1) }
+check(cutOutline.first == SIMD2<Float>(10, 10) && cutTo.center == SIMD2<Float>(50, 40),
+      "a lift moves by the region's corner")
+check(cutAt.center == SIMD2<Float>(100, 100), "an image moves by the region's corner")
+let tile0 = page.pattern!.tile, tile1 = cut.pattern!.tile
+check(tile1 == SIMD4<Float>(tile0.x - 100, tile0.y - 50, tile0.z, tile0.w), "the pattern's tile moves with the page")
+check(cut.events.count == page.events.count, "every event is kept")

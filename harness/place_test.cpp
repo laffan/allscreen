@@ -232,6 +232,46 @@ void liftAndMove(const std::string& dir)
     check(finite, "no NaN where the piece lands");
 }
 
+// Flipped (Renderer.PiecePose.mirrored): the piece's x axis runs the other
+// way (pieceUniforms negates axisX), so the marks land mirrored left to right.
+void liftAndFlip(const std::string& dir)
+{
+    Engine e;
+    e.init(320, 140, CARNET_SURFACE_FLAT, 264.0f / 25.4f);
+    drawMarks(e);
+    std::vector<uint8_t> before, after;
+    e.composite(before);
+    Engine::PieceTex piece;
+    Tex4 mask = boxMask(140, 130);
+    e.liftPiece(mask, 2, 5, piece);
+    Engine::pieceMapping(piece, carnet::f2(2 + 70.0f + 170, 5 + 65.0f), 1, 0);
+    piece.P.axisX = -piece.P.axisX;
+    e.placePiece(piece);
+    e.composite(after);
+    save(e, dir, "place_flipped");
+    // Canvas x 188 + u shows what was at 125 - u (a pixel either way for
+    // where the pixel centres fall); unflipped it would be 18 + u.
+    auto against = [&](int shift, bool mirrored) {
+        double s = 0;
+        int n = 0;
+        for (int y = 18; y < 122; ++y)
+            for (int u = 0; u < 104; ++u) {
+                int x0 = mirrored ? 125 - u + shift : 18 + u;
+                for (int c = 0; c < 3; ++c) {
+                    s += std::abs(int(before[(size_t(y) * e.W + x0) * 3 + c]) -
+                                  int(after[(size_t(y) * e.W + 188 + u) * 3 + c]));
+                    ++n;
+                }
+            }
+        return s / n;
+    };
+    double best = std::min({against(-1, true), against(0, true), against(1, true)});
+    double straight = against(0, false);
+    std::printf("flipped: mean %.3f against the original mirrored, %.3f against it unflipped\n", best, straight);
+    check(best < 2.0, "flipped, the marks land as the original mirrored left to right");
+    check(straight > best * 3, "and not as the original unflipped");
+}
+
 void overOtherMarks(const std::string& dir)
 {
     Engine e;
@@ -711,6 +751,7 @@ int main(int argc, char** argv)
     std::string dir = argc > 1 ? argv[1] : "";
     liftAndPutBack(dir);
     liftAndMove(dir);
+    liftAndFlip(dir);
     liftAndCopy(dir);
     overOtherMarks(dir);
     pastedImage(dir);

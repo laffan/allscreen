@@ -22,7 +22,8 @@ A project is a layered drawing that maps onto a Photoshop file (see [Photoshop f
 The **Colour Groups** panel opens from the top bar, where Carnet's layers button was. It lists the groups, top first, and each group's layers.
 
 * A group is a top-level folder with one colour. It can hold any number of layers, and a project has at most five groups. Groups are shown by their colour alone, with no name; a Photoshop export still names them (Colour 1, Colour 2 …).
-* The colour dot at the right of a group's row opens the colour picker. The picker has a big colour wheel, recent colours, and the palettes under the wheel. At the top, a swatch split in two shows the original colour and the new one side by side.
+* A group's heading has a drag handle and an eye at the left, and a **+** menu (New Layer, New Pattern Layer) and the group's colour dot at the right. The handle sits over the layers' pictures, and the dots line up with the canvas's dot under the groups. Drag the handle to move the group up or down the list; a line shows where it will go. Hold the heading for **Delete Group**. A thin rule parts the groups; the open layer's highlight, the canvas row and the button share one corner radius, the thumbnails a smaller one inside it.
+* A colour dot opens the colour picker. The picker has a big colour wheel, recent colours, and the palettes under the wheel. At the top, a swatch split in two shows the original colour and the new one side by side. It scrolls only when the drag starts on its grey background: a touch on the wheel, a swatch or the compared colours is theirs alone.
 * Under the groups is the **canvas colour**, the paper the print is shown on. It goes into exports.
 * Rows can be dragged between groups, hidden, renamed and deleted. The row menu also has **Merge Down**: it draws the layer onto the drawing layer under it, at the canvas's resolution, then removes it. Undo on that layer takes the marks back off.
 
@@ -38,10 +39,12 @@ The sidebar holds the brush tools and the selection, stamp and text tools. Hold 
 | **Pencil** | Graphite with less paper grain than Carnet's, for cleaner screens. |
 | **Marker** | A poster marker's felt nib laying opaque ink. By default the nib's broad edge lies square across the stroke, so every line is the same width and starts and ends flat, with frayed, fibrous ends rather than a hard cut. The **Chisel** switch makes it a chisel nib instead: its broad edge lies across the way the Pencil leans, as a real one sits flat on the paper, so a line drawn across the edge is broad, one drawn along it thin, and every stroke starts and ends on the edge's slanted cut. Its **Age** setting is how dried out it is. A fresh marker lays a solid line whose edge follows the paper's fibres and wanders a little, with specks of paper along its edges and a small lip of ink where it lands. An old one streaks along the stroke, breaks at its rim and skips on the paper's tooth, more the faster it moves. A stroke drains the nib and a pause refills it. Ends landed or lifted on the move thin and streak. Held still, a fresh nib bleeds into the paper round its print; an old one stays streaked. |
 | **Oil** | Heavy paint that keeps its strokes, with no highlights or shadows, from a flat brush: its ends are square and ragged with its bristles, and lifted on the move it frays into streaks. |
-| **Cut** | Draw around marks to float them. Then move, turn, scale, repeat, tear, copy, remove, or **Fill** the outline with ink (the bucket). An outline round nothing stays up as an empty selection: only Fill and Cancel can be used on it, and the other tools are dimmed until it is filled. After Fill the selection stays up, holding the fill (and anything under it), ready to move, copy and the rest; tap outside it to put it down. Colour tools such as Tint are gone. |
+| **Cut** | Draw around marks to float them. Then move, turn, scale, repeat, tear, copy, remove, or **Fill** the outline with ink (the bucket). **Flip Horizontal** and **Flip Vertical** flip the selection as it is seen, about its frame's middle (a pasted image or a guide being moved flips too). **Invert Selection** puts the selection down where it is and selects the rest of the layer instead; inverting again gives the shape back. The layers button (**To New Layer**) has **Copy to New Layer** and **Cut to New Layer**: the marks as they float (torn and recoloured, without their repeats) go onto a new layer just above this one, where they lie, as a placed picture, and that layer opens; Cut also takes them off this layer (Undo there brings them back). An outline round nothing stays up as an empty selection: only Fill and Cancel can be used on it, and the other tools are dimmed until it is filled. After Fill the selection stays up, holding the fill (and anything under it), ready to move, copy and the rest; tap outside it to put it down. Colour tools such as Tint are gone. |
 | **Ruler** | Carnet's guides: ruler, circle, square and curve. |
 | **Stamp** | Carnet's stamps, printed clean: the stamp's shape laid flat at full ink, without the paper's grain, the pad's clouds or grit. |
 | **Text** | Tap to set text, or tap text to edit it. Once a text layer is set or opened, its frame shows: drag its handles to move, scale or turn it (the text is set again at the new size), or use Edit Text. Put down with Done or a tap off it; with another tool, a tap on the canvas brings the frame back. See below. |
+
+**Create Guide** (in the selection's tray) turns the selection into a guide: a tinted, see-through picture held over the canvas to draw against. Marks made into a guide come off the page, so the guide alone shows them (after Copy, the copy becomes the guide and the original stays). The guide's menu (its button at the top right corner) has its tint and opacity, **Edit Guide** (move, turn, scale or tear it), **Release Guide**, which puts it back on the page as marks where it is now, and **Delete Guide**, which removes it and leaves nothing behind (after a confirmation; Undo can bring the marks back, as taking them off the page was a step). A guide is not saved with the drawing. Switching layers or cropping releases it, and so does any other way of leaving the layer. If the app is ended while it is away, the guide is kept beside its layer and comes back when the layer opens.
 
 Carnet's sponge is not offered. The engine still has it, so a drawing with sponge strokes from before it was taken out redraws as it was.
 
@@ -50,6 +53,10 @@ Above the tools are four buttons:
 * **Zoom**: the page's zoom.
 * **Guides**: rulers along the top and left of the page, in the project's units (inches or centimetres). Drag from a ruler to make a guide across the page (dropped back on the ruler, or off the page, it isn't made). Each guide has a marker on the ruler it crosses: drag the marker along the ruler, or the guide itself with a finger, to move it; tap the marker to remove the guide, after a confirmation. A guide moved off the page stops at its edge. Guides are saved with the project and hide when the rulers do.
 * **Recent brushes**: the brushes used last.
+
+### Crop
+
+Tap the print size at the top right of the top bar to crop the page. The page is fitted, square to the screen, with a box round all of it. Drag inside the box to move it, or drag a corner or edge to size it. Its size shows above it, in the project's units and in pixels. **Crop** cuts this project to the box after a confirmation, as it can't be undone. **New Copy** makes a cropped copy and opens it, leaving this project as it is. Every layer shows only the part in the box, at the same resolution and on the same paper, and nothing is enlarged. Image and text layers, a pattern's tile and the ruler guides keep their place on the page; guides outside the box go. A radial pattern turns about the new page's middle.
 
 ### Image layers
 
@@ -123,11 +130,12 @@ Limits on Photoshop round trips:
 Projects are kept in Application Support/Drawings:
 * Each project has a `<id>.layers` file (JSON): its groups and layers, canvas colour, resolution and units.
 * Each layer is a drawing:
-  * `<id>.carnet`: the recorded strokes (the engine's format; from version 16, a pattern layer's tile and repeat too);
+  * `<id>.carnet`: the recorded strokes (the engine's format; from version 16, a pattern layer's tile and repeat too; version 17 is written only when a placement is flipped, as a negative scale);
   * `.json`: name and size;
   * `.jpg`: thumbnail;
   * `.canvas`: the canvas as it was left;
-  * `<id>.layer.png`: its picture, black with alpha as the ink.
+  * `<id>.layer.png`: its picture, black with alpha as the ink;
+  * `<id>.guide`: only while the app is away with a guide up (a property list: the guide's picture, place, tint and opacity).
 * An image layer also keeps `<id>.image`, its original picture.
 
 ## Build and run
@@ -155,5 +163,9 @@ These run on Linux or macOS from `harness/`:
 * Not yet built with Xcode or tried on a device. The stubs catch most errors, but not mistakes in Apple API signatures or runtime behaviour.
 * While text is being typed, a tap off it is Done, and the canvas can't be zoomed or slid. The keyboard can cover text set low on the page.
 * Films are anti-aliased in grey, not halftoned or thresholded.
+* Invert Selection selects with the nonzero rule: where a lasso crosses itself, a loop it runs the other way round is selected in both the selection and its inverse.
+* A guide kept while the app is away does not keep tears made on it after it became a guide.
+* Marks made into a guide are not in the drawing until the guide is released, so an export made while a guide is up leaves them out.
+* Crop redraws every layer from its strokes as it opens (the canvases kept beside them are dropped), so the first opening of each layer after a crop is slower.
 * Pattern layers: wet ink and paint flow only where they were drawn, so a pool that spreads across the tile's edge after the stroke does not carry on at the far edge, and can leave a slight seam. Undo takes back strokes, not a change of tile or repeat. Merge Down onto a pattern layer repeats what is merged (only its part inside the tile shows).
 * Carnet's engine notes in docs/ENGINE.md still describe features Allscreen hides (paper surfaces, colour mixing, the scratch paper).

@@ -35,6 +35,7 @@
 		B97125584EB61C4DD8BC5FFF /* PictureLayers.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1FB7844BFFAB09A191F3757 /* PictureLayers.swift */; };
 		30DEE494B3690E573158BB50 /* TextLayers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C2830209BA2FEF524E51307 /* TextLayers.swift */; };
 		42C868621509B0E389F44004 /* PageGuides.swift in Sources */ = {isa = PBXBuildFile; fileRef = 246103688A6931C208B50C49 /* PageGuides.swift */; };
+		9A4F893C55C59A7883E6DA5F /* CropOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B04DC01E7E2FA6D40ECF6CE0 /* CropOverlayView.swift */; };
 		C22ECCE3AE90F57BDFF51CF2 /* PatternLayers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81634890E75927C9C5F52773 /* PatternLayers.swift */; };
 		1945E0F213AF406C93699C85 /* TextEditing.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC2D027F29BB29B2BA0AEFF0 /* TextEditing.swift */; };
 		552C7DEDA34F638AA5A4F759 /* LayerInk.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22E439643B11B56B648FAD47 /* LayerInk.swift */; };
@@ -78,6 +79,7 @@
 		F1FB7844BFFAB09A191F3757 /* PictureLayers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PictureLayers.swift"; sourceTree = "<group>"; };
 		2C2830209BA2FEF524E51307 /* TextLayers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TextLayers.swift"; sourceTree = "<group>"; };
 		246103688A6931C208B50C49 /* PageGuides.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PageGuides.swift"; sourceTree = "<group>"; };
+		B04DC01E7E2FA6D40ECF6CE0 /* CropOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CropOverlayView.swift"; sourceTree = "<group>"; };
 		81634890E75927C9C5F52773 /* PatternLayers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PatternLayers.swift"; sourceTree = "<group>"; };
 		EC2D027F29BB29B2BA0AEFF0 /* TextEditing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TextEditing.swift"; sourceTree = "<group>"; };
 		22E439643B11B56B648FAD47 /* LayerInk.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LayerInk.swift"; sourceTree = "<group>"; };
@@ -146,6 +148,7 @@
 				F1FB7844BFFAB09A191F3757 /* PictureLayers.swift */,
 				2C2830209BA2FEF524E51307 /* TextLayers.swift */,
 				246103688A6931C208B50C49 /* PageGuides.swift */,
+				B04DC01E7E2FA6D40ECF6CE0 /* CropOverlayView.swift */,
 				81634890E75927C9C5F52773 /* PatternLayers.swift */,
 				EC2D027F29BB29B2BA0AEFF0 /* TextEditing.swift */,
 			);
@@ -280,6 +283,7 @@
 				B97125584EB61C4DD8BC5FFF /* PictureLayers.swift in Sources */,
 				30DEE494B3690E573158BB50 /* TextLayers.swift in Sources */,
 				42C868621509B0E389F44004 /* PageGuides.swift in Sources */,
+				9A4F893C55C59A7883E6DA5F /* CropOverlayView.swift in Sources */,
 				C22ECCE3AE90F57BDFF51CF2 /* PatternLayers.swift in Sources */,
 				1945E0F213AF406C93699C85 /* TextEditing.swift in Sources */,
 				552C7DEDA34F638AA5A4F759 /* LayerInk.swift in Sources */,

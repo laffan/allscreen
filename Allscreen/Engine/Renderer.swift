@@ -1411,6 +1411,31 @@ final class Renderer: NSObject, MTKViewDelegate {
         var center: SIMD2<Float>
         var scale: Float
         var rotation: Float
+        /// Mirrored left to right on its own axes, before it is scaled and
+        /// turned (a flip; see flipPiece).
+        var mirrored = false
+
+        /// A point on the piece's axes (piece pixels from its middle) on
+        /// the canvas.
+        func apply(_ q: SIMD2<Float>) -> SIMD2<Float> {
+            center + linear(q)
+        }
+
+        /// The same without the move: a step on the piece's axes as a step
+        /// on the canvas.
+        func linear(_ q: SIMD2<Float>) -> SIMD2<Float> {
+            let x = mirrored ? -q.x : q.x
+            let c = cos(rotation) * scale, s = sin(rotation) * scale
+            return SIMD2(c * x - s * q.y, s * x + c * q.y)
+        }
+
+        /// A step on the canvas as a step on the piece's axes (its pixels).
+        func local(_ v: SIMD2<Float>) -> SIMD2<Float> {
+            let c = cos(rotation), s = sin(rotation)
+            var l = SIMD2<Float>(c * v.x + s * v.y, -s * v.x + c * v.y) / max(scale, 1e-4)
+            if mirrored { l.x = -l.x }
+            return l
+        }
     }
 
     /// Marks cut out with the scissors, or a pasted image, floating over
@@ -1471,9 +1496,6 @@ final class Renderer: NSObject, MTKViewDelegate {
         /// or scaled: never placed on the canvas (the app keeps where it
         /// was left), never cropped, torn or repeated.
         var isLayer = false
-        /// A guide made from cut marks: a picture of marks still on the
-        /// page, so releasing it only takes it away.
-        var guideOfMarks = false
         /// Its colour change and repeats (the transform tools): shown while
         /// it floats and applied where it is placed.
         var style = PieceStyle()
@@ -1621,9 +1643,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// A pasted image or cut marks held over the canvas to work from: shown
     /// (tinted, at an opacity) but not part of the drawing, which goes on
     /// under it as usual, until it is released (placed on the page as an
-    /// image) or, taken up again with Edit Guide, cancelled. Cut marks
-    /// become a picture of themselves for it, and the marks stay where
-    /// they were. One at a time. Not saved with the drawing.
+    /// image where it is) or deleted (dropped, nothing placed). Cut marks
+    /// become a picture of themselves for it and come off the page (after
+    /// Copy, the copy does and the original stays). One at a time. Not
+    /// saved with the drawing: the app keeps it beside the drawing while it
+    /// is away (keptGuide, restoreGuide).
     private var guide: Piece? {
         didSet { needsPresent = true; onGuideChanged?() }
     }
@@ -1645,9 +1669,10 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     /// Create Guide: the floating piece becomes the guide (a guide already
-    /// there is released first). A pasted image is the guide as it is; cut
-    /// marks go back where they were and a picture of them, as they float
-    /// (torn, turned, scaled), becomes the guide. `completion` (main queue)
+    /// there is released first). A pasted image is the guide as it is; a
+    /// picture of cut marks, as they float (torn, turned, scaled), becomes
+    /// the guide and the marks come off the page (one step Undo takes back),
+    /// so the guide alone shows them until it is released or deleted. `completion` (main queue)
     /// says whether it was made; the piece is gone then either way but on
     /// failure.
     func makeGuide(completion: @escaping (Bool) -> Void) {
@@ -1681,11 +1706,10 @@ final class Renderer: NSObject, MTKViewDelegate {
             g.pose = p.pose
             g.ready = true
             g.isGuide = true
-            g.guideOfMarks = true
             self.edits.append(.pieceImage(g, image: made.texture))
-            // The marks go back as they were (a copy's original is back already).
-            self.piece = nil
-            self.edits.append(.pieceAbort(p))
+            // The marks come off the page, as Remove takes them (after
+            // Copy, the copy goes and the original stays).
+            self.takeOff(p)
             self.releaseGuide()
             self.guide = g
             completion(true)
@@ -1705,18 +1729,18 @@ final class Renderer: NSObject, MTKViewDelegate {
         return true
     }
 
-    /// Release Guide: a guide made from cut marks goes (the marks are
-    /// still on the page under it); a pasted image's guide is placed on the
-    /// page where it is, as an image (one step Undo takes back). Either
-    /// way it is a guide no more.
+    /// Release Guide: the guide is placed on the page where it is, as an
+    /// image (one step Undo takes back): cut marks made into a guide go
+    /// back on the page there. It is a guide no more.
     func releaseGuide() {
         guard let g = guide else { return }
         if strokes.isActive { strokeEnded(nil) }
         guide = nil
-        guard !g.guideOfMarks, case .image(let image) = g.source else { return }
+        guard case .image(let image) = g.source else { return }
         let k = document.scale
         document.recordImage(image, at: Placement(center: g.pose.center / k, scale: g.pose.scale / k,
-                                                  rotation: g.pose.rotation, style: g.style),
+                                                  rotation: g.pose.rotation, style: g.style,
+                                                  mirrored: g.pose.mirrored),
                              tears: g.tears, time: documentTime(CACurrentMediaTime()))
         edits.append(.place(g, at: g.pose, torn: true))
         needsPresent = true
@@ -1725,12 +1749,58 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// Release Guide for the guide taken up to be moved: as releaseGuide.
     func releaseFloatingGuide() {
         guard let p = piece, p.isGuide else { return }
-        if p.guideOfMarks { cancelPiece() } else { commitPiece() }
+        commitPiece()
     }
 
-    /// Drops the guide unplaced.
+    /// Delete Guide: the guide goes and nothing is placed (cut marks made
+    /// into it stay off the page; Undo can bring them back).
     func dropGuide() {
         guide = nil
+    }
+
+    /// The guide (or the guide taken up to be moved), as the app keeps it
+    /// beside its drawing while it is away: its picture, where it lies
+    /// (canvas pixels), its tint and opacity. Tears made on it after it
+    /// became a guide are not kept.
+    struct KeptGuide: Codable {
+        var data: Data
+        var width: Int
+        var height: Int
+        var center: [Float]
+        var scale: Float
+        var rotation: Float
+        var mirrored: Bool
+        var tint: [Float]?
+        var opacity: Float
+    }
+
+    func keptGuide() -> KeptGuide? {
+        guard let g = guide ?? piece.flatMap({ $0.isGuide ? $0 : nil }), case .image(let image) = g.source else {
+            return nil
+        }
+        return KeptGuide(data: Data(image.data), width: image.width, height: image.height,
+                         center: [g.pose.center.x, g.pose.center.y], scale: g.pose.scale, rotation: g.pose.rotation,
+                         mirrored: g.pose.mirrored, tint: guideTint.map { [$0.x, $0.y, $0.z] },
+                         opacity: guideOpacity)
+    }
+
+    /// Holds a kept guide over the drawing again (after a load: it follows
+    /// it). False when one is held or a piece floats already.
+    @discardableResult
+    func restoreGuide(_ k: KeptGuide) -> Bool {
+        guard guide == nil, piece == nil, k.center.count == 2, k.width > 0, k.height > 0,
+              let made = makeImagePiece(PlacedImage(data: [UInt8](k.data), width: k.width, height: k.height)) else {
+            return false
+        }
+        let g = made.piece
+        g.pose = PiecePose(center: SIMD2<Float>(k.center[0], k.center[1]), scale: max(k.scale, 1e-4),
+                           rotation: k.rotation, mirrored: k.mirrored)
+        g.isGuide = true
+        edits.append(.pieceImage(g, image: made.texture))
+        guideTint = k.tint.flatMap { $0.count == 3 ? SIMD3<Float>($0[0], $0[1], $0[2]) : nil }
+        guideOpacity = min(max(k.opacity, 0.05), 1)
+        guide = g
+        return true
     }
 
     private func encodePieceRaster(_ cb: MTLCommandBuffer, piece p: Piece, completion: @escaping (CGImage?) -> Void) {
@@ -1906,6 +1976,27 @@ final class Renderer: NSObject, MTKViewDelegate {
     func setPiecePose(_ pose: PiecePose) {
         guard let p = piece, p.ready, !p.empty else { return }
         p.pose = clampedPose(pose, for: p)
+        needsPresent = true
+    }
+
+    /// Flips the floating piece as it is seen on the canvas: left to right
+    /// (`vertical` false) or top to bottom, about its frame's middle (one
+    /// step the piece's Undo takes back). Not for a picture layer, whose
+    /// place has no mirror.
+    func flipPiece(vertical: Bool) {
+        guard let p = piece, p.ready, !p.empty, !p.isLayer else { return }
+        notePieceEdit()
+        let was = p.pose
+        let middle = was.apply(p.boxShift)
+        var next = was
+        next.mirrored.toggle()
+        // Across a line down the canvas: the turn runs the other way; across
+        // one along it, the same and half a turn more.
+        next.rotation = vertical ? Float.pi - was.rotation : -was.rotation
+        // Wrapped to (-pi, pi], so it reads as the same turn.
+        next.rotation = atan2(sin(next.rotation), cos(next.rotation))
+        next.center = middle - next.linear(p.boxShift)
+        p.pose = clampedPose(next, for: p)
         needsPresent = true
     }
 
@@ -2119,9 +2210,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// Where the middle of what is kept of the piece (its crop box, not a
     /// frame drawn out past it) lands at `pose`: where it is recorded.
     private static func contentCenter(_ p: Piece, at pose: PiecePose) -> SIMD2<Float> {
-        let b = p.contentShift
-        let c = cos(pose.rotation) * pose.scale, s = sin(pose.rotation) * pose.scale
-        return pose.center + SIMD2<Float>(c * b.x - s * b.y, s * b.x + c * b.y)
+        pose.apply(p.contentShift)
     }
 
     /// The box a lift cut by `crop` is recorded as, in its piece pixels:
@@ -2205,12 +2294,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     func pieceOutline() -> [SIMD2<Float>]? {
         guard let p = piece, p.ready, case .lift(let outline) = p.source else { return nil }
         let pose = p.pose
-        let c = cos(pose.rotation) * pose.scale, s = sin(pose.rotation) * pose.scale
         let middle = SIMD2<Float>(Float(p.origin.x), Float(p.origin.y)) + p.size * 0.5
-        return outline.map { point in
-            let q = point - middle
-            return pose.center + SIMD2(c * q.x - s * q.y, s * q.x + c * q.y)
-        }
+        return outline.map { pose.apply($0 - middle) }
     }
 
     func pieceCorners(scale: CGFloat) -> [CGPoint]? {
@@ -2232,9 +2317,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     func pieceCopies(scale: CGFloat) -> [PieceCopyOnScreen] {
         guard let p = piece, p.ready else { return [] }
         let pose = p.pose
-        let c = cos(pose.rotation) * pose.scale, s = sin(pose.rotation) * pose.scale
         func onCanvas(_ q: SIMD2<Float>) -> CGPoint {
-            viewPoint(fromCanvasPoint: pose.center + SIMD2(c * q.x - s * q.y, s * q.x + c * q.y), scale: scale)
+            viewPoint(fromCanvasPoint: pose.apply(q), scale: scale)
         }
         let h = p.tileSize * 0.5
         // A copy turned or sized at random keeps its place on the grid
@@ -2263,11 +2347,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard let pc = piece, pc.ready else { return nil }
         let v = canvasPoint(fromViewPoint: CGPoint(x: p.x + d.x, y: p.y + d.y), scale: scale)
             - canvasPoint(fromViewPoint: p, scale: scale)
-        let pose = pc.pose
-        let k = 1 / max(pose.scale, 1e-4)
-        let c = cos(pose.rotation), s = sin(pose.rotation)
-        let local = SIMD2<Float>(c * v.x + s * v.y, -s * v.x + c * v.y) * k
-        return local / pointwiseMax(pc.tileSize, SIMD2<Float>(repeating: 1))
+        return pc.pose.local(v) / pointwiseMax(pc.tileSize, SIMD2<Float>(repeating: 1))
     }
 
     /// A move on screen (view points) as a move on the floating piece's
@@ -2276,10 +2356,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard let pc = piece, pc.ready else { return nil }
         let v = canvasPoint(fromViewPoint: CGPoint(x: p.x + d.x, y: p.y + d.y), scale: scale)
             - canvasPoint(fromViewPoint: p, scale: scale)
-        let pose = pc.pose
-        let k = 1 / max(pose.scale, 1e-4)
-        let c = cos(pose.rotation), s = sin(pose.rotation)
-        return SIMD2<Float>(c * v.x + s * v.y, -s * v.x + c * v.y) * k
+        return pc.pose.local(v)
     }
 
     /// Places the floating piece where it sits, as one step Undo takes back.
@@ -2304,7 +2381,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             let kept = p.crop.map { Renderer.clip(outline, to: Renderer.canvasRect(p, $0)) } ?? outline
             document.recordLift(outline: kept.map { $0 / k },
                                 to: Placement(center: center / k, scale: p.pose.scale, rotation: p.pose.rotation,
-                                              style: style),
+                                              style: style, mirrored: p.pose.mirrored),
                                 mode: p.copied ? .copy : .move, tears: p.tears, time: time)
         case .image(let image):
             var placed = image, tears = p.tears, at = center
@@ -2316,7 +2393,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 }
             }
             document.recordImage(placed, at: Placement(center: at / k, scale: p.pose.scale / k,
-                                                       rotation: p.pose.rotation, style: style),
+                                                       rotation: p.pose.rotation, style: style,
+                                                       mirrored: p.pose.mirrored),
                                  tears: tears, time: time)
         }
         // A cropped cut: what lies outside the crop goes back where it was,
@@ -2361,10 +2439,26 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// Remove: the cut marks come off the page, as one step Undo takes
     /// back. After Copy, the copy is dropped and the original stays.
     func removePiece() {
-        guard let p = piece, p.ready, !p.empty, case .lift(let outline) = p.source else { return }
+        guard let p = piece, p.ready, !p.empty, case .lift = p.source else { return }
         if p.copied { cancelPiece(); return }
-        piece = nil
-        tearing = nil
+        takeOff(p)
+        onPieceDone?()
+    }
+
+    /// The floating cut marks come off the page (one step Undo takes back);
+    /// after Copy, the copy is dropped and the original stays. The piece
+    /// goes.
+    private func takeOff(_ p: Piece) {
+        guard case .lift(let outline) = p.source else { return }
+        if piece === p {
+            piece = nil
+            tearing = nil
+        }
+        if p.copied {
+            edits.append(.pieceAbort(p))
+            needsPresent = true
+            return
+        }
         let k = document.scale
         let kept = p.crop.map { Renderer.clip(outline, to: Renderer.canvasRect(p, $0)) } ?? outline
         document.recordLift(outline: kept.map { $0 / k },
@@ -2374,7 +2468,31 @@ final class Renderer: NSObject, MTKViewDelegate {
         // (cropped, the marks outside the crop go back).
         if let rest = outsideCropTexture(for: p) { edits.append(.placeMasked(p, at: p.start, mask: rest)) }
         needsPresent = true
-        onPieceDone?()
+    }
+
+    /// Copy to New Layer and Cut to New Layer: a picture of the floating cut
+    /// marks as they look now (torn and recoloured, without their copies)
+    /// and where it lies, as another drawing of this size records an image
+    /// (see releaseGuide). Then the marks go back as they were (`cut`
+    /// false) or come off the page as Remove takes them. `completion`
+    /// (main queue) gets nil when no picture could be made, and the piece
+    /// stays.
+    func pieceForNewLayer(cut: Bool, completion: @escaping ((image: PlacedImage, at: Placement)?) -> Void) {
+        guard let p = piece, p.ready, !p.empty, !p.isImage, !p.isGuide else { completion(nil); return }
+        tearEnded()
+        edits.append(.pieceRaster(p, completion: { [weak self, weak p] picture in
+            guard let self = self, let p = p, self.piece === p, let cg = picture,
+                  let placed = Renderer.placedImage(cg, maxSide: max(cg.width, cg.height)) else {
+                completion(nil)
+                return
+            }
+            let k = self.document.scale
+            let at = Placement(center: p.pose.center / k, scale: p.pose.scale / k, rotation: p.pose.rotation,
+                               mirrored: p.pose.mirrored)
+            if cut { self.removePiece() } else { self.cancelPiece() }
+            completion((placed, at))
+        }))
+        needsPresent = true
     }
 
     /// Drops the floating piece: lifted marks go back as they were, a
@@ -2434,8 +2552,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let pose = p.pose
         let k = max(pose.scale, 1e-4)
         let d = canvasPoint(fromViewPoint: v, scale: scale) - pose.center
-        let c = cos(pose.rotation), s = sin(pose.rotation)
-        let local = SIMD2<Float>(c * d.x + s * d.y, -s * d.x + c * d.y) / k + p.size * 0.5
+        let local = pose.local(d) + p.size * 0.5
         let q = (local + p.tearOrigin) / p.tearUnit
         var speed: Float = 0
         if let last = t.last, time > last.time {
@@ -2562,7 +2679,6 @@ final class Renderer: NSObject, MTKViewDelegate {
     private static func corners(of p: Piece, at pose: PiecePose? = nil, grid: PieceGrid? = nil,
                                 framed: Bool = false) -> [SIMD2<Float>] {
         let pose = pose ?? p.pose
-        let c = cos(pose.rotation) * pose.scale, s = sin(pose.rotation) * pose.scale
         let h = p.size * 0.5
         var lo = -h, hi = h
         if framed {
@@ -2582,9 +2698,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             lo -= SIMD2<Float>(repeating: reach)
             hi += SIMD2<Float>(repeating: reach)
         }
-        return [SIMD2(lo.x, lo.y), SIMD2(hi.x, lo.y), SIMD2(hi.x, hi.y), SIMD2(lo.x, hi.y)].map { q in
-            pose.center + SIMD2(c * q.x - s * q.y, s * q.x + c * q.y)
-        }
+        return [SIMD2(lo.x, lo.y), SIMD2(hi.x, lo.y), SIMD2(hi.x, hi.y), SIMD2(lo.x, hi.y)].map { pose.apply($0) }
     }
 
     /// The canvas pixels the piece placed at `pose` can touch.
@@ -2606,7 +2720,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         let scale = max(pose.scale, 1e-4)
         let c = cos(pose.rotation) / scale, s = sin(pose.rotation) / scale
         P.center = pose.center
-        P.axisX = SIMD2<Float>(c, s)
+        // Mirrored: the piece's x runs the other way (PiecePose.local).
+        P.axisX = SIMD2<Float>(c, s) * (pose.mirrored ? -1 : 1)
         P.axisY = SIMD2<Float>(-s, c)
         P.size = p.size
         P.origin = SIMD2<Int32>(Int32(p.origin.x), Int32(p.origin.y))
@@ -2885,10 +3000,13 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     /// A new, empty document of `size` reference pixels (the screen's size
     /// when nil) at `scale` canvas pixels per reference pixel.
-    func newDocument(scale: Float, name: String, size: SIMD2<Float>? = nil) -> StrokeDocument {
+    func newDocument(scale: Float, name: String, size: SIMD2<Float>? = nil,
+                     prepare: ((StrokeDocument) -> Void)? = nil) -> StrokeDocument {
         let size = size ?? (baseSize.x > 0 ? baseSize : document.size)
         let doc = StrokeDocument(name: name, size: size, scale: scale, surface: surface.rawValue)
         doc.dryTime = document.currentDryTime
+        // What it starts with (drawn as it loads).
+        prepare?(doc)
         load(doc)
         return doc
     }
@@ -3260,7 +3378,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             case .image(let image, let at, let tears, _):
                 if let made = makeImagePiece(image) {
                     made.piece.pose = PiecePose(center: at.center * r.doc.scale, scale: at.scale * r.doc.scale,
-                                                rotation: at.rotation)
+                                                rotation: at.rotation, mirrored: at.mirrored)
                     made.piece.style = at.style
                     made.piece.keepsPaintWet = at.keepsPaintWet
                     applyTears(tears, to: made.piece)
@@ -3270,7 +3388,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 r.next += 1
             case .lift(let outline, let to, let mode, let tears, _):
                 if let p = makeLiftPiece(outline: outline.map { $0 * r.doc.scale }) {
-                    let pose = PiecePose(center: to.center * r.doc.scale, scale: to.scale, rotation: to.rotation)
+                    let pose = PiecePose(center: to.center * r.doc.scale, scale: to.scale, rotation: to.rotation,
+                                         mirrored: to.mirrored)
                     p.tearUnit = r.doc.scale
                     p.style = to.style
                     p.keepsPaintWet = to.keepsPaintWet

@@ -58,6 +58,21 @@ final class DocumentLibrary {
         folder.appendingPathComponent("\(id.uuidString).\(ext)")
     }
 
+    /// A guide kept beside a drawing while the app is away (see
+    /// Renderer.KeptGuide), written at once; nil removes it.
+    func writeKeptGuide(_ data: Data?, for id: UUID) {
+        let target = url(id, "guide")
+        if let d = data {
+            try? d.write(to: target, options: .atomic)
+        } else {
+            try? FileManager.default.removeItem(at: target)
+        }
+    }
+
+    func keptGuide(for id: UUID) -> Data? {
+        try? Data(contentsOf: url(id, "guide"))
+    }
+
     /// Reads the list from disk, most recently edited first.
     func reload() {
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
@@ -723,6 +738,103 @@ final class DocumentLibrary {
                 _ = e
                 self.writeStack(s)
                 done(s.id)
+            }
+        }
+    }
+
+    /// A crop of a project's page: x, y, width, height in project pixels.
+    struct PageCrop {
+        var x: Int
+        var y: Int
+        var width: Int
+        var height: Int
+    }
+
+    /// Crop: the project shows only `crop` of its page from now on. Each
+    /// layer's drawing shows that part of its page at the same scale and
+    /// paper (StrokeDocument.trimmed) and its picture is cut to it;
+    /// picture and text layers and the ruler guides keep their place on
+    /// the page (guides off it go); the canvases kept beside the drawings
+    /// go (each is redrawn as it opens). It can't be undone. Queued after
+    /// the writes asked for so far. `done` (main queue) gets false when a
+    /// drawing could not be read, and nothing is changed then.
+    func cropProject(_ id: UUID, to crop: PageCrop, then done: @escaping (Bool) -> Void) {
+        guard let s0 = stack(id), crop.width > 0, crop.height > 0, crop.x >= 0, crop.y >= 0,
+              crop.x + crop.width <= s0.width, crop.y + crop.height <= s0.height else { done(false); return }
+        let ids = s0.layerIDs
+        let pageW = s0.width, pageH = s0.height
+        let folder = self.folder
+        queue.async {
+            self.canvasQueue.sync {}
+            let fm = FileManager.default
+            func file(_ l: UUID, _ ext: String) -> URL { folder.appendingPathComponent("\(l.uuidString).\(ext)") }
+            var docs: [StrokeDocument] = []
+            for l in ids {
+                guard let data = try? Data(contentsOf: file(l, "carnet")),
+                      let doc = try? StrokeDocument.decode(data) else {
+                    DispatchQueue.main.async { done(false) }
+                    return
+                }
+                // Project pixels per reference pixel of this drawing.
+                let k = Float(pageW) / max(doc.size.x, 1)
+                docs.append(doc.trimmed(origin: SIMD2<Float>(Float(crop.x), Float(crop.y)) / k,
+                                        size: SIMD2<Float>(Float(crop.width), Float(crop.height)) / k))
+            }
+            // The layers' pictures, cut to the crop (one that can't be is
+            // dropped, and drawn again as its layer opens).
+            var cut = Set<UUID>()
+            for l in ids {
+                let f = file(l, "layer.png")
+                guard fm.fileExists(atPath: f.path) else { continue }
+                if let picture = LayerPictures.read(f) {
+                    let sx = CGFloat(picture.width) / CGFloat(pageW), sy = CGFloat(picture.height) / CGFloat(pageH)
+                    let r = CGRect(x: CGFloat(crop.x) * sx, y: CGFloat(crop.y) * sy,
+                                   width: CGFloat(crop.width) * sx, height: CGFloat(crop.height) * sy).integral
+                    if let part = picture.cropping(to: r), let png = LayerPictures.png(part),
+                       (try? png.write(to: f, options: .atomic)) != nil {
+                        cut.insert(l)
+                        continue
+                    }
+                }
+                try? fm.removeItem(at: f)
+            }
+            for l in ids { try? fm.removeItem(at: file(l, "canvas")) }
+            DispatchQueue.main.async {
+                guard var s = self.stack(id) else { done(false); return }
+                s.width = crop.width
+                s.height = crop.height
+                let shift = SIMD2<Float>(Float(crop.x), Float(crop.y))
+                func walk(_ rows: inout [LayerNode]) {
+                    for i in rows.indices {
+                        if var p = rows[i].placement {
+                            let m = p.middle - shift
+                            p.center = [m.x, m.y]
+                            rows[i].placement = p
+                        }
+                        walk(&rows[i].children)
+                    }
+                }
+                walk(&s.rows)
+                s.guides = s.guides?.compactMap { g in
+                    var g = g
+                    g.position -= g.vertical ? shift.x : shift.y
+                    let side = Float(g.vertical ? crop.width : crop.height)
+                    return g.position >= 0 && g.position <= side ? g : nil
+                }
+                for d in docs { s.pictureOf[d.id] = cut.contains(d.id) ? d.modified : nil }
+                s.modified = Date()
+                self.writeStack(s)
+                for d in docs { self.save(d) }
+                if let i = self.entries.firstIndex(where: { $0.id == id }) {
+                    self.entries[i].width = crop.width
+                    self.entries[i].height = crop.height
+                    self.entries[i].modified = s.modified
+                    let entry = self.entries[i], target = self.url(id, "json")
+                    self.queue.async {
+                        if let data = try? JSONEncoder().encode(entry) { try? data.write(to: target, options: .atomic) }
+                    }
+                }
+                done(true)
             }
         }
     }
