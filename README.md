@@ -36,7 +36,7 @@ On the canvas, the open layer draws live in its group's color. The other layers 
 
 ## Tools
 
-The sidebar holds the brush tools and the selection, stamp and text tools. Hold a button to reorder them.
+The sidebar holds the brush tools and the selection, stamp and text tools. Hold a button to reorder them. The brushes (and their presets and recent brushes) are shown in the color of the open layer's color group, the color their marks will print in.
 
 | Tool | What it does |
 | --- | --- |

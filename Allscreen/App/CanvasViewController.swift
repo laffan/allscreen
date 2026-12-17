@@ -88,6 +88,8 @@ final class CanvasViewController: UIViewController {
     /// what its picture was last drawn for.
     private var artHeights: [ObjectIdentifier: NSLayoutConstraint] = [:]
     private var artDrawn: [ObjectIdentifier: String] = [:]
+    /// The color the presets' pictures were last drawn in.
+    private var presetArtColor: SIMD3<Float>?
     /// The selected tool's settings are folded away (by tapping the tool
     /// again, or by using a preset); its presets still show.
     private var optionsCollapsed = false
@@ -730,9 +732,8 @@ final class CanvasViewController: UIViewController {
         let rows: [RecentBrushesViewController.Row] = recentBrushes.map { b in
             let kind = b.kind
             let pick = ToolArt.pick(kind, width: markWidth(radius: b.radius))
-            let c = b.color + [0, 0, 0]
             let image = ToolArt.strip(ToolArt.name(kind, index: pick.index), width: reach, tipInset: Self.tipIn,
-                                      color: SIMD3<Float>(c[0], c[1], c[2]),
+                                      color: toolArtColor,
                                       flipped: false, scale: pick.scale, look: ToolArt.Look.of(b))
             return RecentBrushesViewController.Row(image: image, title: Self.toolNames[kind] ?? "Tool",
                                                    summary: b.summary,
@@ -1240,7 +1241,15 @@ final class CanvasViewController: UIViewController {
     /// marker's) as its settings have it (ToolArt.Look), turned round while
     /// its other end is in use, and pulled out when selected. Only the
     /// ones that changed are drawn again.
+    /// What the tools' pictures are painted in: the color of the open
+    /// layer's color group. Every brush lays black ink and the group
+    /// gives it its color, so the pictures show the color it will print
+    /// in (black with no layer open).
+    private var toolArtColor: SIMD3<Float> { renderer?.inkColor ?? SIMD3<Float>(0, 0, 0) }
+
     private func refreshToolArt() {
+        let artColor = toolArtColor
+        if let shown = presetArtColor, shown != artColor { rebuildPresets() }
         var items: [(UIButton, String, SIMD3<Float>?, Bool, Bool, CGFloat, ToolArt.Look?)] = []
         for kind in Self.toolOrder {
             guard let b = paletteButtons[kind], let p = prefs[kind] else { continue }
@@ -1248,7 +1257,7 @@ final class CanvasViewController: UIViewController {
             let on = brushActive && kind == currentTool
             let flipped = on && erasing && Self.eraseSymbols[kind] != nil
             items.append((b, ToolArt.name(kind, index: pick.index),
-                          kind == .marker ? nil : Self.srgb(p.color),
+                          artColor,
                           flipped, on, pick.scale, look(kind, p)))
         }
         items.append((cutButton, "tool-cut", nil, false, cutMode, 1, nil))
@@ -1282,12 +1291,6 @@ final class CanvasViewController: UIViewController {
         return CGFloat(radius) * 2 / scale
     }
 
-    /// UIColor (any color space) -> sRGB components, 0...1.
-    private static func srgb(_ c: UIColor) -> SIMD3<Float> {
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        c.getRed(&r, green: &g, blue: &b, alpha: &a)
-        return SIMD3<Float>(Float(min(max(r, 0), 1)), Float(min(max(g, 0), 1)), Float(min(max(b, 0), 1)))
-    }
     private static let toolCorner: CGFloat = 10
 
     /// Rounds a sidebar button with a mask of its own (SidebarButton), so
@@ -1736,6 +1739,8 @@ final class CanvasViewController: UIViewController {
     /// as wide as its mark, the tip in its color), lying across the column
     /// as the tools do.
     private func rebuildPresets() {
+        let artColor = toolArtColor
+        presetArtColor = artColor
         for kind in Self.toolOrder {
             let shown = presets.indices.filter { presets[$0].kind == kind }
             shownPresets[kind] = shown
@@ -1743,10 +1748,9 @@ final class CanvasViewController: UIViewController {
                 let preset = presets[i]
                 var config = UIButton.Configuration.plain()
                 let pick = ToolArt.pick(kind, width: markWidth(radius: preset.radius))
-                let c = preset.color + [0, 0, 0]
                 config.image = ToolArt.strip(ToolArt.name(kind, index: pick.index), width: Self.sidebarWidth,
                                              tipInset: Self.tipIn,
-                                             color: SIMD3<Float>(c[0], c[1], c[2]),
+                                             color: artColor,
                                              flipped: false, scale: pick.scale, look: ToolArt.Look.of(preset))?
                     .withRenderingMode(.alwaysOriginal)
                 config.contentInsets = .zero
@@ -4249,11 +4253,13 @@ final class CanvasViewController: UIViewController {
             r.showLayersAlone()
             r.inkColor = SIMD3<Float>(0, 0, 0)
             r.canvasColor = SIMD3<Float>(1, 1, 1)
+            refreshToolArt()
             done?()
             return
         }
         r.inkColor = s.inkColor(of: doc.id)
         r.canvasColor = s.paper
+        refreshToolArt()
         // Bottom first: every layer, its group (in printOrder), whether
         // the group shows, and its opacity in the group.
         let groups = s.printOrder
