@@ -81,6 +81,8 @@ final class CanvasView: MTKView {
     enum SelectShape: Int, CaseIterable {
         case lasso, rectangle, ellipse, polygon
         var name: String { ["Lasso", "Rectangle", "Ellipse", "Polygon"][rawValue] }
+        /// The name shown on the tray button, short enough not to wrap in the sidebar.
+        var shortName: String { ["Lasso", "Rect", "Ellipse", "Polygon"][rawValue] }
         var symbol: String { ["lasso", "rectangle.dashed", "circle.dashed", "pentagon"][rawValue] }
     }
     var selectShape: SelectShape = .lasso { didSet { clearLasso() } }
@@ -675,7 +677,7 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
     /// Everything but the floating selection (or picture, or text) is
     /// shaded a little, so it stands out from the rest of the canvas.
     private let dimLayer = CAShapeLayer()
-    static let dimAlpha: CGFloat = 0.1
+    static let dimAlpha: CGFloat = 0.3
     private let gridLayer = CAShapeLayer()
     private let handleLayer = CAShapeLayer()
     private let repeatLayer = CAShapeLayer()

@@ -1529,7 +1529,7 @@ final class CanvasViewController: UIViewController {
 
     private func updateSelectShape() {
         let shape = canvasView?.selectShape ?? .lasso
-        selectShapeButton.configuration?.title = shape.name
+        selectShapeButton.configuration?.title = shape.shortName
         selectShapeButton.configuration?.image = UIImage(systemName: shape.symbol) ?? UIImage(systemName: "lasso")
         selectShapeButton.accessibilityValue = shape.name
         selectShapeButton.menu = UIMenu(title: "Selection Shape", children: CanvasView.SelectShape.allCases.map { k in
