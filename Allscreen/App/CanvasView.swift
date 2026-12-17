@@ -74,6 +74,42 @@ final class CanvasView: MTKView {
     /// The scissors: the Pencil, one finger or a mouse draws a closed
     /// outline; `onCut` gets it (view points) when the touch lifts.
     var cutMode = false { didSet { if !cutMode { clearLasso() } } }
+    /// The shape the scissors select (Cut's tray): a freehand lasso, a
+    /// rectangle or an ellipse dragged corner to corner, or a polygon tapped
+    /// corner by corner (closed by tapping its first corner, or by tapping
+    /// its last one again).
+    enum SelectShape: Int, CaseIterable {
+        case lasso, rectangle, ellipse, polygon
+        var name: String { ["Lasso", "Rectangle", "Ellipse", "Polygon"][rawValue] }
+        var symbol: String { ["lasso", "rectangle.dashed", "circle.dashed", "pentagon"][rawValue] }
+    }
+    var selectShape: SelectShape = .lasso { didSet { clearLasso() } }
+    /// Where a rectangle or ellipse began (view points), while dragged.
+    private var shapeStart: CGPoint?
+    /// A polygon's corners so far, between taps (canvas pixels, so they
+    /// stay on the page if it is slid or zoomed between taps).
+    private var polygonCorners: [SIMD2<Float>]?
+    private var polygon: [CGPoint]? {
+        get { polygonCorners.map { $0.map(viewOf) } }
+        set { polygonCorners = newValue.map { $0.map(canvasOf) } }
+    }
+    private func canvasOf(_ p: CGPoint) -> SIMD2<Float> {
+        renderer?.canvasPoint(fromViewPoint: p, scale: contentScaleFactor) ?? SIMD2<Float>(Float(p.x), Float(p.y))
+    }
+    private func viewOf(_ c: SIMD2<Float>) -> CGPoint {
+        renderer?.viewPoint(fromCanvasPoint: c, scale: contentScaleFactor) ?? CGPoint(x: CGFloat(c.x), y: CGFloat(c.y))
+    }
+
+    /// The page moved under a polygon being tapped out: its outline follows.
+    func refreshSelectionOutline() {
+        guard activeTouch == nil, let corners = polygon else { return }
+        showOutline(corners, open: true)
+    }
+    /// The polygon's last corner and when it was put down (a second tap
+    /// there closes it).
+    private var polygonLastTap: (CGPoint, TimeInterval)?
+    /// A tap within this of the polygon's first corner closes it (points).
+    private static let polygonCloseReach: CGFloat = 22
     /// The open layer takes no lasso (a pattern layer): a touch in Cut
     /// says so (onBlockedStroke) instead.
     var lassoBlocked = false
@@ -147,8 +183,55 @@ final class CanvasView: MTKView {
     /// Takes the scissors' outline off the screen.
     func clearLasso() {
         lasso = nil
+        shapeStart = nil
+        polygon = nil
+        polygonLastTap = nil
         lassoLayer.path = nil
         lassoShade.path = nil
+    }
+
+    /// Shows `pts` as the outline being drawn (closed unless `open`).
+    private func showOutline(_ pts: [CGPoint], open: Bool = false) {
+        let path = CGMutablePath()
+        path.addLines(between: pts)
+        if !open { path.closeSubpath() }
+        // A polygon's first corner, ringed: tapped, it closes the shape.
+        if open, let first = pts.first {
+            let r: CGFloat = 6
+            path.addEllipse(in: CGRect(x: first.x - r, y: first.y - r, width: 2 * r, height: 2 * r))
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        lassoLayer.path = path
+        lassoShade.path = path
+        CATransaction.commit()
+    }
+
+    /// A rectangle's or ellipse's outline from corner `a` to corner `b`
+    /// (view points), the ellipse as 72 points.
+    static func shapeOutline(_ shape: SelectShape, from a: CGPoint, to b: CGPoint) -> [CGPoint] {
+        let x0 = min(a.x, b.x), x1 = max(a.x, b.x), y0 = min(a.y, b.y), y1 = max(a.y, b.y)
+        if shape == .ellipse {
+            let c = CGPoint(x: (x0 + x1) / 2, y: (y0 + y1) / 2), rx = (x1 - x0) / 2, ry = (y1 - y0) / 2
+            return (0..<72).map { i in
+                let t = CGFloat(i) / 72 * 2 * .pi
+                return CGPoint(x: c.x + rx * cos(t), y: c.y + ry * sin(t))
+            }
+        }
+        return [CGPoint(x: x0, y: y0), CGPoint(x: x1, y: y0), CGPoint(x: x1, y: y1), CGPoint(x: x0, y: y1)]
+    }
+
+    /// A closed outline is used if it encloses something (not a tap or a line).
+    private func finishOutline(_ pts: [CGPoint]) {
+        let xs = pts.map(\.x), ys = pts.map(\.y)
+        if pts.count >= 3, let x0 = xs.min(), let x1 = xs.max(), let y0 = ys.min(), let y1 = ys.max(),
+           x1 - x0 >= 4, y1 - y0 >= 4 {
+            lasso = pts
+            showOutline(pts)
+            onCut?(pts)
+        } else {
+            clearLasso()
+        }
     }
 
     private func addLassoPoint(_ p: CGPoint) {
@@ -277,8 +360,20 @@ final class CanvasView: MTKView {
                 onBlockedStroke?()
                 return
             }
-            lasso = []
-            addLassoPoint(t.location(in: self))
+            let p = t.location(in: self)
+            switch selectShape {
+            case .lasso:
+                lasso = []
+                addLassoPoint(p)
+            case .rectangle, .ellipse:
+                lasso = []
+                shapeStart = p
+            case .polygon:
+                // Each touch moves the next corner; it is put down as it lifts.
+                if polygon == nil { polygon = [] }
+                lasso = []
+                showOutline((polygon ?? []) + [p], open: true)
+            }
             return
         }
         strokeStarted = false
@@ -316,7 +411,14 @@ final class CanvasView: MTKView {
             return
         }
         if lasso != nil {
-            for touch in event?.coalescedTouches(for: t) ?? [t] { addLassoPoint(touch.location(in: self)) }
+            let p = t.location(in: self)
+            if let a = shapeStart {
+                showOutline(Self.shapeOutline(selectShape, from: a, to: p))
+            } else if let corners = polygon {
+                showOutline(corners + [p], open: true)
+            } else {
+                for touch in event?.coalescedTouches(for: t) ?? [t] { addLassoPoint(touch.location(in: self)) }
+            }
             return
         }
         // Apple Pencil reports at 240 Hz; UIKit batches the extra samples
@@ -353,17 +455,35 @@ final class CanvasView: MTKView {
             return
         }
         if lasso != nil {
-            addLassoPoint(t.location(in: self))
+            let p = t.location(in: self)
             activeTouch = nil
-            let pts = lasso ?? []
-            let xs = pts.map(\.x), ys = pts.map(\.y)
-            // A tap or a line encloses nothing.
-            if pts.count >= 3, let x0 = xs.min(), let x1 = xs.max(), let y0 = ys.min(), let y1 = ys.max(),
-               x1 - x0 >= 4, y1 - y0 >= 4 {
-                onCut?(pts)
-            } else {
-                clearLasso()
+            if let a = shapeStart {
+                shapeStart = nil
+                finishOutline(Self.shapeOutline(selectShape, from: a, to: p))
+                return
             }
+            if var corners = polygon {
+                let now = t.timestamp
+                // Its first corner tapped, or its last one tapped again: closed.
+                let closesFirst = corners.count >= 3 && corners.first.map {
+                    hypot(p.x - $0.x, p.y - $0.y) <= Self.polygonCloseReach } == true
+                let closesLast = corners.count >= 3 && polygonLastTap.map {
+                    hypot(p.x - $0.0.x, p.y - $0.0.y) <= Self.polygonCloseReach && now - $0.1 < 0.5 } == true
+                if closesFirst || closesLast {
+                    polygon = nil
+                    polygonLastTap = nil
+                    finishOutline(corners)
+                    return
+                }
+                if corners.last.map({ hypot(p.x - $0.x, p.y - $0.y) >= 2 }) ?? true { corners.append(p) }
+                polygon = corners
+                polygonLastTap = (p, now)
+                lasso = nil
+                showOutline(corners, open: true)
+                return
+            }
+            addLassoPoint(p)
+            finishOutline(lasso ?? [])
             return
         }
         let all = event?.coalescedTouches(for: t) ?? [t]
@@ -396,8 +516,14 @@ final class CanvasView: MTKView {
             return
         }
         if lasso != nil {
-            clearLasso()
             activeTouch = nil
+            // A polygon keeps the corners it has (the page was slid or zoomed).
+            if let corners = polygon {
+                lasso = nil
+                showOutline(corners, open: true)
+            } else {
+                clearLasso()
+            }
             return
         }
         if strokeStarted { renderer?.strokeEnded(nil) }
@@ -546,6 +672,10 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
 
     private let frameLayer = CAShapeLayer()
     private let frameShade = CAShapeLayer()
+    /// Everything but the floating selection (or picture, or text) is
+    /// shaded a little, so it stands out from the rest of the canvas.
+    private let dimLayer = CAShapeLayer()
+    static let dimAlpha: CGFloat = 0.1
     private let gridLayer = CAShapeLayer()
     private let handleLayer = CAShapeLayer()
     private let repeatLayer = CAShapeLayer()
@@ -639,6 +769,10 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         pinLayer.shadowOpacity = 0.35
         pinLayer.shadowRadius = 1.5
         pinLayer.shadowOffset = .zero
+        dimLayer.fillColor = UIColor(white: 0, alpha: Self.dimAlpha).cgColor
+        dimLayer.fillRule = .evenOdd
+        dimLayer.strokeColor = nil
+        layer.addSublayer(dimLayer)
         for l in [frameShade, frameLayer, gridLayer, meshLayer, handleLayer, repeatLayer, dotLayer, pinLayer] {
             layer.addSublayer(l)
         }
@@ -1447,12 +1581,14 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
             copies = []
             dots = []
             repeatHandles = []
-            for l in [frameLayer, frameShade, gridLayer, handleLayer, repeatLayer, meshLayer, dotLayer, pinLayer] { l.path = nil }
+            for l in [frameLayer, frameShade, gridLayer, handleLayer, repeatLayer, meshLayer, dotLayer, pinLayer,
+                      dimLayer] { l.path = nil }
             return
         }
         copies = renderer?.pieceCopies(scale: viewScale) ?? []
         outer = gridCorners()
         outline = copiesOutline()
+        dimLayer.path = dimPath()
         // The knob stands off the middle of the top edge, away from the centre.
         let mid = CGPoint(x: (corners[0].x + corners[1].x) / 2, y: (corners[0].y + corners[1].y) / 2)
         let c = center(of: corners)
@@ -1692,6 +1828,27 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
 
     /// The outline round the copies: along the outer edges of the copies
     /// on the grid's edge, clockwise from the top left.
+    /// The shade's shape: the whole view, less what floats (the cut's own
+    /// outline, or each copy's frame, or the piece's frame), even-odd.
+    private func dimPath() -> CGPath {
+        let path = CGMutablePath()
+        path.addRect(bounds.insetBy(dx: -2, dy: -2))
+        if copies.count > 1 {
+            for c in copies where c.corners.count == 4 {
+                path.addLines(between: c.corners)
+                path.closeSubpath()
+            }
+        } else if let r = renderer, let points = r.pieceOutline(), points.count >= 3 {
+            let shown = points.map { r.viewPoint(fromCanvasPoint: $0, scale: viewScale) }
+            path.addLines(between: shown)
+            path.closeSubpath()
+        } else if corners.count == 4 {
+            path.addLines(between: corners)
+            path.closeSubpath()
+        }
+        return path
+    }
+
     private func copiesOutline() -> CGPath? {
         let path = CGMutablePath()
         guard copies.count > 1, let g = renderer?.pieceStyle?.grid else {

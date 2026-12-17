@@ -910,6 +910,7 @@ open class UITableView: UIScrollView {
   public enum SeparatorStyle: Int { case none, singleLine, singleLineEtched }
   public static let automaticDimension: CGFloat = -1
   public convenience init(frame: CGRect, style: Style) { self.init(frame: frame) }
+  open func footerView(forSection section: Int) -> UITableViewHeaderFooterView? { nil }
   open weak var dataSource: UITableViewDataSource?; open weak var dragDelegate: UITableViewDragDelegate?; open weak var dropDelegate: UITableViewDropDelegate?
   open var dragInteractionEnabled = false; open var hasActiveDrag: Bool { false }; open var hasActiveDrop: Bool { false }
   open var style: Style { .plain }; open var rowHeight: CGFloat = 44; open var estimatedRowHeight: CGFloat = 44; open var sectionHeaderHeight: CGFloat = 0; open var sectionFooterHeight: CGFloat = 0
@@ -985,3 +986,7 @@ extension IndexPath { public init(row: Int, section: Int) { self.init(indexes: [
 extension URL {
   public func startAccessingSecurityScopedResource() -> Bool { true }
   public func stopAccessingSecurityScopedResource() {} }
+
+open class UITableViewHeaderFooterView: UIView {
+  open var textLabel: UILabel? { nil }
+}

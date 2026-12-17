@@ -338,6 +338,7 @@ final class TextOptionsViewController: UITableViewController {
         UIImage(systemName: "text.alignleft") ?? UIImage(),
         UIImage(systemName: "text.aligncenter") ?? UIImage(),
         UIImage(systemName: "text.alignright") ?? UIImage(),
+        UIImage(systemName: "text.justify") ?? UIImage(),
     ])
     private let wrapSwitch = UISwitch()
     private let widthField = UITextField()
@@ -399,6 +400,7 @@ final class TextOptionsViewController: UITableViewController {
             guard let self = self else { return }
             self.text.alignment = self.alignControl.selectedSegmentIndex
             self.changed()
+            self.updateWrapNote()
         }, for: .valueChanged)
         wrapSwitch.addAction(UIAction { [weak self] _ in self?.wrapToggled() }, for: .valueChanged)
         widthField.keyboardType = .decimalPad
@@ -471,6 +473,7 @@ final class TextOptionsViewController: UITableViewController {
         } else if text.wrap == nil, shown {
             tableView.deleteRows(at: [width], with: .automatic)
         }
+        updateWrapNote()
     }
 
     private func widthTyped() {
@@ -490,6 +493,23 @@ final class TextOptionsViewController: UITableViewController {
         case 1: return 4
         default: return text.wrap == nil ? 1 : 2
         }
+    }
+
+    /// Justified with no wrapping spreads nothing: the Wrapping section says so.
+    private var wrapNote: String? {
+        text.alignment == 3 && text.wrap == nil ? "Justified lines spread only where they wrap." : nil
+    }
+
+    private func updateWrapNote() {
+        tableView.beginUpdates()
+        tableView.footerView(forSection: 2)?.textLabel?.text = wrapNote ?? " "
+        tableView.footerView(forSection: 2)?.setNeedsLayout()
+        tableView.endUpdates()
+    }
+
+    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        // (Always a footer for Wrapping, so its text can change in place.)
+        section == 2 ? (wrapNote ?? " ") : nil
     }
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {

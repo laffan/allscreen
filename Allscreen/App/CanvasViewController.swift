@@ -104,6 +104,12 @@ final class CanvasViewController: UIViewController {
     // The guide's tray, under the Ruler while a guide shows: its Type.
     private let guideTray = UIView()
     private let guideTypeButton = UIButton(type: .system)
+    /// Cut's tray, under the scissors while Cut is on: the shape it
+    /// selects (lasso, rectangle, ellipse, polygon) and Invert.
+    private let selectTray = UIView()
+    private let selectShapeButton = UIButton(type: .system)
+    private let selectInvertButton = UIButton(type: .system)
+    private static let selectShapeKey = "selectShape"
     // The stamp (see Stampbox): the button, its setting (which stamp,
     // drawn as a small picture of it; it always prints at full ink), and
     // the stamp floating over the page while it is selected.
@@ -400,6 +406,7 @@ final class CanvasViewController: UIViewController {
                 self?.updateViewControls()
                 self?.updateStampSide()
                 self?.textEditor.refresh()
+                self?.canvasView?.refreshSelectionOutline()
             } else {
                 DispatchQueue.main.async {
                     self?.guideOverlay.refresh()
@@ -408,6 +415,7 @@ final class CanvasViewController: UIViewController {
                     self?.updateViewControls()
                     self?.updateStampSide()
                     self?.textEditor.refresh()
+                    self?.canvasView?.refreshSelectionOutline()
                 }
             }
         }
@@ -890,12 +898,14 @@ final class CanvasViewController: UIViewController {
         toolList.deletable = false
         toolList.isMovable = { [weak self] v in
             guard let self = self else { return false }
-            return v !== self.toolTray && v !== self.guideTray && !self.presetTrays.values.contains { $0 === v }
+            return v !== self.toolTray && v !== self.guideTray && v !== self.selectTray
+                && !self.presetTrays.values.contains { $0 === v }
         }
         toolList.willBeginEditing = { [weak self] in
             guard let self = self else { return }
             self.toolTray.removeFromSuperview()
             self.guideTray.removeFromSuperview()
+            self.selectTray.removeFromSuperview()
             for t in self.presetTrays.values { t.removeFromSuperview() }
             // Its tool's overlap goes with it.
             for b in self.sidebarButtons.values {
@@ -995,6 +1005,7 @@ final class CanvasViewController: UIViewController {
             trayStack.trailingAnchor.constraint(equalTo: toolTray.trailingAnchor, constant: -2),
         ])
         buildGuideTray()
+        buildSelectTray()
 
         // Under the tools: the handle that slides the sidebar, then Move,
         // Zoom and the brushes used last.
@@ -1482,6 +1493,78 @@ final class CanvasViewController: UIViewController {
             guideTypeButton.trailingAnchor.constraint(equalTo: guideTray.trailingAnchor, constant: -2),
         ])
         updateGuideType()
+    }
+
+    /// Cut's tray: Shape (a menu) over Invert.
+    private func buildSelectTray() {
+        buildSmallButton(selectShapeButton, title: nil, image: nil)
+        selectShapeButton.showsMenuAsPrimaryAction = true
+        selectShapeButton.accessibilityLabel = "Selection Shape"
+        buildSmallButton(selectInvertButton, title: "Invert", image: "circle.rectangle.filled.pattern.diagonalline")
+        if UIImage(systemName: "circle.rectangle.filled.pattern.diagonalline") == nil {
+            selectInvertButton.configuration?.image = UIImage(systemName: "rectangle.on.rectangle.slash")
+        }
+        selectInvertButton.accessibilityLabel = "Invert Selection"
+        selectInvertButton.addAction(UIAction { [weak self] _ in self?.invertFromTray() }, for: .touchUpInside)
+        let stack = UIStackView(arrangedSubviews: [selectShapeButton, selectInvertButton])
+        stack.axis = .vertical
+        stack.spacing = 2
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        selectTray.backgroundColor = BarView.fill
+        selectTray.layer.cornerRadius = Self.toolCorner
+        selectTray.layer.cornerCurve = .continuous
+        selectTray.overrideUserInterfaceStyle = .dark
+        selectTray.addSubview(stack)
+        NSLayoutConstraint.activate([
+            selectTray.widthAnchor.constraint(equalToConstant: Self.toolButtonWidth),
+            stack.topAnchor.constraint(equalTo: selectTray.topAnchor, constant: 6 + Self.trayTuck),
+            stack.bottomAnchor.constraint(equalTo: selectTray.bottomAnchor, constant: -6),
+            stack.leadingAnchor.constraint(equalTo: selectTray.leadingAnchor, constant: 2),
+            stack.trailingAnchor.constraint(equalTo: selectTray.trailingAnchor, constant: -2),
+        ])
+        let saved = CanvasView.SelectShape(rawValue: UserDefaults.standard.integer(forKey: Self.selectShapeKey)) ?? .lasso
+        canvasView?.selectShape = saved
+        updateSelectShape()
+    }
+
+    private func updateSelectShape() {
+        let shape = canvasView?.selectShape ?? .lasso
+        selectShapeButton.configuration?.title = shape.name
+        selectShapeButton.configuration?.image = UIImage(systemName: shape.symbol) ?? UIImage(systemName: "lasso")
+        selectShapeButton.accessibilityValue = shape.name
+        selectShapeButton.menu = UIMenu(title: "Selection Shape", children: CanvasView.SelectShape.allCases.map { k in
+            UIAction(title: k.name, image: UIImage(systemName: k.symbol), state: k == shape ? .on : .off) { [weak self] _ in
+                guard let self = self else { return }
+                self.canvasView?.selectShape = k
+                UserDefaults.standard.set(k.rawValue, forKey: Self.selectShapeKey)
+                self.updateSelectShape()
+            }
+        })
+    }
+
+    /// Invert in Cut's tray: a selection floating is inverted (see
+    /// invertSelection); with none, the whole layer is selected (the
+    /// inverse of nothing).
+    private func invertFromTray() {
+        guard let r = renderer, editsEnabled, canvasShowing else { return }
+        if placing {
+            if r.pieceIsCut { invertSelection() }
+            return
+        }
+        guard cutMode, !(canvasView?.lassoBlocked ?? false) else { return }
+        canvasView?.clearLasso()
+        // An image layer becomes a drawing layer first, as for the lasso.
+        if openPictureLayer?.image != nil {
+            askRasterizeImageLayer { [weak self] done in if done { self?.invertFromTray() } }
+            return
+        }
+        guard openPictureLayer == nil else { return }
+        let w = Float(r.canvasWidth), h = Float(r.canvasHeight)
+        let page: [SIMD2<Float>] = [SIMD2(0, 0), SIMD2(w, 0), SIMD2(w, h), SIMD2(0, h)]
+        r.beginLift(canvasOutline: page, keepsEmpty: true) { [weak self] found in
+            guard let self = self, found, !self.placing else { return }
+            self.startPlacing()
+        }
     }
 
     private func updateGuideType() {
@@ -1976,6 +2059,7 @@ final class CanvasViewController: UIViewController {
         view.setNeedsLayout()
         toolTray.removeFromSuperview()
         guideTray.removeFromSuperview()
+        selectTray.removeFromSuperview()
         for t in presetTrays.values { t.removeFromSuperview() }
         for b in sidebarButtons.values { toolColumn.setCustomSpacing(UIStackView.spacingUseDefault, after: b) }
         addPresetButton.isEnabled = brushActive
@@ -1984,6 +2068,11 @@ final class CanvasViewController: UIViewController {
             toolColumn.insertArrangedSubview(guideTray, at: at + 1)
             toolColumn.setCustomSpacing(-Self.trayTuck, after: rulerButton)
             toolColumn.sendSubviewToBack(guideTray)
+        }
+        if cutMode, let at = toolColumn.arrangedSubviews.firstIndex(of: cutButton) {
+            toolColumn.insertArrangedSubview(selectTray, at: at + 1)
+            toolColumn.setCustomSpacing(-Self.trayTuck, after: cutButton)
+            toolColumn.sendSubviewToBack(selectTray)
         }
         let owner: UIButton?
         if stampMode {
@@ -2352,10 +2441,15 @@ final class CanvasViewController: UIViewController {
     /// layer opened first): it floats in the frame, whose handles move,
     /// scale and turn it, and a second tap on it (a double tap) edits it.
     /// Elsewhere on the page, new text is set there.
+    /// When a tap off a layer's frame last put it down (see placeTapped).
+    private var layerDeselectedAt: CFTimeInterval = 0
+
     private func textTap(at viewPoint: CGPoint) {
         guard let r = renderer, let cv = canvasView, editsEnabled, canvasShowing, !placing, !opening,
               presentedViewController == nil, !textEditor.isEditing, textEdit == nil,
               let s = currentStack else { return }
+        // The same tap that just deselected a text (or picture) layer.
+        guard CACurrentMediaTime() - layerDeselectedAt > 0.5 else { return }
         // In project pixels, where text sits.
         let c = r.canvasPoint(fromViewPoint: viewPoint, scale: cv.contentScaleFactor) / canvasPerProjectPixel
         if let id = textLayer(at: c, in: s) {
@@ -2975,6 +3069,9 @@ final class CanvasViewController: UIViewController {
     /// Place, or for the guide taken up to be moved, Release Guide.
     private func placeTapped() {
         guard let r = renderer, placing, !r.isTearing else { return }
+        // A tap off a picture or text layer's frame only deselects it: with
+        // the Text tool, the next tap sets new text, not this one.
+        if layerTransform != nil { layerDeselectedAt = CACurrentMediaTime() }
         if r.pieceIsGuide {
             r.releaseFloatingGuide()
             pieceEnded()

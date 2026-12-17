@@ -27,7 +27,7 @@ struct TextLayer: Codable, Equatable {
     var size: Float
     /// Line spacing, a multiple of the type size.
     var lineHeight: Float = 1.2
-    /// 0 left, 1 centre, 2 right.
+    /// 0 left, 1 centre, 2 right, 3 justified (see TextLayers.textAlignment).
     var alignment: Int = 0
     /// Letter spacing, thousandths of the type size (Photoshop's tracking).
     var tracking: Float = 0
@@ -64,7 +64,17 @@ enum TextLayers {
         UIFont(name: name, size: size) ?? UIFont(name: defaultFont, size: size) ?? UIFont.boldSystemFont(ofSize: size)
     }
 
-    static func textAlignment(_ a: Int) -> NSTextAlignment { a == 1 ? .center : a == 2 ? .right : .left }
+    /// 0 left, 1 center, 2 right, 3 justified (both sides; a paragraph's
+    /// last line left, as in Photoshop's Justify Last Left). Justified text
+    /// only spreads where lines wrap.
+    static func textAlignment(_ a: Int) -> NSTextAlignment {
+        switch a {
+        case 1: return .center
+        case 2: return .right
+        case 3: return .justified
+        default: return .left
+        }
+    }
 
     /// The text set as a string of attributes, its sizes `k` times canvas
     /// pixels (1 to draw its picture; view points per canvas pixel to
