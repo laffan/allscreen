@@ -818,6 +818,8 @@ final class GroupChipBar: UIView {
         var title: String
         /// The open layer's group.
         var open: Bool
+        /// The layer's kind, as a symbol beside its name (nil: none).
+        var icon: String? = nil
     }
 
     /// A group's name tapped: its chip, to point a popover at.
@@ -1018,6 +1020,7 @@ private final class GroupChipView: UIView {
     var onShift: ((Int) -> Bool)?
     let swatchView = UIView()
     private let label = UILabel()
+    private let kind = UIImageView()
     private let isCanvas: Bool
     static let swatchWidth: CGFloat = 40
 
@@ -1037,7 +1040,18 @@ private final class GroupChipView: UIView {
         label.font = .systemFont(ofSize: 15, weight: .medium)
         label.textColor = .white
         label.lineBreakMode = .byTruncatingTail
-        for v in [swatchView, edge, label] as [UIView] {
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        kind.tintColor = UIColor(white: 1, alpha: 0.75)
+        kind.contentMode = .center
+        kind.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+        kind.isHidden = true
+        kind.setContentCompressionResistancePriority(.required, for: .horizontal)
+        kind.setContentHuggingPriority(.required, for: .horizontal)
+        let name = UIStackView(arrangedSubviews: [kind, label])
+        name.spacing = 5
+        name.alignment = .center
+        name.isUserInteractionEnabled = false
+        for v in [swatchView, edge, name] as [UIView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
@@ -1050,9 +1064,9 @@ private final class GroupChipView: UIView {
             edge.topAnchor.constraint(equalTo: topAnchor),
             edge.bottomAnchor.constraint(equalTo: bottomAnchor),
             edge.widthAnchor.constraint(equalToConstant: 1 / max(UIScreen.main.scale, 1)),
-            label.leadingAnchor.constraint(equalTo: swatchView.trailingAnchor, constant: 10),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -10),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            name.leadingAnchor.constraint(equalTo: swatchView.trailingAnchor, constant: 10),
+            name.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -10),
+            name.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
         if !canvas {
@@ -1088,11 +1102,22 @@ private final class GroupChipView: UIView {
         if !isCanvas { groupID = c.id }
         swatchView.backgroundColor = c.color
         label.text = c.title
+        kind.image = c.icon.flatMap { UIImage(systemName: $0) }
+        kind.isHidden = kind.image == nil
         backgroundColor = UIColor(white: c.open ? 0.42 : 0.3, alpha: 1)
         layer.borderWidth = c.open ? 1.5 : 0
         layer.borderColor = UIColor(white: 1, alpha: 0.85).cgColor
         if !isCanvas {
-            accessibilityLabel = "Color group, \(c.title)"
+            let what: String? = c.icon.map {
+                switch $0 {
+                case "textformat": return "text layer"
+                case "photo": return "image layer"
+                case "square.grid.3x3": return "pattern layer"
+                case "square.on.square": return "clipping layer"
+                default: return "clipped layer"
+                }
+            }
+            accessibilityLabel = "Color group, \(c.title)" + (what.map { ", \($0)" } ?? "")
             accessibilityValue = c.open ? "Open" : nil
         }
     }
@@ -1114,14 +1139,16 @@ private final class GroupChipView: UIView {
 /// The color versions captured, newest first: each its colors (the
 /// groups', left to right, then the canvas) and its name. Hovered (or
 /// pressed), the project shows in its colors until the pointer leaves;
-/// tapped, the project takes them. Held: Rename, Replace, Delete.
-final class ColorVersionsViewController: UIViewController {
-    struct Row {
+/// tapped, the project takes them. Swiped: Delete, Rename; held: Rename,
+/// Replace, Delete.
+final class ColorVersionsViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
+    struct Row: Equatable {
         var id: UUID
         var name: String
         var created: Date
-        var colors: [UIColor]
-        var canvas: UIColor
+        /// The groups' colors (sRGB 0...1), as the chips are, and the canvas.
+        var colors: [SIMD3<Float>]
+        var canvas: SIMD3<Float>
     }
 
     /// A version shown for a moment (nil: the project's own colors again).
@@ -1133,9 +1160,12 @@ final class ColorVersionsViewController: UIViewController {
     var onClose: (() -> Void)?
 
     private let rows: () -> [Row]
-    private let scroll = UIScrollView()
-    private let list = UIStackView()
+    private var shown: [Row] = []
+    private let table = UITableView(frame: .zero, style: .plain)
     private let empty = UILabel()
+    /// The row the pointer is over, and the one pressed.
+    private var hovered: UUID?
+    private var pressed: UUID?
     static let width: CGFloat = 340
     static let rowHeight: CGFloat = 56
 
@@ -1150,69 +1180,140 @@ final class ColorVersionsViewController: UIViewController {
         super.viewDidLoad()
         overrideUserInterfaceStyle = .dark
         view.backgroundColor = BarView.fill.withAlphaComponent(1)
-        list.axis = .vertical
-        list.spacing = 2
-        scroll.alwaysBounceVertical = false
-        for v in [scroll, empty] as [UIView] {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            view.addSubview(v)
-        }
-        list.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(list)
+        table.backgroundColor = .clear
+        table.dataSource = self
+        table.delegate = self
+        table.rowHeight = Self.rowHeight
+        table.separatorStyle = .none
+        table.register(ColorVersionCell.self, forCellReuseIdentifier: "version")
+        table.tableHeaderView = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 6))
+        table.tableFooterView = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 6))
         empty.text = "No color versions yet.\nTap + to keep the colors as they are now."
         empty.numberOfLines = 0
         empty.textAlignment = .center
         empty.font = .systemFont(ofSize: 15)
         empty.textColor = .secondaryLabel
+        for v in [table, empty] as [UIView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(v)
+        }
         NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
-            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            list.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 8),
-            list.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -8),
-            list.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor, constant: 8),
-            list.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -8),
+            table.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            table.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            table.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             empty.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor),
             empty.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
             empty.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
         ])
-        reload()
+        shown = rows()
+        table.reloadData()
+        layOut()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        hovered = nil
+        pressed = nil
         onPreview?(nil)
         onClose?()
     }
 
+    /// The list again, only if the versions changed: a preview changes
+    /// the project's colors shown, not the list, and rebuilding the rows
+    /// then would cut the hover or the press short.
     func reload() {
         guard isViewLoaded else { return }
-        let all = rows()
-        for v in list.arrangedSubviews { v.removeFromSuperview() }
-        for r in all {
-            let v = ColorVersionRow(r)
-            v.onHover = { [weak self] on in self?.onPreview?(on ? r.id : nil) }
-            v.onTap = { [weak self] in self?.onApply?(r.id) }
-            v.menu = { [weak self] in self?.menu(for: r) ?? UIMenu(children: []) }
-            v.heightAnchor.constraint(equalToConstant: Self.rowHeight).isActive = true
-            list.addArrangedSubview(v)
-        }
-        empty.isHidden = !all.isEmpty
-        let h = all.isEmpty ? 120 : CGFloat(all.count) * (Self.rowHeight + 2) + 16
+        let now = rows()
+        guard now != shown else { return }
+        shown = now
+        table.reloadData()
+        layOut()
+    }
+
+    private func layOut() {
+        empty.isHidden = !shown.isEmpty
+        let h = shown.isEmpty ? 120 : CGFloat(shown.count) * Self.rowHeight + 12
         preferredContentSize = CGSize(width: Self.width, height: min(max(h, 120), 460))
     }
 
-    private func menu(for r: Row) -> UIMenu {
-        UIMenu(children: [
-            UIAction(title: "Rename", image: UIImage(systemName: "pencil")) { [weak self] _ in self?.askRename(r) },
-            UIAction(title: "Replace with Current Colors", image: UIImage(systemName: "arrow.triangle.2.circlepath")) {
-                [weak self] _ in self?.onReplace?(r.id)
-            },
-            UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
-                self?.onDelete?(r.id)
-            },
-        ])
+    /// The version shown: the one pressed, or else the one hovered.
+    private func preview() {
+        onPreview?(pressed ?? hovered)
+    }
+
+    // MARK: Table
+
+    func numberOfSections(in tableView: UITableView) -> Int { 1 }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { shown.count }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "version", for: indexPath) as! ColorVersionCell
+        let r = shown[indexPath.row]
+        cell.show(r)
+        cell.onHover = { [weak self] on in
+            guard let self = self else { return }
+            if on { self.hovered = r.id } else if self.hovered == r.id { self.hovered = nil }
+            self.preview()
+        }
+        return cell
+    }
+
+    func tableView(_ tableView: UITableView, didHighlightRowAt indexPath: IndexPath) {
+        guard indexPath.row < shown.count else { return }
+        pressed = shown[indexPath.row].id
+        preview()
+    }
+
+    func tableView(_ tableView: UITableView, didUnhighlightRowAt indexPath: IndexPath) {
+        // A moment later: a tap's selection comes after it, and takes the
+        // colors without their going back first.
+        let id = indexPath.row < shown.count ? shown[indexPath.row].id : nil
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.pressed == id else { return }
+            self.pressed = nil
+            self.preview()
+        }
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: false)
+        guard indexPath.row < shown.count else { return }
+        pressed = nil
+        hovered = nil
+        onApply?(shown[indexPath.row].id)
+    }
+
+    func tableView(_ tableView: UITableView,
+                   trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        guard indexPath.row < shown.count else { return nil }
+        let r = shown[indexPath.row]
+        let delete = UIContextualAction(style: .destructive, title: "Delete") { [weak self] _, _, done in
+            self?.onDelete?(r.id)
+            done(true)
+        }
+        let rename = UIContextualAction(style: .normal, title: "Rename") { [weak self] _, _, done in
+            self?.askRename(r)
+            done(true)
+        }
+        return UISwipeActionsConfiguration(actions: [delete, rename])
+    }
+
+    func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath,
+                   point: CGPoint) -> UIContextMenuConfiguration? {
+        guard indexPath.row < shown.count else { return nil }
+        let r = shown[indexPath.row]
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            UIMenu(children: [
+                UIAction(title: "Rename", image: UIImage(systemName: "pencil")) { _ in self?.askRename(r) },
+                UIAction(title: "Replace with Current Colors",
+                         image: UIImage(systemName: "arrow.triangle.2.circlepath")) { _ in self?.onReplace?(r.id) },
+                UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
+                    self?.onDelete?(r.id)
+                },
+            ])
+        }
     }
 
     private func askRename(_ r: Row) {
@@ -1233,18 +1334,15 @@ final class ColorVersionsViewController: UIViewController {
 }
 
 /// A color version in the list: a swatch for each group's color and the
-/// canvas's, its name and when it was captured.
-private final class ColorVersionRow: UIControl {
+/// canvas's, its name and when it was captured; shaded while hovered or
+/// pressed.
+private final class ColorVersionCell: UITableViewCell {
     var onHover: ((Bool) -> Void)?
-    var onTap: (() -> Void)?
-    var menu: (() -> UIMenu)?
-    private var previewing = false {
-        didSet {
-            guard previewing != oldValue else { return }
-            backgroundColor = previewing ? UIColor(white: 1, alpha: 0.12) : .clear
-            onHover?(previewing)
-        }
-    }
+    private let shade = UIView()
+    private let swatches = UIStackView()
+    private let name = UILabel()
+    private let when = UILabel()
+    private var hovering = false
     private static let dateFormat: DateFormatter = {
         let f = DateFormatter()
         f.dateStyle = .medium
@@ -1253,16 +1351,50 @@ private final class ColorVersionRow: UIControl {
         return f
     }()
 
-    init(_ r: ColorVersionsViewController.Row) {
-        super.init(frame: .zero)
-        layer.cornerRadius = PanelStyle.radius
-        layer.cornerCurve = .continuous
-        let swatches = UIStackView()
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        backgroundColor = .clear
+        selectionStyle = .none
+        shade.layer.cornerRadius = PanelStyle.radius
+        shade.layer.cornerCurve = .continuous
+        shade.isUserInteractionEnabled = false
         swatches.spacing = 3
-        swatches.isUserInteractionEnabled = false
-        func swatch(_ c: UIColor, canvas: Bool) -> UIView {
+        swatches.alignment = .center
+        name.font = .systemFont(ofSize: 15, weight: .medium)
+        name.textColor = .label
+        when.font = .systemFont(ofSize: 12)
+        when.textColor = .secondaryLabel
+        let text = UIStackView(arrangedSubviews: [name, when])
+        text.axis = .vertical
+        text.spacing = 1
+        let row = UIStackView(arrangedSubviews: [swatches, text])
+        row.spacing = 12
+        row.alignment = .center
+        for v in [shade, row] as [UIView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            contentView.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            shade.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 8),
+            shade.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8),
+            shade.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 2),
+            shade.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -2),
+            row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 18),
+            row.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -18),
+            row.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+        ])
+        contentView.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:))))
+        accessibilityTraits = .button
+        accessibilityHint = "Gives the project these colors"
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    func show(_ r: ColorVersionsViewController.Row) {
+        for v in swatches.arrangedSubviews { v.removeFromSuperview() }
+        func swatch(_ c: SIMD3<Float>, canvas: Bool) -> UIView {
             let s = UIView()
-            s.backgroundColor = c
+            s.backgroundColor = UIColor(red: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1)
             s.layer.cornerRadius = canvas ? 4 : 11
             s.layer.borderWidth = 1
             s.layer.borderColor = UIColor(white: 1, alpha: 0.35).cgColor
@@ -1271,59 +1403,42 @@ private final class ColorVersionRow: UIControl {
             return s
         }
         for c in r.colors { swatches.addArrangedSubview(swatch(c, canvas: false)) }
+        if let last = swatches.arrangedSubviews.last { swatches.setCustomSpacing(8, after: last) }
         swatches.addArrangedSubview(swatch(r.canvas, canvas: true))
-        swatches.setCustomSpacing(8, after: swatches.arrangedSubviews[max(0, swatches.arrangedSubviews.count - 2)])
-        let name = UILabel()
         name.text = r.name
-        name.font = .systemFont(ofSize: 15, weight: .medium)
-        name.textColor = .label
-        let when = UILabel()
         when.text = Self.dateFormat.string(from: r.created)
-        when.font = .systemFont(ofSize: 12)
-        when.textColor = .secondaryLabel
-        let text = UIStackView(arrangedSubviews: [name, when])
-        text.axis = .vertical
-        text.spacing = 1
-        text.isUserInteractionEnabled = false
-        let row = UIStackView(arrangedSubviews: [swatches, text])
-        row.spacing = 12
-        row.alignment = .center
-        row.isUserInteractionEnabled = false
-        row.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(row)
-        NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            row.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -10),
-            row.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
-        addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:))))
-        addAction(UIAction { [weak self] _ in self?.previewing = true }, for: .touchDown)
-        addAction(UIAction { [weak self] _ in self?.previewing = false }, for: [.touchUpOutside, .touchCancel])
-        addAction(UIAction { [weak self] _ in
-            self?.previewing = false
-            self?.onTap?()
-        }, for: .touchUpInside)
-        // Held: its menu (UIControl's own context menu interaction).
-        isContextMenuInteractionEnabled = true
-        isAccessibilityElement = true
-        accessibilityTraits = .button
         accessibilityLabel = r.name
         accessibilityValue = when.text
-        accessibilityHint = "Gives the project these colors"
+        hovering = false
+        updateShade()
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        if hovering { onHover?(false) }
+        hovering = false
+        onHover = nil
+    }
+
+    override func setHighlighted(_ highlighted: Bool, animated: Bool) {
+        super.setHighlighted(highlighted, animated: animated)
+        updateShade()
+    }
+
+    private func updateShade() {
+        shade.backgroundColor = isHighlighted ? UIColor(white: 1, alpha: 0.18)
+            : hovering ? UIColor(white: 1, alpha: 0.1) : .clear
+    }
 
     @objc private func hovered(_ g: UIHoverGestureRecognizer) {
+        let on: Bool
         switch g.state {
-        case .began, .changed: previewing = true
-        default: previewing = false
+        case .began, .changed: on = true
+        default: on = false
         }
-    }
-
-    override func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
-                                         configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-        previewing = false
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in self?.menu?() }
+        guard on != hovering else { return }
+        hovering = on
+        updateShade()
+        onHover?(on)
     }
 }

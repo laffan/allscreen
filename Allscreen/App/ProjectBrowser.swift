@@ -190,6 +190,13 @@ final class ProjectBrowserViewController: UIViewController, UICollectionViewData
         }
     }
 
+    /// `image` shown turned clockwise by quarter turns.
+    static func turned(_ image: UIImage?, quarters: Int) -> UIImage? {
+        guard let image = image, quarters != 0, let cg = image.cgImage else { return image }
+        let o: UIImage.Orientation = quarters == 1 ? .right : quarters == 2 ? .down : .left
+        return UIImage(cgImage: cg, scale: image.scale, orientation: o)
+    }
+
     /// A project's thumbnail, read again once the project or the
     /// thumbnail itself is newer than the one kept.
     private func thumbnail(_ e: DocumentLibrary.Entry) -> UIImage? {
@@ -210,12 +217,17 @@ final class ProjectBrowserViewController: UIViewController, UICollectionViewData
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "project", for: indexPath) as! ProjectCell
         let e = projects[indexPath.item]
         var detail = "\(e.width) × \(e.height) px"
-        if let s = library.stack(e.id) {
+        let stack = library.stack(e.id)
+        if let s = stack {
             detail = PrintSize.describe(width: s.width, height: s.height, dpi: s.resolution, units: s.printUnits)
         }
-        cell.show(name: e.name, detail: detail, picture: thumbnail(e),
-                  aspect: e.height > 0 ? CGFloat(e.width) / CGFloat(e.height) : 0.77,
-                  open: e.id == current())
+        // Turned as the project was left on the canvas (a quarter turn
+        // shows a landscape page as portrait); the picture itself is not.
+        let turns = ((stack?.quarterTurns ?? 0) % 4 + 4) % 4
+        var aspect = e.height > 0 ? CGFloat(e.width) / CGFloat(e.height) : 0.77
+        if turns % 2 == 1 { aspect = 1 / max(aspect, 0.01) }
+        cell.show(name: e.name, detail: detail, picture: Self.turned(thumbnail(e), quarters: turns),
+                  aspect: aspect, open: e.id == current())
         cell.progress = e.id == loading ? loadingProgress : nil
         return cell
     }

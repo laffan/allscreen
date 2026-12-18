@@ -3525,6 +3525,7 @@ final class CanvasViewController: UIViewController {
     private func afterLoad() {
         squareUpIfNewItem()
         colorUndoLoaded()
+        notePatternLayer()
         currentSurface = renderer.flatMap { SurfaceKind(rawValue: $0.latestDocument.currentSurface) } ?? .flat
         updateCanvasControls()
         updateDryTimeControl()
@@ -3539,6 +3540,17 @@ final class CanvasViewController: UIViewController {
     }
 
     // MARK: - Pattern layers
+
+    /// Whether the open layer is a pattern, kept in the project's list so
+    /// the top bar can show it while another layer is open.
+    private func notePatternLayer() {
+        guard let r = renderer, var s = currentStack else { return }
+        let id = r.latestDocument.id
+        let isPattern = r.latestDocument.currentPattern != nil
+        guard let node = s.node(id), !node.isFolder, (node.pattern == true) != isPattern else { return }
+        s.update(id) { $0.pattern = isPattern ? true : nil }
+        library.writeStack(s)
+    }
 
     /// The open layer's tile and repeat, as the canvas shows them (its
     /// frame and the top bar's options), or none.
@@ -4218,6 +4230,8 @@ final class CanvasViewController: UIViewController {
         guard (s.quarterTurns ?? 0) != quarters else { return }
         s.quarterTurns = quarters == 0 ? nil : quarters
         library.writeStack(s)
+        // The grid's thumbnail turns with it.
+        browser?.refresh()
     }
 
     @objc private func panned(_ g: UIPanGestureRecognizer) {
@@ -4340,7 +4354,8 @@ final class CanvasViewController: UIViewController {
             let c = LayerStack.color(of: g)
             return GroupChipBar.Chip(id: g.id,
                                      color: UIColor(red: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1),
-                                     title: shown?.name ?? g.name, open: g.id == openGroup)
+                                     title: shown?.name ?? g.name, open: g.id == openGroup,
+                                     icon: shown?.kindSymbol)
         }
         let paper = s.paper
         groupChips.set(chips, canvas: UIColor(red: CGFloat(paper.x), green: CGFloat(paper.y), blue: CGFloat(paper.z),
@@ -4699,15 +4714,12 @@ final class CanvasViewController: UIViewController {
     /// its own color, as it does when the version is used).
     private func colorVersionRows() -> [ColorVersionsViewController.Row] {
         guard let s = currentStack else { return [] }
-        func ui(_ c: SIMD3<Float>) -> UIColor {
-            UIColor(red: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1)
-        }
         return (s.colorVersions ?? []).reversed().map { v in
             var t = s
             t.applyColors(v)
             return ColorVersionsViewController.Row(id: v.id, name: v.name, created: v.created,
-                                                   colors: t.groups.map { ui(LayerStack.color(of: $0)) },
-                                                   canvas: ui(t.paper))
+                                                   colors: t.groups.map { LayerStack.color(of: $0) },
+                                                   canvas: t.paper)
         }
     }
 

@@ -50,6 +50,23 @@ struct LayerNode: Codable, Equatable {
     /// Clipped to the clipping layer under it (directly, or under the
     /// layers clipped to it), in its folder.
     var clipped: Bool? = nil
+    /// A pattern layer (its drawing repeats a tile; the drawing keeps the
+    /// repeat, this is for showing it without opening the layer).
+    var pattern: Bool? = nil
+}
+
+extension LayerNode {
+    /// The symbol for the kind of layer it is, shown beside its name in
+    /// the top bar: text, image, pattern, clipping (a mask) or clipped;
+    /// nil for a plain drawing layer.
+    var kindSymbol: String? {
+        if text != nil { return "textformat" }
+        if image != nil { return "photo" }
+        if pattern == true { return "square.grid.3x3" }
+        if clipping == true { return "square.on.square" }
+        if clipped == true { return "arrow.turn.left.down" }
+        return nil
+    }
 }
 
 /// Where a row sits: in a folder (nil: at the top level), at an index of
