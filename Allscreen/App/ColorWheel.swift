@@ -17,9 +17,12 @@ final class GroupColorViewController: UIViewController {
 
     var onChange: (([Float]) -> Void)?
     var onDone: (([Float]) -> Void)?
-    /// The eyedropper at the top right was tapped: the picker closes (as
-    /// it is, onDone) and the canvas is picked from (set before it shows).
+    /// The eyedropper at the top right was tapped: the canvas is picked
+    /// from while the picker stays open (set before it shows); the color
+    /// picked comes back through takePicked.
     var onEyedropper: (() -> Void)?
+    /// The picker has closed (after onDone).
+    var onClose: (() -> Void)?
     private let original: UIColor
     private let heading: String
     private let wheel = ColorWheelView()
@@ -74,10 +77,7 @@ final class GroupColorViewController: UIViewController {
         let dropper = UIButton(configuration: dropConfig)
         dropper.accessibilityLabel = "Eyedropper"
         dropper.accessibilityHint = "Picks a color from the canvas."
-        dropper.addAction(UIAction { [weak self] _ in
-            guard let self = self, let pick = self.onEyedropper else { return }
-            self.dismiss(animated: true) { pick() }
-        }, for: .touchUpInside)
+        dropper.addAction(UIAction { [weak self] _ in self?.onEyedropper?() }, for: .touchUpInside)
         dropper.isHidden = onEyedropper == nil
         let titleRow = UIStackView(arrangedSubviews: [title, UIView(), dropper])
         titleRow.alignment = .center
@@ -148,7 +148,12 @@ final class GroupColorViewController: UIViewController {
         }
         onDone?(rgb)
         onDone = nil
+        onClose?()
+        onClose = nil
     }
+
+    /// A color picked from the canvas with the eyedropper: as if chosen here.
+    func takePicked(_ c: UIColor) { take(c, fromWheel: false) }
 
     private func sectionLabel(_ text: String) -> UILabel {
         let l = UILabel()
@@ -615,6 +620,9 @@ final class EyedropperOverlay: UIView {
             }
         }
     }
+
+    /// Takes no color and goes (its picker closed).
+    func cancel() { finish(nil) }
 
     private func finish(_ color: UIColor?) {
         guard let done = onDone else { return }

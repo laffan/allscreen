@@ -161,8 +161,9 @@ final class CanvasViewController: UIViewController {
     private let errorLabel = UILabel()
 
     private let progressLabel = UILabel()
-    /// At the top bar's right: the project's print size.
-    private let sizeLabel = UILabel()
+    /// The project's print size ("11 × 17 in · 300 dpi"), at the top of
+    /// the menu.
+    private var documentInfo = ""
     private let progressBar = UIProgressView(progressViewStyle: .default)
     private var editButtons: [UIButton] = []
     /// Off while a project opens: no undo then.
@@ -178,9 +179,28 @@ final class CanvasViewController: UIViewController {
     /// Space between the canvas and the bars, and the screen's edges.
     private static let canvasMargin: CGFloat = 15
     private weak var progressStack: UIView?
-    // The project's color groups and their layers: a dropdown in the
-    // top bar (the open layer's group color and name on it).
-    private let layersButton = UIButton(configuration: .gray())
+    // The project's color groups, left to right across the top bar (each
+    // its color and its layer's name); tapped, a group's layers.
+    private let groupChips = GroupChipBar()
+    /// The layer last open in each group, which its chip names.
+    private var lastLayerOfGroup: [UUID: UUID] = [:]
+    // At the top bar's right: the color versions kept, and + to keep the
+    // colors as they are now.
+    private var versionsButton = UIButton()
+    private var captureButton = UIButton()
+    private weak var versionsList: ColorVersionsViewController?
+    private weak var versionsTools: UIView?
+    /// A version shown for a moment (its list hovered): the layers and the
+    /// chips in its colors, the project's own unchanged.
+    private var colorPreview: ColorVersion? {
+        didSet {
+            guard colorPreview != oldValue else { return }
+            applyLayers()
+            refreshLayersButton()
+        }
+    }
+    /// The eyedropper over the canvas, while it is up.
+    private weak var eyedropperOverlay: EyedropperOverlay?
     private weak var layersPanel: ColorGroupsViewController?
     /// Layer pictures being made or written in the background (exports
     /// and copies read them), and what waits for them.
@@ -630,61 +650,61 @@ final class CanvasViewController: UIViewController {
         progress.spacing = 3
         progress.alignment = .leading
         progressStack = progress
-        // The color groups: the open layer's group color and its name;
-        // tap for the groups and their layers.
-        var layersConfig = UIButton.Configuration.gray()
-        layersConfig.image = UIImage(systemName: "circle.fill")
-        layersConfig.imagePadding = 8
-        layersConfig.baseBackgroundColor = UIColor(white: 0.3, alpha: 1)
-        layersConfig.baseForegroundColor = .white
-        layersConfig.titleLineBreakMode = .byTruncatingTail
-        layersConfig.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 12)
-        layersButton.configuration = layersConfig
-        layersButton.isHidden = true
-        layersButton.addTarget(self, action: #selector(layersTapped), for: .touchUpInside)
-        layersButton.heightAnchor.constraint(equalToConstant: 40).isActive = true
-        layersButton.widthAnchor.constraint(lessThanOrEqualToConstant: 260).isActive = true
-        layersButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        progress.isHidden = true
+        // The color groups, left to right across the bar: tap one for its
+        // layers, hold one to drag it to another place.
+        groupChips.isHidden = true
+        groupChips.onTap = { [weak self] id, chip in self?.showLayersPanel(group: id, from: chip) }
+        groupChips.onMove = { [weak self] id, gap in self?.moveGroup(id, toGap: gap) }
+        groupChips.onAdd = { [weak self] in self?.layerAction(.newGroup) }
+        groupChips.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
+        groupChips.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
         // A pattern layer: how its tile repeats.
         patternBar.isHidden = true
         patternBar.onChange = { [weak self] mode, count in self?.setPatternRepeat(mode, count: count) }
-        let leftGroup = UIStackView(arrangedSubviews: [nav, layersButton, patternBar, progress])
-        leftGroup.axis = .horizontal
-        leftGroup.spacing = 16
-        leftGroup.alignment = .center
 
-        // On the right: the print size.
-        sizeLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
-        sizeLabel.textColor = .secondaryLabel
-        sizeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        // Tapped: Crop.
-        sizeLabel.isUserInteractionEnabled = true
-        sizeLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(sizeTapped)))
-        sizeLabel.accessibilityTraits = .button
-        sizeLabel.accessibilityHint = "Crops the page"
+        // On the right: the color versions (hover one to see it, tap to
+        // take it), then + to keep the colors as they are now; joined.
+        versionsButton = makeSegment("swatchpalette", label: "Color versions", fixedWidth: false)
+        if versionsButton.configuration?.image == nil || UIImage(systemName: "swatchpalette") == nil {
+            versionsButton.configuration?.image = UIImage(systemName: "paintpalette")
+        }
+        versionsButton.configuration?.imagePadding = 6
+        versionsButton.accessibilityHint = "Shows the color versions kept. Hover one to see it; tap to use it"
+        versionsButton.addAction(UIAction { [weak self] _ in self?.showColorVersions() }, for: .touchUpInside)
+        captureButton = makeSegment("plus", label: "Keep color version")
+        captureButton.accessibilityHint = "Keeps the colors as they are now, to come back to"
+        captureButton.addAction(UIAction { [weak self] _ in self?.captureColorVersion() }, for: .touchUpInside)
+        let versions = UIStackView(arrangedSubviews: [versionsButton, captureButton])
+        versions.axis = .horizontal
+        versions.spacing = 1
+        versions.backgroundColor = UIColor(white: 0.17, alpha: 1)
+        versions.layer.cornerRadius = 10
+        versions.layer.cornerCurve = .continuous
+        versions.clipsToBounds = true
+        versions.isHidden = true
+        versionsTools = versions
 
+        let row = UIStackView(arrangedSubviews: [nav, groupChips, patternBar, progress, versions])
+        row.axis = .horizontal
+        row.spacing = 16
+        row.alignment = .center
         let topRow = LayoutReportingView(frame: .zero)
         topRowView = topRow
-        var rowConstraints: [NSLayoutConstraint] = []
-        for v in [leftGroup, sizeLabel] as [UIView] {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            topRow.addSubview(v)
-            rowConstraints += [
-                v.centerYAnchor.constraint(equalTo: topRow.centerYAnchor),
-                v.topAnchor.constraint(greaterThanOrEqualTo: topRow.topAnchor),
-                v.bottomAnchor.constraint(lessThanOrEqualTo: topRow.bottomAnchor),
-            ]
-        }
+        row.translatesAutoresizingMaskIntoConstraints = false
+        topRow.addSubview(row)
         let snug = topRow.heightAnchor.constraint(equalToConstant: 0)
         snug.priority = UILayoutPriority(1)
-        rowConstraints += [
-            leftGroup.leadingAnchor.constraint(equalTo: topRow.leadingAnchor),
-            sizeLabel.leadingAnchor.constraint(greaterThanOrEqualTo: leftGroup.trailingAnchor, constant: 16),
-            sizeLabel.trailingAnchor.constraint(equalTo: topRow.trailingAnchor),
+        NSLayoutConstraint.activate([
+            row.centerYAnchor.constraint(equalTo: topRow.centerYAnchor),
+            row.topAnchor.constraint(greaterThanOrEqualTo: topRow.topAnchor),
+            row.bottomAnchor.constraint(lessThanOrEqualTo: topRow.bottomAnchor),
+            row.leadingAnchor.constraint(equalTo: topRow.leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: topRow.trailingAnchor),
+            groupChips.heightAnchor.constraint(equalToConstant: GroupChipBar.height),
             snug,
-        ]
-        NSLayoutConstraint.activate(rowConstraints)
-        editButtons = [dryButton, docsButton, menuButton]
+        ])
+        editButtons = [dryButton, docsButton, menuButton, captureButton]
 
         let stack = UIStackView(arrangedSubviews: [topRow])
         stack.axis = .vertical
@@ -806,11 +826,18 @@ final class CanvasViewController: UIViewController {
                 r.viewTurn = 0
             }, at: 0)
         }
+        // The print size, first; chosen, Crop.
+        if !documentInfo.isEmpty {
+            let crop = UIAction(title: documentInfo, image: UIImage(systemName: "crop"),
+                                attributes: editsEnabled ? [] : .disabled) { [weak self] _ in self?.startCrop() }
+            crop.subtitle = "Crop…"
+            items.insert(UIMenu(options: .displayInline, children: [crop]), at: 0)
+        }
         return items
     }
 
     /// One piece of the joined buttons at the top left: an icon.
-    private func makeSegment(_ symbol: String, label: String) -> UIButton {
+    private func makeSegment(_ symbol: String, label: String, fixedWidth: Bool = true) -> UIButton {
         var config = UIButton.Configuration.gray()
         config.image = UIImage(systemName: symbol) ?? UIImage(systemName: "square")
         config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
@@ -823,7 +850,12 @@ final class CanvasViewController: UIViewController {
         b.accessibilityLabel = label
         b.largeContentTitle = label
         b.showsLargeContentViewer = true
-        b.widthAnchor.constraint(equalToConstant: 50).isActive = true
+        // (Or at least that wide, with a count beside its icon.)
+        if fixedWidth {
+            b.widthAnchor.constraint(equalToConstant: 50).isActive = true
+        } else {
+            b.widthAnchor.constraint(greaterThanOrEqualToConstant: 50).isActive = true
+        }
         b.heightAnchor.constraint(equalToConstant: 40).isActive = true
         return b
     }
@@ -2941,7 +2973,6 @@ final class CanvasViewController: UIViewController {
 
     private var cropOverlay: CropOverlayView?
 
-    @objc private func sizeTapped() { startCrop() }
 
     /// The page in the canvas view's points, as it is shown now.
     private func pageOnScreen() -> CGRect? {
@@ -3474,10 +3505,10 @@ final class CanvasViewController: UIViewController {
         guard let r = renderer else { return }
         let size = r.latestDocument.canvasSize
         if let s = currentStack {
-            sizeLabel.text = PrintSize.describe(width: size.width, height: size.height, dpi: s.resolution,
-                                                units: s.printUnits)
+            documentInfo = PrintSize.describe(width: size.width, height: size.height, dpi: s.resolution,
+                                              units: s.printUnits)
         } else {
-            sizeLabel.text = "\(size.width) × \(size.height) px"
+            documentInfo = "\(size.width) × \(size.height) px"
         }
         browser?.refresh()
     }
@@ -3645,8 +3676,10 @@ final class CanvasViewController: UIViewController {
         dryTimeScrub.isEnabled = !busy
         progressLabel.text = p.map { String(format: "\(verb) %.0f%%", $0 * 100) }
         progressBar.isHidden = !busy
+        progressStack?.isHidden = !busy
         if let p = p { progressBar.setProgress(Float(p), animated: false) }
-        layersButton.isEnabled = !busy
+        groupChips.isEnabled = !busy
+        versionsButton.isEnabled = !busy
         if revealOnOpen, let p = p { browser?.setLoadingProgress(p) }
     }
 
@@ -4230,41 +4263,69 @@ final class CanvasViewController: UIViewController {
         renderer.flatMap { library.stack(ofLayer: $0.latestDocument.id) }
     }
 
-    /// The top bar's color groups button: the open layer's group color
-    /// and its name; and the list again if it is up.
+    /// The top bar's color groups: each group's color (a version's, while
+    /// one is previewed) and the name of its open layer, or the one last
+    /// open in it, or its top layer; the color versions kept; and the
+    /// group's list again if it is up.
     private func refreshLayersButton() {
-        guard let r = renderer, let s = library.stack(ofLayer: r.latestDocument.id) else {
-            if !layersButton.isHidden {
-                layersButton.isHidden = true
+        guard let r = renderer, var s = library.stack(ofLayer: r.latestDocument.id) else {
+            if !groupChips.isHidden {
+                groupChips.isHidden = true
+                versionsTools?.isHidden = true
                 view.setNeedsLayout()
             }
-            if let panel = layersPanel, panel.presentingViewController != nil { panel.dismiss(animated: true) }
+            for vc in [layersPanel, versionsList] as [UIViewController?] {
+                if let vc = vc, vc.presentingViewController != nil { vc.dismiss(animated: true) }
+            }
             return
         }
-        let id = r.latestDocument.id
-        let layer = s.node(id)?.name ?? ""
-        let group = s.group(of: id)
-        let c = LayerStack.color(of: group)
-        var config = layersButton.configuration
-        // The group's color and the layer's name (the group's own name
-        // is for Photoshop files).
-        config?.title = layer
-        config?.image = UIImage(systemName: "circle.fill")?.withTintColor(
-            UIColor(red: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1), renderingMode: .alwaysOriginal)
-        layersButton.configuration = config
-        layersButton.accessibilityLabel = "Color groups"
-        layersButton.accessibilityValue = config?.title
-        if layersButton.isHidden {
-            layersButton.isHidden = false
+        if let p = colorPreview { s.applyColors(p) }
+        let open = r.latestDocument.id
+        let openGroup = s.group(of: open)?.id
+        if let g = openGroup, g != open { lastLayerOfGroup[g] = open }
+        let chips = s.groups.map { g -> GroupChipBar.Chip in
+            let layers = layersIn(g)
+            let shown = layers.first { $0.id == open }
+                ?? lastLayerOfGroup[g.id].flatMap { id in layers.first { $0.id == id } }
+                ?? layers.first
+            let c = LayerStack.color(of: g)
+            return GroupChipBar.Chip(id: g.id,
+                                     color: UIColor(red: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1),
+                                     title: shown?.name ?? g.name, open: g.id == openGroup)
+        }
+        groupChips.set(chips, canAdd: s.groups.count < ColorGroups.limit)
+        let kept = s.colorVersions?.count ?? 0
+        versionsButton.configuration?.title = kept > 0 ? "\(kept)" : nil
+        versionsButton.accessibilityValue = "\(kept) kept"
+        if groupChips.isHidden {
+            groupChips.isHidden = false
+            versionsTools?.isHidden = false
             view.setNeedsLayout()
         }
         layersPanel?.reload()
+        versionsList?.reload()
     }
 
-    /// A stroke on a text or image layer, which isn't drawn on: the color
-    /// groups button turns red and says so for a moment, with a warning
+    /// A group's layers, top first, those in folders inside it included.
+    private func layersIn(_ node: LayerNode) -> [LayerNode] {
+        node.children.flatMap { $0.isFolder ? layersIn($0) : [$0] }
+    }
+
+    /// A group dragged to another place among them (the gap it was let go
+    /// in, counted over the groups as they were).
+    private func moveGroup(_ id: UUID, toGap gap: Int) {
+        guard let s = currentStack else { return }
+        let groups = s.groups
+        // Over the list's rows (the groups are its folders).
+        let index = gap < groups.count ? (s.rows.firstIndex { $0.id == groups[gap].id } ?? s.rows.count) : s.rows.count
+        layerAction(.move(id, LayerSlot(folder: nil, index: index)))
+    }
+
+    /// A stroke on a text or image layer, which isn't drawn on: the open
+    /// layer's group turns red and says so for a moment, with a warning
     /// tap. The stroke is felt and refused, not lost without a word.
     private var blockedFlash: DispatchWorkItem?
+    private weak var blockedBanner: UIView?
 
     private func warnBlockedStroke() {
         UINotificationFeedbackGenerator().notificationOccurred(.warning)
@@ -4272,42 +4333,45 @@ final class CanvasViewController: UIViewController {
             : openPictureLayer?.isTextLayer == true ? "Text layer" : "Image layer"
         let message = cutMode ? "\(layer): No lasso select" : "\(layer): can't draw here"
         UIAccessibility.post(notification: .announcement, argument: message)
-        guard !layersButton.isHidden else { return }
+        guard let r = renderer, let g = currentStack?.group(of: r.latestDocument.id),
+              let chip = groupChips.chipView(for: g.id) else { return }
         blockedFlash?.cancel()
-        UIView.transition(with: layersButton, duration: 0.12, options: [.transitionCrossDissolve, .allowUserInteraction]) {
-            var config = self.layersButton.configuration
-            config?.baseBackgroundColor = .systemRed
-            config?.title = message
-            config?.image = UIImage(systemName: "exclamationmark.triangle.fill")?
-                .withTintColor(.white, renderingMode: .alwaysOriginal)
-            self.layersButton.configuration = config
-        }
+        blockedBanner?.removeFromSuperview()
+        // Over the group's chip: red, a warning sign and what was refused.
+        var config = UIButton.Configuration.filled()
+        config.baseBackgroundColor = .systemRed
+        config.baseForegroundColor = .white
+        config.image = UIImage(systemName: "exclamationmark.triangle.fill")
+        config.imagePadding = 6
+        config.title = message
+        config.titleLineBreakMode = .byTruncatingTail
+        config.cornerStyle = .fixed
+        config.background.cornerRadius = 10
+        let banner = UIButton(configuration: config)
+        banner.isUserInteractionEnabled = false
+        banner.frame = chip.bounds
+        banner.alpha = 0
+        chip.addSubview(banner)
+        blockedBanner = banner
+        UIView.animate(withDuration: 0.12) { banner.alpha = 1 }
         let shake = CAKeyframeAnimation(keyPath: "transform.translation.x")
         shake.values = [0, -6, 6, -4, 4, -2, 0]
         shake.duration = 0.35
-        layersButton.layer.add(shake, forKey: "blocked")
-        let restore = DispatchWorkItem { [weak self] in
-            guard let self = self else { return }
-            self.blockedFlash = nil
-            UIView.transition(with: self.layersButton, duration: 0.3,
-                              options: [.transitionCrossDissolve, .allowUserInteraction]) {
-                var config = self.layersButton.configuration
-                config?.baseBackgroundColor = UIColor(white: 0.3, alpha: 1)
-                self.layersButton.configuration = config
-                self.refreshLayersButton()
-            }
+        chip.layer.add(shake, forKey: "blocked")
+        let restore = DispatchWorkItem { [weak self, weak banner] in
+            self?.blockedFlash = nil
+            UIView.animate(withDuration: 0.3, animations: { banner?.alpha = 0 },
+                           completion: { _ in banner?.removeFromSuperview() })
         }
         blockedFlash = restore
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.4, execute: restore)
     }
 
-    @objc private func layersTapped() { showLayersPanel() }
-
-    /// The color picker's eyedropper: the panel goes, a touch on the
-    /// canvas picks a color (as shown) for the group or the canvas, and
-    /// the panel and the picker open again with it.
-    private func startEyedropper(for target: ColorTarget) {
-        guard let s = currentStack, let cv = canvasView else { return }
+    /// The color picker's eyedropper: a touch on the canvas picks a color
+    /// (as shown) for the group or the canvas, into the picker, which stays
+    /// open with the panel under it (the canvas's touches pass them by).
+    private func startEyedropper(for target: ColorTarget, picker: GroupColorViewController) {
+        guard let s = currentStack, let cv = canvasView, eyedropperOverlay == nil else { return }
         let now: SIMD3<Float>
         switch target {
         case .canvas: now = s.paper
@@ -4327,49 +4391,159 @@ final class CanvasViewController: UIViewController {
             r.magnified(atViewPoint: overlay.convert(p, to: cv), scale: cv.contentScaleFactor, diameter: diameter,
                         zoom: EyedropperMagnifier.zoom, completion: done)
         }
-        overlay.onDone = { [weak self] color in
-            guard let self = self else { return }
-            if let c = color {
-                let rgb = GroupColorViewController.rgb(c)
-                Recents.saveColors(Recents.adding(rgb, to: Recents.loadColors()))
-                switch target {
-                case .canvas: self.layerAction(.setCanvasColor(rgb))
-                case .group(let id): self.layerAction(.setColor(id, rgb, final: true))
-                }
-            }
-            self.showLayersPanel { [weak self] in self?.layersPanel?.reopenPicker(target) }
+        overlay.onDone = { [weak self, weak picker] color in
+            // Into the picker, as if chosen there (the group or canvas
+            // follows it live; the picker keeps it as it closes).
+            if let c = color { picker?.takePicked(c) }
+            self?.setEyedropperPassthrough(nil)
         }
-        let show = { [weak self] in
-            guard let self = self else { return }
-            self.view.addSubview(overlay)
-        }
-        if let panel = layersPanel, panel.presentingViewController != nil {
-            panel.dismiss(animated: true, completion: show)
-        } else {
-            show()
+        picker.onClose = { [weak self] in self?.eyedropperOverlay?.cancel() }
+        view.addSubview(overlay)
+        eyedropperOverlay = overlay
+        setEyedropperPassthrough([overlay])
+    }
+
+    /// The canvas's touches pass the open popovers by (the panel and its
+    /// picker) to the eyedropper, instead of closing them.
+    private func setEyedropperPassthrough(_ views: [UIView]?) {
+        var vc: UIViewController? = presentedViewController
+        while let c = vc {
+            c.popoverPresentationController?.passthroughViews = views
+            vc = c.presentedViewController
         }
     }
 
-    private func showLayersPanel(then done: (() -> Void)? = nil) {
+    /// A color group's layers (and its color), under its chip.
+    private func showLayersPanel(group: UUID, from chip: UIView) {
         guard presentedViewController == nil, !opening, currentStack != nil else { return }
         finishPlacing(apply: true)
         let panel = ColorGroupsViewController(stack: { [weak self] in self?.currentStack },
-                                              current: { [weak self] in self?.renderer?.latestDocument.id })
+                                              current: { [weak self] in self?.renderer?.latestDocument.id },
+                                              group: group)
+        panel.groupTitle = { [weak self] id in
+            self?.groupChips.chips.first { $0.id == id }?.title ?? "Group"
+        }
         panel.thumbnail = { [weak self] id, done in
             guard let self = self else { return }
             self.library.layerThumbnail(id, maxSide: 96, then: done)
         }
         panel.onAction = { [weak self] action in self?.layerAction(action) }
+        panel.onEyedropper = { [weak self] target, picker in self?.startEyedropper(for: target, picker: picker) }
         panel.modalPresentationStyle = .popover
-        panel.preferredContentSize = CGSize(width: 360, height: 520)
+        panel.preferredContentSize = CGSize(width: 360, height: 420)
         if let pop = panel.popoverPresentationController {
-            pop.sourceView = layersButton
-            pop.sourceRect = layersButton.bounds
+            pop.sourceView = chip
+            pop.sourceRect = chip.bounds
             pop.permittedArrowDirections = .up
             pop.backgroundColor = BarView.fill
         }
         layersPanel = panel
-        present(panel, animated: true, completion: done)
+        present(panel, animated: true)
+    }
+
+    // MARK: - Color versions
+
+    /// + : the colors as they are now (every group's and the canvas's),
+    /// kept as a new version.
+    private func captureColorVersion() {
+        guard editsEnabled, var s = currentStack else { return }
+        var names = Set((s.colorVersions ?? []).map { $0.name })
+        names.insert("")
+        var n = (s.colorVersions?.count ?? 0) + 1
+        while names.contains("Version \(n)") { n += 1 }
+        s.colorVersions = (s.colorVersions ?? []) + [s.capturedColors(name: "Version \(n)")]
+        library.writeStack(s)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        UIAccessibility.post(notification: .announcement, argument: "Kept as Version \(n)")
+        // The list button pulses, to show where it went.
+        let pulse = CAKeyframeAnimation(keyPath: "transform.scale")
+        pulse.values = [1, 1.12, 1]
+        pulse.duration = 0.3
+        versionsButton.layer.add(pulse, forKey: "kept")
+        refreshLayersButton()
+    }
+
+    /// The versions kept, newest first, under their button.
+    private func showColorVersions() {
+        guard presentedViewController == nil, !opening, currentStack != nil else { return }
+        finishPlacing(apply: true)
+        let list = ColorVersionsViewController(rows: { [weak self] in self?.colorVersionRows() ?? [] })
+        list.onPreview = { [weak self] id in
+            guard let self = self else { return }
+            self.colorPreview = id.flatMap { id in self.currentStack?.colorVersions?.first { $0.id == id } }
+        }
+        // Chosen: the project takes its colors, and the list closes.
+        list.onApply = { [weak self, weak list] id in
+            self?.applyColorVersion(id)
+            list?.dismiss(animated: true)
+        }
+        list.onRename = { [weak self] id, name in
+            self?.changeColorVersions { vs in
+                if let i = vs.firstIndex(where: { $0.id == id }) { vs[i].name = name }
+            }
+        }
+        list.onReplace = { [weak self] id in
+            guard let self = self, let s = self.currentStack else { return }
+            self.changeColorVersions { vs in
+                if let i = vs.firstIndex(where: { $0.id == id }) {
+                    var now = s.capturedColors(name: vs[i].name)
+                    now.id = id
+                    vs[i] = now
+                }
+            }
+        }
+        list.onDelete = { [weak self] id in
+            self?.changeColorVersions { vs in vs.removeAll { $0.id == id } }
+        }
+        list.onClose = { [weak self] in self?.colorPreview = nil }
+        list.modalPresentationStyle = .popover
+        if let pop = list.popoverPresentationController {
+            pop.sourceView = versionsButton
+            pop.sourceRect = versionsButton.bounds
+            pop.permittedArrowDirections = .up
+            pop.backgroundColor = BarView.fill
+        }
+        versionsList = list
+        present(list, animated: true)
+    }
+
+    /// The versions as the list shows them: newest first, each group's
+    /// color left to right as the chips are (a group added since keeps
+    /// its own color, as it does when the version is used).
+    private func colorVersionRows() -> [ColorVersionsViewController.Row] {
+        guard let s = currentStack else { return [] }
+        func ui(_ c: SIMD3<Float>) -> UIColor {
+            UIColor(red: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1)
+        }
+        return (s.colorVersions ?? []).reversed().map { v in
+            var t = s
+            t.applyColors(v)
+            return ColorVersionsViewController.Row(id: v.id, name: v.name, created: v.created,
+                                                   colors: t.groups.map { ui(LayerStack.color(of: $0)) },
+                                                   canvas: ui(t.paper))
+        }
+    }
+
+    private func changeColorVersions(_ change: (inout [ColorVersion]) -> Void) {
+        guard var s = currentStack else { return }
+        var vs = s.colorVersions ?? []
+        change(&vs)
+        s.colorVersions = vs.isEmpty ? nil : vs
+        library.writeStack(s)
+        refreshLayersButton()
+    }
+
+    /// A version tapped: the project takes its colors.
+    private func applyColorVersion(_ id: UUID) {
+        guard let r = renderer, var s = currentStack, let v = s.colorVersions?.first(where: { $0.id == id }) else { return }
+        s.applyColors(v)
+        s.modified = Date()
+        library.writeStack(s)
+        colorPreview = nil
+        r.canvasColor = s.paper
+        applyLayers(thenThumbnail: true)
+        refreshLayersButton()
+        UISelectionFeedbackGenerator().selectionChanged()
     }
 
     /// Lays the other layers under and over the canvas, each in its
@@ -4382,7 +4556,7 @@ final class CanvasViewController: UIViewController {
     private func applyLayers(thenThumbnail: Bool = false, then done: (() -> Void)? = nil) {
         guard let r = renderer else { done?(); return }
         let doc = r.latestDocument
-        guard let s = library.stack(ofLayer: doc.id) else {
+        guard var s = library.stack(ofLayer: doc.id) else {
             r.showLayersAlone()
             r.inkColor = SIMD3<Float>(0, 0, 0)
             r.canvasColor = SIMD3<Float>(1, 1, 1)
@@ -4390,6 +4564,8 @@ final class CanvasViewController: UIViewController {
             done?()
             return
         }
+        // A version previewed: shown in its colors (not kept).
+        if let p = colorPreview { s.applyColors(p) }
         r.inkColor = s.inkColor(of: doc.id)
         r.canvasColor = s.paper
         refreshToolArt()
@@ -4465,7 +4641,8 @@ final class CanvasViewController: UIViewController {
     /// few frames on, once the layers are laid down again).
     private func saveScrapThumbnail() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            guard let self = self, let r = self.renderer, !r.hasPendingLoad,
+            // Not of a version only previewed.
+            guard let self = self, let r = self.renderer, !r.hasPendingLoad, self.colorPreview == nil,
                   let s = self.library.stack(ofLayer: r.document.id) else { return }
             let id = s.id
             r.thumbnail(maxSide: 512) { [weak self] bytes, w, h in
@@ -4616,8 +4793,6 @@ final class CanvasViewController: UIViewController {
         case .setClipped(let id, let on):
             s.update(id) { $0.clipped = on ? true : nil }
             commitStack(s, relayer: true)
-        case .eyedropper(let target):
-            startEyedropper(for: target)
         case .delete(let id):
             deleteLayerRow(id, of: s)
         }

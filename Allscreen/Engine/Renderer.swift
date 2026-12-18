@@ -3502,11 +3502,13 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     /// Whether a view point (UIKit points) is on the page as it is shown.
-    func isInsideFrame(viewPoint p: CGPoint, scale: CGFloat) -> Bool {
+    /// `margin` (UIKit points) widens the page on every side.
+    func isInsideFrame(viewPoint p: CGPoint, scale: CGFloat, margin: CGFloat = 0) -> Bool {
         let f = displayFrame()
         guard f.z > f.x else { return true }
         let q = unturned(SIMD2<Float>(Float(p.x * scale), Float(p.y * scale)))
-        return q.x >= f.x && q.y >= f.y && q.x <= f.z && q.y <= f.w
+        let m = Float(margin * scale)
+        return q.x >= f.x - m && q.y >= f.y - m && q.x <= f.z + m && q.y <= f.w + m
     }
 
     // MARK: - MTKViewDelegate

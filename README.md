@@ -22,15 +22,30 @@ A project is a layered drawing that maps onto a Photoshop file (see [Photoshop f
 
 ## Color groups
 
-The **Color Groups** panel opens from the top bar, where Carnet's layers button was. It lists the groups, top first, and each group's layers.
+The color groups run left to right along the top bar, after the Projects and menu buttons, the top of the list first. Each shows its color and a layer's name: the open layer in the open layer's group (that group's chip is lighter, with a white outline), otherwise the layer last open in that group, or its top layer. The chips share the bar's width, up to 260 points each. A **+** after them makes a new group (it is dimmed once there are five).
+
+* **Tap** a group to open its panel under it: the group's layers and color, and the canvas color.
+* **Hold** a group for about a third of a second, then drag it left or right to reorder the groups; the others move aside to show where it will go. With VoiceOver, each chip has **Move Left** and **Move Right** actions.
+
+The panel shows the one group it was opened from:
 
 * A group is a top-level folder with one color. It can hold any number of layers, and a project has at most five groups. Groups are shown by their color alone, with no name; a Photoshop export still names them (Color 1, Color 2 …).
-* A group's heading has a drag handle and an eye at the left, and a **+** menu (New Layer, New Pattern Layer) and the group's color dot at the right. The handle sits over the layers' pictures, and the dots line up with the canvas's dot under the groups. Drag the handle to move the group up or down the list; a line shows where it will go. Hold the heading for **Delete Group**. A thin rule parts the groups; the open layer's highlight, the canvas row and the button share one corner radius, the thumbnails a smaller one inside it.
+* The group's heading has an eye at the left, and a **+** menu (New Layer, New Pattern Layer) and the group's color dot at the right. The dot lines up with the canvas's dot under the group. Hold the heading for **Delete Group**. The open layer's highlight, the canvas row and the button share one corner radius, the thumbnails a smaller one inside it.
 * A color dot opens the color picker. The picker has a big color wheel, recent colors, and the palettes under the wheel. At the top, a swatch split in two shows the original color and the new one side by side. It scrolls only when the drag starts on its grey background: a touch on the wheel, a swatch or the compared colors is theirs alone.
-* The **eyedropper**, at the picker's top right, closes the picker and the panel. Touch the canvas and drag: a loupe shows the color under the finger and a magnifier the pixels round it. Lifting the finger sets that color (from the canvas as shown) for the group or the canvas, adds it to the recent colors, and opens the panel and the picker again. **Cancel** in the note at the top gives up.
+* The **eyedropper**, at the picker's top right, leaves the picker and the panel open. Touch the canvas and drag: a loupe shows the color under the finger and a magnifier the pixels round it. Lifting the finger puts that color (from the canvas as shown) into the picker, as if it had been picked there, so the group or the canvas takes it. **Cancel** in the note at the top gives up, and so does closing the picker.
 * Under the groups is the **canvas color**, the paper the print is shown on. It goes into exports.
-* Rows can be dragged between groups, hidden, renamed and deleted. The row menu also has **Merge Down**: it draws the layer onto the drawing layer under it, at the canvas's resolution, then removes it. Undo on that layer takes the marks back off.
+* Rows can be dragged up and down, hidden, renamed and deleted. A row's menu has **Move to Group**, which puts the layer at the top of another group. The row menu also has **Merge Down**: it draws the layer onto the drawing layer under it, at the canvas's resolution, then removes it. Undo on that layer takes the marks back off.
 * **Clipping layers** are masks. Hold a layer and choose **Make Clipping Layer** (its name is then underlined; **Release Clipping Layer** undoes it). Layers clipped to it sit directly above it, indented, with a small arrow down to it, and show only where it has ink. To clip a layer, drag it onto the clipping layer (just above it, or among its clipped layers), or choose **Clip to Layer Below** when the layer under it clips or is clipped. A layer dropped at the top of the clipped layers keeps how it was, unless it was pulled sideways while dragged: about an indent to the right clips it, to the left releases it. Dragged anywhere else, it is released; **Release from Clipping Layer** does the same in place. A clipping layer's own ink doesn't show or print: it only decides where its clipped layers show (a pattern clipped to a big dot shows as a dotted disc). A clipping layer with nothing clipped to it is an ordinary layer. While a clipped layer is open, the part its clipping layer hides shows at 30%. While the clipping layer itself is open, its ink shows at 30% so it can be drawn on, and its clipped layers follow each stroke. Hiding the clipping layer hides its clipped layers too. Exports are always clipped. A Photoshop export keeps the clipped layers' own pixels and marks them clipped, as Photoshop does, and gives the clipping layer a fill opacity of 0, so it masks there without showing.
+
+### Color versions
+
+At the right of the top bar are two joined buttons. **+**, at the far right, keeps the colors as they are now: every group's color and the canvas color, as a new color version ("Version 1", "Version 2" …). The button beside it shows how many versions are kept and opens their list, newest first. Each row shows the version's colors (the groups' in the chips' order, then the canvas in a square), its name and when it was kept.
+
+* **Hover** over a row (with a pointer, or an Apple Pencil that hovers) and the canvas, the chips and the tool icons show that version's colors. Move off the row, or close the list, and your current colors come back. Pressing a row with a finger shows it the same way while the finger is down.
+* **Tap** a row to use that version. The groups and canvas take its colors, and the list closes. A group made after the version was kept keeps its own color.
+* **Hold** a row for **Rename**, **Replace with Current Colors** and **Delete**.
+
+Versions are saved with the project. Showing a version on hover changes nothing in the project.
 
 On the canvas, the open layer draws live in its group's color. The other layers lie under and over it in their own groups' colors. The canvas shows marks as print ink: their coverage, with no light, relief or texture on top.
 
@@ -61,9 +76,11 @@ Above the tools are four buttons, in a dark rounded tray of their own (as the br
 
 On the canvas, a two-finger tap undoes and a three-finger tap redoes.
 
+A stroke may start off the page. It is drawn as if the page went on past its edge, so where it crosses onto the page it has the width, pressure and ink it would have there. Only the part on the page leaves marks. A stroke that never comes within 48 points of the page is dropped. A tap on a text or image layer, or with the text tool, still has to land on the page.
+
 ### Crop
 
-Tap the print size at the top right of the top bar to crop the page. The page is fitted, square to the screen, with a box round all of it, and stays still while the box is up (the canvas's pan, zoom and turn are off). Drag inside the box to move it, or drag a corner or edge to size it. Its size shows above it, in the project's units and in pixels. Tap the size to type it exactly: width and height in inches, centimeters or pixels (kept inside the page, the box's middle staying put). **Crop** cuts this project to the box after a confirmation, as it can't be undone. **New Copy** makes a cropped copy and opens it, leaving this project as it is. The copy's thumbnail in the file list shows the cropped page. Every layer shows only the part in the box, at the same resolution and on the same paper, and nothing is enlarged. Image and text layers, a pattern's tile and the ruler guides keep their place on the page; guides outside the box go. A radial pattern turns about the new page's middle.
+The menu (☰) shows the project's print size at the top ("11 × 17 in · 300 dpi"); choose it to crop the page. The page is fitted, square to the screen, with a box round all of it, and stays still while the box is up (the canvas's pan, zoom and turn are off). Drag inside the box to move it, or drag a corner or edge to size it. Its size shows above it, in the project's units and in pixels. Tap the size to type it exactly: width and height in inches, centimeters or pixels (kept inside the page, the box's middle staying put). **Crop** cuts this project to the box after a confirmation, as it can't be undone. **New Copy** makes a cropped copy and opens it, leaving this project as it is. The copy's thumbnail in the file list shows the cropped page. Every layer shows only the part in the box, at the same resolution and on the same paper, and nothing is enlarged. Image and text layers, a pattern's tile and the ruler guides keep their place on the page; guides outside the box go. A radial pattern turns about the new page's middle.
 
 ### Image layers
 
@@ -71,7 +88,7 @@ A pasted or dropped image becomes a layer of its own, like a Photoshop smart obj
 
 An image layer is not painted on. Tap the canvas while it is open to float it in the transform frame, which offers only Cancel and Done. Merge Down draws it, at the canvas's resolution, into the layer below.
 
-Image and text layers can't be drawn on. A Pencil stroke on one, or dragged from outside its transform frame, does nothing to the layer: the color groups button turns red for a moment and says so ("Text layer: can't draw here"), with a warning tap. A finger dragged outside the frame still moves the layer, and with Move on, any drag does. Text layers can't be cut with the lasso either ("Text layer: No lasso select" in Cut). On an image layer the lasso works: when the outline is closed, **Rasterize Image Layer?** asks to turn the layer into a drawing layer at the canvas's resolution, as it is placed, and the cut goes on from there. That drops the full-resolution original, so the layer can't be scaled up from it again; Undo on the layer then takes the picture off, leaving it empty.
+Image and text layers can't be drawn on. A Pencil stroke on one, or dragged from outside its transform frame, does nothing to the layer: the open layer's group in the top bar turns red for a moment and says so ("Text layer: can't draw here"), with a warning tap. A finger dragged outside the frame still moves the layer, and with Move on, any drag does. Text layers can't be cut with the lasso either ("Text layer: No lasso select" in Cut). On an image layer the lasso works: when the outline is closed, **Rasterize Image Layer?** asks to turn the layer into a drawing layer at the canvas's resolution, as it is placed, and the cut goes on from there. That drops the full-resolution original, so the layer can't be scaled up from it again; Undo on the layer then takes the picture off, leaving it empty.
 
 In the transform frame, and when turning the stamp, a guide or a piece in the stamp editor, holding **Shift** on a hardware keyboard turns in 45° steps only. Without Shift, the stamp and guides still hold briefly at each 45°.
 
@@ -94,7 +111,7 @@ Done makes the text a layer of its own. A tap on it selects it in the transform 
 
 **New Pattern Layer**, in a group's menu, makes a layer whose tile repeats over the whole canvas. The tile shows as a dashed frame, a quarter of the page's shorter side to start, in the middle. Draw in the tile or on any copy of it: every stroke is drawn into the tile, so it shows on every copy. A stroke that crosses the tile's edge carries on at the far edge, so the copies meet without a seam. Drag a handle of the frame with a finger to size the tile; the layer is redrawn from its strokes when you let go. With a brush as the tool, one finger dragged from anywhere outside the tile moves the tile and the design with it, as **Move** does (it stays on the page, and Undo takes it back); inside the tile, one finger still slides the page, and two fingers slide it anywhere. The repeat is shown in blue dashed lines like a guide: around the tile for Brick and Half Drop (one repeat), along every line the tile is mirrored about, across the page, for Mirror, and for Radial around the tile and along the seams, the lines from the middle half way between neighbouring copies. Grid has only the tile's handles.
 
-While a pattern layer is open, the top bar shows how its tile repeats, as a menu on a button shaded like the color groups button:
+While a pattern layer is open, the top bar shows how its tile repeats, as a menu on a button shaded like the color groups:
 * **Grid**: side by side, in rows and columns.
 * **Brick**: each row offset by half a tile.
 * **Half Drop**: each column offset by half a tile.

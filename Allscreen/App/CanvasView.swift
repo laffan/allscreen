@@ -51,6 +51,19 @@ final class CanvasView: MTKView {
     /// placeholder force for them (see feed(_:)).
     private var heldSamples: [StylusSample] = []
     private var strokeStarted = false
+    /// The stroke being held has come near the page. A stroke may start off
+    /// the page: its samples are held until it nears the page, then it
+    /// starts from its first one (so it arrives as wide, loaded and aged as
+    /// it would be there); one that never nears the page leaves nothing.
+    private var strokeNearPage = false
+    /// How far off the page (points) a held stroke counts as near it: past
+    /// the widest brush's half width.
+    private static let nearPageMargin: CGFloat = 48
+
+    private func nearPage(_ t: UITouch) -> Bool {
+        guard let r = renderer else { return true }
+        return r.isInsideFrame(viewPoint: t.location(in: self), scale: contentScaleFactor, margin: Self.nearPageMargin)
+    }
 
     /// True while the Pencil is down on the canvas (a move-tool touch that
     /// has not moved yet does not count; see Renderer.isMoving).
@@ -316,7 +329,12 @@ final class CanvasView: MTKView {
             return
         }
         heldSamples.append(s)
-        // Never hold more than about 40 ms of input at 240 Hz.
+        if !strokeNearPage {
+            strokeNearPage = nearPage(t)
+            guard strokeNearPage else { return }
+        }
+        // Never hold more than about 40 ms of input at 240 Hz (once near
+        // the page).
         if !forceIsEstimated(t) || heldSamples.count >= 10 {
             startHeldStroke(force: forceIsEstimated(t) ? nil : s.force)
         }
@@ -337,8 +355,9 @@ final class CanvasView: MTKView {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard activeTouch == nil, let t = touches.first(where: { accepts($0) }) else { return }
-        // Off the page (slid or zoomed past it) there is no paper to mark.
-        if !moveMode && !cutMode, let r = renderer,
+        // A tap off the page (slid or zoomed past it) sets nothing there; a
+        // stroke may start off it (see strokeNearPage).
+        if (layerTapMode || textMode) && !moveMode && !cutMode, let r = renderer,
            !r.isInsideFrame(viewPoint: t.location(in: self), scale: contentScaleFactor) { return }
         activeTouch = t
         if moveMode && layerTapMode {
@@ -380,6 +399,7 @@ final class CanvasView: MTKView {
         }
         strokeStarted = false
         heldSamples.removeAll()
+        strokeNearPage = false
         snapToEdge = strokeSnap?(t.preciseLocation(in: self))
         let all = event?.coalescedTouches(for: t) ?? [t]
         for touch in all { feed(touch) }
@@ -491,6 +511,13 @@ final class CanvasView: MTKView {
         let all = event?.coalescedTouches(for: t) ?? [t]
         for touch in all.dropLast() { feed(touch) }
         let last = sample(t)
+        if !strokeStarted && !strokeNearPage && !nearPage(t) {
+            // It never came near the page: nothing to draw or keep.
+            heldSamples.removeAll()
+            activeTouch = nil
+            snapToEdge = nil
+            return
+        }
         // A stroke still held here began and ended within the estimate.
         if !strokeStarted { startHeldStroke(force: forceIsEstimated(t) ? nil : last.force) }
         renderer?.strokeEnded(last)

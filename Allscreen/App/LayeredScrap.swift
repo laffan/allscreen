@@ -60,6 +60,18 @@ struct LayerSlot: Equatable {
 }
 
 /// A layered scrap's layers (<scrap id>.layers, JSON).
+/// A color version of a project: every group's color and the canvas's,
+/// captured to come back to (the colors bar at the top right).
+struct ColorVersion: Codable, Equatable {
+    var id: UUID
+    var name: String
+    var created: Date
+    /// Each group's color (sRGB 0...1), by the group's id (uuidString).
+    var colors: [String: [Float]]
+    /// The canvas color (sRGB 0...1).
+    var canvas: [Float]
+}
+
 struct LayerStack: Codable {
     /// The scrap: the desk's entry (name, size, the thumbnail of every layer).
     var id: UUID
@@ -83,6 +95,8 @@ struct LayerStack: Codable {
     var units: String? = nil
     /// The guides dragged out of the rulers (PageGuides), nil: none yet.
     var guides: [PageGuide]? = nil
+    /// Color versions captured (oldest first), nil: none yet.
+    var colorVersions: [ColorVersion]? = nil
 
     // MARK: Clipping
 
@@ -689,6 +703,28 @@ extension LayerStack {
 
     /// The color a layer prints in: its group's.
     func inkColor(of id: UUID) -> SIMD3<Float> { Self.color(of: group(of: id)) }
+
+    // MARK: Color versions
+
+    /// Every group's color and the canvas's as they are now.
+    func capturedColors(name: String) -> ColorVersion {
+        var colors: [String: [Float]] = [:]
+        for g in groups {
+            let c = Self.color(of: g)
+            colors[g.id.uuidString] = [c.x, c.y, c.z]
+        }
+        let p = paper
+        return ColorVersion(id: UUID(), name: name, created: Date(), colors: colors, canvas: [p.x, p.y, p.z])
+    }
+
+    /// The colors of `v`: each group it has takes its color (groups made
+    /// since keep theirs), and the canvas its color.
+    mutating func applyColors(_ v: ColorVersion) {
+        for g in groups {
+            if let c = v.colors[g.id.uuidString], c.count == 3 { update(g.id) { $0.color = c } }
+        }
+        if v.canvas.count == 3 { canvasColor = v.canvas }
+    }
 
     static func rgb(_ c: [Float]?) -> SIMD3<Float>? {
         guard let c = c, c.count >= 3 else { return nil }
