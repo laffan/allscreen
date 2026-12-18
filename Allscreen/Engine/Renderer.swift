@@ -600,6 +600,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let i = SIMD4<Float>(Float(top), Float(left), Float(bottom), Float(right)) * Float(scale)
         guard i != displayInsets else { return }
         displayInsets = i
+        holdViewSize()
         onViewChanged?()
         needsPresent = true
     }
@@ -636,7 +637,13 @@ final class Renderer: NSObject, MTKViewDelegate {
         let a = fitArea()
         return a.origin + a.size * 0.5 + shiftInView(viewShift)
     }
-    private var drawableSize = CGSize.zero { didSet { if drawableSize != oldValue { onViewChanged?() } } }
+    private var drawableSize = CGSize.zero {
+        didSet {
+            guard drawableSize != oldValue else { return }
+            holdViewSize()
+            onViewChanged?()
+        }
+    }
 
     // MARK: Undo
 
@@ -3320,9 +3327,18 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// Zoom by `factor` keeping the canvas point under `viewPoint` fixed.
     func zoom(by factor: Float, around viewPoint: CGPoint, scale: CGFloat) {
         guard canvasWidth > 0 else { return }
+        viewSizeHeld = false
+        zoom(to: viewZoom * factor, around: viewPoint, scale: scale)
+    }
+
+    /// Zoom to `target` (times the fit) keeping the canvas point under
+    /// `viewPoint` fixed.
+    private func zoom(to target: Float, around viewPoint: CGPoint, scale: CGFloat) {
+        guard canvasWidth > 0 else { return }
         let was = viewZoom
         let c = pageMiddle(), from = shiftInView(viewShift)
-        viewZoom = min(max(viewZoom * factor, 1), 16)
+        let range = zoomRange
+        viewZoom = min(max(target, range.lowerBound), range.upperBound)
         let k = viewZoom / was
         // Keep the page point under `viewPoint` there: the page's middle
         // moves toward or away from it by the change in scale (the same
@@ -3358,14 +3374,65 @@ final class Renderer: NSObject, MTKViewDelegate {
         needsPresent = true
     }
 
-    /// Zoomed in past the fit (the Zoom button shows it lit). Main thread.
-    var isZoomedIn: Bool { viewZoom > 1.001 }
+    // MARK: View size
 
-    /// The Zoom button: to 2x about the middle of the space between the
-    /// bars (or the page's own middle when the page has slid away from
-    /// it), and back the same way.
-    func toggleZoom(scale: CGFloat) {
+    /// How large the page is shown (the Zoom button): the size it prints
+    /// at, fitted whole between the bars, or `zoomLevel` times the size it
+    /// prints at.
+    enum ViewSize: Int, CaseIterable {
+        case actual, fit, zoom
+        var next: ViewSize { ViewSize(rawValue: (rawValue + 1) % ViewSize.allCases.count) ?? .actual }
+    }
+    /// The size pages open at: the one Zoom last chose (the print size
+    /// at first). Main thread.
+    private(set) var viewSize: ViewSize = .actual
+    /// How many times its print size the page is shown at .zoom.
+    var zoomLevel: Float = 2
+    /// Drawable pixels per inch of this screen (the controller sets it:
+    /// iOS doesn't say).
+    var screenPixelsPerInch: Float = 264 {
+        didSet { if screenPixelsPerInch != oldValue { holdViewSize() } }
+    }
+    /// Canvas pixels per inch of a page when printed, asked as it opens
+    /// (main thread). Nil, or no answer: a canvas pixel is a screen pixel.
+    var printDensity: ((StrokeDocument) -> Float?)?
+    /// The open page's canvas pixels per inch.
+    private var canvasPerInch: Float = 0
+    /// The view is at viewSize (not pinched since it was chosen), so it is
+    /// kept there when the screen turns or the bars move.
+    private var viewSizeHeld = true
+
+    /// Shown at `size`, as a zoom (times the fit).
+    private func zoom(for size: ViewSize) -> Float {
+        guard size != .fit, canvasWidth > 0 else { return 1 }
+        let fit = fitScale(fitArea())
+        let perInch = canvasPerInch > 0 ? canvasPerInch : screenPixelsPerInch
+        guard fit > 0, perInch > 0 else { return 1 }
+        let actual = screenPixelsPerInch / perInch / fit
+        return size == .zoom ? actual * zoomLevel : actual
+    }
+
+    /// How far a pinch may zoom: out to the print size or the whole page,
+    /// whichever is smaller, and in to 16 times the fit or 4 times the
+    /// print size, whichever is larger.
+    private var zoomRange: ClosedRange<Float> {
+        let actual = zoom(for: .actual)
+        return min(1, actual)...max(16, actual * 4)
+    }
+
+    /// The Zoom button: the page at `size`, zoomed about the middle of the
+    /// space between the bars (or the page's own middle when it has slid
+    /// away from it); the whole page goes back to that middle.
+    func show(_ size: ViewSize, scale: CGFloat) {
+        viewSize = size
+        viewSizeHeld = true
         guard canvasWidth > 0 else { return }
+        if size == .fit {
+            viewZoom = 1
+            viewShift = SIMD2<Float>(0, 0)
+            needsPresent = true
+            return
+        }
         let a = fitArea()
         let k = 1 / Float(max(scale, 1e-3))
         let mid = (a.origin + a.size * 0.5) * k
@@ -3374,12 +3441,32 @@ final class Renderer: NSObject, MTKViewDelegate {
             let c = pageMiddle() * k
             at = CGPoint(x: CGFloat(c.x), y: CGFloat(c.y))
         }
-        zoom(by: isZoomedIn ? 1 / viewZoom : 2 / viewZoom, around: at, scale: scale)
+        zoom(to: zoom(for: size), around: at, scale: scale)
+    }
+
+    /// Back to the chosen size when the space for the page changes (the
+    /// screen turned, the bars moved), unless the page was pinched since.
+    private func holdViewSize() {
+        guard viewSizeHeld, canvasWidth > 0 else { return }
+        let range = zoomRange
+        viewZoom = min(max(zoom(for: viewSize), range.lowerBound), range.upperBound)
+        needsPresent = true
+    }
+
+    /// A page opening: its print size, and the view at the chosen size,
+    /// in the middle (unless `keep`).
+    private func openView(_ doc: StrokeDocument, keep: Bool = false) {
+        canvasPerInch = printDensity?(doc) ?? 0
+        guard !keep else { return }
+        viewSizeHeld = true
+        viewShift = SIMD2<Float>(0, 0)
+        viewZoom = zoom(for: viewSize)
     }
 
     /// Back to the whole page fitted between the bars, not slid (the
     /// turn is left as it is).
     func resetView() {
+        viewSizeHeld = false
         viewZoom = 1
         viewShift = SIMD2<Float>(0, 0)
         needsPresent = true
@@ -3710,10 +3797,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 solubleTiles.clear()
                 contentBlocks.clear()
                 movePaper = nil; moveMarks = nil; moveShift = nil
-                if !keepViewOnLoad {
-                    viewZoom = 1
-                    viewShift = SIMD2<Float>(0, 0)
-                }
+                openView(doc, keep: keepViewOnLoad)
                 keepViewOnLoad = false
                 pattern = doc.pattern
                 patternShift = SIMD2<Float>(0, 0)
@@ -3745,8 +3829,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 solubleTiles.clear()
                 contentBlocks.clear()
                 movePaper = nil; moveMarks = nil; moveShift = nil
-                viewZoom = 1
-                viewShift = SIMD2<Float>(0, 0)
+                openView(doc)
                 pattern = doc.pattern
                 patternShift = doc.patternShift
                 patternPreview = nil

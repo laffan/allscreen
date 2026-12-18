@@ -223,6 +223,8 @@ final class CanvasViewController: UIViewController {
     private var moveButton = UIButton()
     /// Zoom, under Move: the page at 2x and back.
     private var zoomButton = UIButton()
+    /// The size and level the Zoom button shows.
+    private var zoomButtonKey = ""
     /// The page's angle, over the sidebar while it is turned; a tap puts
     /// the page back square at its whole size.
     private let turnLabel = UIButton(configuration: .plain())
@@ -400,6 +402,14 @@ final class CanvasViewController: UIViewController {
             self?.dropKeptGuide()
         }
         r.onPatternChanged = { [weak self] in self?.updatePatternControls() }
+        // The Zoom button's sizes: the screen's density, the zoom level
+        // chosen last, and each page's print size.
+        r.screenPixelsPerInch = Self.screenPointsPerInch * Float(cv.contentScaleFactor)
+        r.zoomLevel = Float(Self.savedZoomLevel)
+        r.printDensity = { [weak self] doc in
+            guard let self, let s = self.library.stack(ofLayer: doc.id), s.width > 0 else { return nil }
+            return s.resolution * Float(doc.canvasSize.width) / Float(s.width)
+        }
         r.onViewChanged = { [weak self] in
             if Thread.isMainThread {
                 self?.guideOverlay.refresh()
@@ -522,6 +532,9 @@ final class CanvasViewController: UIViewController {
     }
 
     override func viewDidLayoutSubviews() {
+        if let r = renderer, let cv = canvasView {
+            r.screenPixelsPerInch = Self.screenPointsPerInch * Float(cv.contentScaleFactor)
+        }
         super.viewDidLayoutSubviews()
         // The bar's buttons and color first: the canvas is placed from
         // where they are now, not where they were last time.
@@ -833,8 +846,10 @@ final class CanvasViewController: UIViewController {
         moveButton = moveB
         Self.squareOffCorners(moveB)
         let zoomB = makeSidebarIcon("plus.magnifyingglass", label: "Zoom")
-        zoomB.accessibilityHint = "Shows the page at twice the size, or back to the whole page"
-        zoomB.addAction(UIAction { [weak self] _ in self?.toggleZoom() }, for: .touchUpInside)
+        zoomB.accessibilityHint = "Shows the page at its print size, the whole page, or zoomed. Hold to choose the zoom"
+        zoomB.addAction(UIAction { [weak self] _ in self?.nextViewSize() }, for: .touchUpInside)
+        // Held: the zoom level (the menu; a tap is the action above).
+        zoomB.showsMenuAsPrimaryAction = false
         zoomButton = zoomB
         Self.squareOffCorners(zoomB)
         let guidesB = makeSidebarIcon("squareshape.split.2x2.dotted", label: "Guides")
@@ -2960,6 +2975,8 @@ final class CanvasViewController: UIViewController {
         updateCanvasGestures()
         editsEnabled = true
         for b in editButtons { b.isEnabled = true }
+        // Back from the whole page the box was drawn on to the size Zoom chose.
+        if let r = renderer, let cv = canvasView { r.show(r.viewSize, scale: cv.contentScaleFactor) }
     }
 
     /// Crop, in place: asked first, as it can't be undone.
@@ -3953,19 +3970,104 @@ final class CanvasViewController: UIViewController {
 
     // MARK: - View navigation
 
-    /// The Zoom button: 2x about the middle of the screen, or back.
-    private func toggleZoom() {
+    /// The Zoom button: on to the next size (print size, the whole page,
+    /// zoomed), about the middle of the screen.
+    private func nextViewSize() {
         guard let cv = canvasView, let r = renderer else { return }
-        r.toggleZoom(scale: cv.contentScaleFactor)
+        r.show(r.viewSize.next, scale: cv.contentScaleFactor)
         updateViewControls()
     }
 
+    /// The Zoom button held: how many times its print size Zoom shows the
+    /// page (kept until changed), and the page shown so.
+    private func setZoomLevel(_ level: Int) {
+        guard let cv = canvasView, let r = renderer else { return }
+        UserDefaults.standard.set(level, forKey: Self.zoomLevelKey)
+        r.zoomLevel = Float(level)
+        r.show(.zoom, scale: cv.contentScaleFactor)
+        updateViewControls()
+    }
+
+    private static let zoomLevelKey = "zoomLevel"
+    static let zoomLevels = [2, 3, 4]
+    private static var savedZoomLevel: Int {
+        let v = UserDefaults.standard.integer(forKey: zoomLevelKey)
+        return zoomLevels.contains(v) ? v : 2
+    }
+
+    /// Points per inch of this screen, which iOS doesn't give: an iPad
+    /// mini's 326 pixels per inch at 2x, the other iPads' 264 at 2x, an
+    /// iPhone's about 160 (an estimate).
+    static let screenPointsPerInch: Float = {
+        var info = utsname()
+        uname(&info)
+        var model = withUnsafeBytes(of: &info.machine) { raw in
+            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        if let simulated = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] { model = simulated }
+        let minis: Set<String> = ["iPad2,5", "iPad2,6", "iPad2,7", "iPad4,4", "iPad4,5", "iPad4,6", "iPad4,7",
+                                  "iPad4,8", "iPad4,9", "iPad5,1", "iPad5,2", "iPad11,1", "iPad11,2",
+                                  "iPad14,1", "iPad14,2", "iPad16,1", "iPad16,2"]
+        if minis.contains(model) { return 163 }
+        if model.hasPrefix("iPhone") { return 160 }
+        return 132
+    }()
+
+    /// The Zoom button's picture: a magnifying glass showing the size in
+    /// its lens: 1:1 (the print size), a double arrow (the whole page) or
+    /// the zoom level (2×, 3×, 4×).
+    private static func zoomIcon(_ size: Renderer.ViewSize, level: Int) -> UIImage {
+        let side: CGFloat = 26
+        let format = UIGraphicsImageRendererFormat.preferred()
+        format.opaque = false
+        let image = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { ctx in
+            let g = ctx.cgContext
+            let c = CGPoint(x: 10.5, y: 10.5), r: CGFloat = 9
+            g.setStrokeColor(UIColor.black.cgColor)
+            g.setFillColor(UIColor.black.cgColor)
+            g.setLineWidth(1.7)
+            g.addEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2))
+            g.strokePath()
+            g.setLineWidth(3)
+            g.setLineCap(.round)
+            let out = (r + 1) / 2.squareRoot()
+            g.move(to: CGPoint(x: c.x + out, y: c.y + out))
+            g.addLine(to: CGPoint(x: side - 2.5, y: side - 2.5))
+            g.strokePath()
+            switch size {
+            case .fit:
+                // A double arrow across the lens.
+                g.setLineWidth(1.4)
+                g.setLineCap(.round)
+                g.setLineJoin(.round)
+                let w: CGFloat = 5.2, h: CGFloat = 2.6
+                g.move(to: CGPoint(x: c.x - w, y: c.y))
+                g.addLine(to: CGPoint(x: c.x + w, y: c.y))
+                g.move(to: CGPoint(x: c.x - w + h, y: c.y - h))
+                g.addLine(to: CGPoint(x: c.x - w, y: c.y))
+                g.addLine(to: CGPoint(x: c.x - w + h, y: c.y + h))
+                g.move(to: CGPoint(x: c.x + w - h, y: c.y - h))
+                g.addLine(to: CGPoint(x: c.x + w, y: c.y))
+                g.addLine(to: CGPoint(x: c.x + w - h, y: c.y + h))
+                g.strokePath()
+            case .actual, .zoom:
+                let text = NSAttributedString(string: size == .actual ? "1:1" : "\(level)×", attributes: [
+                    .font: UIFont.systemFont(ofSize: size == .actual ? 7 : 8, weight: .heavy),
+                    .foregroundColor: UIColor.black,
+                ])
+                let t = text.size()
+                text.draw(at: CGPoint(x: c.x - t.width / 2, y: c.y - t.height / 2))
+            }
+        }
+        return image.withRenderingMode(.alwaysTemplate)
+    }
+
     /// The angle at the top of the sidebar: back to the page square, at
-    /// its whole size, between the bars.
+    /// the size Zoom chose, in the middle between the bars.
     private func squareUpView() {
-        guard let r = renderer else { return }
-        r.resetView()
+        guard let r = renderer, let cv = canvasView else { return }
         r.viewTurn = 0
+        r.show(r.viewSize, scale: cv.contentScaleFactor)
         updateViewControls()
     }
 
@@ -3983,18 +4085,26 @@ final class CanvasViewController: UIViewController {
         }
     }
 
-    /// Zoom lit (and its icon a minus) while the page is zoomed in.
+    /// The size Zoom shows (in its lens), and its menu (held) with the
+    /// zoom level ticked; drawn again only when they change.
     private func updateZoomButton() {
-        let on = renderer?.isZoomedIn ?? false
+        let size = renderer?.viewSize ?? .actual
+        let level = Int((renderer?.zoomLevel ?? 2).rounded())
+        let key = "\(size.rawValue) \(level)"
+        guard key != zoomButtonKey else { return }
+        zoomButtonKey = key
         let b = zoomButton
         var config = b.configuration
-        config?.image = UIImage(systemName: on ? "minus.magnifyingglass" : "plus.magnifyingglass")
+        config?.image = Self.zoomIcon(size, level: level)
         config?.background.backgroundColor = .clear
-        config?.baseForegroundColor = on ? UIColor.white : UIColor.label
+        config?.baseForegroundColor = UIColor.label
         b.configuration = config
-        b.backgroundColor = on ? UIColor.tintColor : UIColor.clear
-        b.accessibilityTraits = on ? [.button, .selected] : .button
-        b.accessibilityValue = on ? "2x" : nil
+        b.backgroundColor = .clear
+        b.accessibilityTraits = .button
+        b.accessibilityValue = size == .actual ? "Print size" : size == .fit ? "Whole page" : "\(level) times print size"
+        b.menu = UIMenu(title: "Zoom", children: Self.zoomLevels.map { n in
+            UIAction(title: "\(n)×", state: n == level ? .on : .off) { [weak self] _ in self?.setZoomLevel(n) }
+        })
     }
 
     /// The page turns about the point between the two fingers, a step at
