@@ -467,7 +467,8 @@ open class NSLayoutDimension: NSLayoutAnchor<NSLayoutDimension> {
   open func constraint(lessThanOrEqualTo a: NSLayoutDimension, multiplier: CGFloat, constant: CGFloat) -> NSLayoutConstraint { NSLayoutConstraint() } }
 
 // MARK: Controls
-open class UIControl: UIView {
+open class UIControl: UIView, UIContextMenuInteractionDelegate {
+  open func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? { nil }
   public struct Event: OptionSet { public let rawValue: UInt; public init(rawValue: UInt) { self.rawValue = rawValue }
     public static let touchDown = Event(rawValue: 1); public static let touchDownRepeat = Event(rawValue: 2); public static let touchDragInside = Event(rawValue: 4)
     public static let touchDragOutside = Event(rawValue: 8); public static let touchDragEnter = Event(rawValue: 16); public static let touchDragExit = Event(rawValue: 32)

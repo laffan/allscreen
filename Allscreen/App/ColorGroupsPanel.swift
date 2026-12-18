@@ -1167,7 +1167,7 @@ final class ColorVersionsViewController: UIViewController {
 
 /// A color version in the list: a swatch for each group's color and the
 /// canvas's, its name and when it was captured.
-private final class ColorVersionRow: UIControl, UIContextMenuInteractionDelegate {
+private final class ColorVersionRow: UIControl {
     var onHover: ((Bool) -> Void)?
     var onTap: (() -> Void)?
     var menu: (() -> UIMenu)?
@@ -1236,7 +1236,8 @@ private final class ColorVersionRow: UIControl, UIContextMenuInteractionDelegate
             self?.previewing = false
             self?.onTap?()
         }, for: .touchUpInside)
-        addInteraction(UIContextMenuInteraction(delegate: self))
+        // Held: its menu (UIControl's own context menu interaction).
+        isContextMenuInteractionEnabled = true
         isAccessibilityElement = true
         accessibilityTraits = .button
         accessibilityLabel = r.name
@@ -1253,8 +1254,8 @@ private final class ColorVersionRow: UIControl, UIContextMenuInteractionDelegate
         }
     }
 
-    func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
-                                configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+    override func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                         configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
         previewing = false
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in self?.menu?() }
     }
