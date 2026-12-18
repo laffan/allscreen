@@ -655,6 +655,7 @@ final class CanvasViewController: UIViewController {
         // layers, hold one to drag it to another place.
         groupChips.isHidden = true
         groupChips.onTap = { [weak self] id, chip in self?.showLayersPanel(group: id, from: chip) }
+        groupChips.onColor = { [weak self] id, swatch in self?.pickColor(of: id, from: swatch) }
         groupChips.onMove = { [weak self] id, gap in self?.moveGroup(id, toGap: gap) }
         groupChips.onAdd = { [weak self] in self?.layerAction(.newGroup) }
         groupChips.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
@@ -742,6 +743,8 @@ final class CanvasViewController: UIViewController {
     /// A stroke began on the page: its brush is the most recent (not an
     /// eraser's or the solvent's).
     private func strokeStarted() {
+        // Something new: what Undo took back can't come back.
+        redoSteps.removeAll()
         guard !erasing, brushActive, let brush = preset(of: currentTool) else { return }
         let brushes = Recents.adding(brush, to: recentBrushes)
         if brushes != recentBrushes {
@@ -824,6 +827,7 @@ final class CanvasViewController: UIViewController {
             items.insert(UIAction(title: "Straighten Page", image: UIImage(systemName: "rotate.left")) { [weak self] _ in
                 guard let r = self?.renderer else { return }
                 r.viewTurn = 0
+                self?.saveTurn()
             }, at: 0)
         }
         // The print size, first; chosen, Crop.
@@ -3029,8 +3033,13 @@ final class CanvasViewController: UIViewController {
         updateCanvasGestures()
         editsEnabled = true
         for b in editButtons { b.isEnabled = true }
-        // Back from the whole page the box was drawn on to the size Zoom chose.
-        if let r = renderer, let cv = canvasView { r.show(r.viewSize, scale: cv.contentScaleFactor) }
+        // Back from the whole page the box was drawn on to the size Zoom
+        // chose, turned as the project was left (see saveTurn).
+        if let r = renderer, let cv = canvasView {
+            r.viewTurn = Float((currentStack?.quarterTurns ?? 0) % 4) * .pi / 2
+            r.show(r.viewSize, scale: cv.contentScaleFactor)
+            updateViewControls()
+        }
     }
 
     /// Crop, in place: asked first, as it can't be undone.
@@ -3515,6 +3524,7 @@ final class CanvasViewController: UIViewController {
 
     private func afterLoad() {
         squareUpIfNewItem()
+        colorUndoLoaded()
         currentSurface = renderer.flatMap { SurfaceKind(rawValue: $0.latestDocument.currentSurface) } ?? .flat
         updateCanvasControls()
         updateDryTimeControl()
@@ -4123,6 +4133,7 @@ final class CanvasViewController: UIViewController {
     private func squareUpView() {
         guard let r = renderer, let cv = canvasView else { return }
         r.viewTurn = 0
+        saveTurn()
         r.show(r.viewSize, scale: cv.contentScaleFactor)
         updateViewControls()
     }
@@ -4178,6 +4189,7 @@ final class CanvasViewController: UIViewController {
             t = atan2(sin(t), cos(t))
             if abs(t) < 1e-4 { t = 0 }
             r.viewTurn = t
+            saveTurn()
         }
     }
 
@@ -4188,9 +4200,24 @@ final class CanvasViewController: UIViewController {
     private func squareUpIfNewItem() {
         guard let r = renderer else { return }
         let id = r.latestDocument.id
-        let item = library.stack(ofLayer: id)?.id ?? id
-        if item != turnedItem { r.viewTurn = 0 }
+        let stack = library.stack(ofLayer: id)
+        let item = stack?.id ?? id
+        // As it was left: a quarter turn shows a landscape page as
+        // portrait (and back).
+        if item != turnedItem { r.viewTurn = Float((stack?.quarterTurns ?? 0) % 4) * .pi / 2 }
         turnedItem = item
+    }
+
+    /// The page's turn kept with the project, to the nearest quarter, so
+    /// it opens as it was left (a page left at 80° opens at 90°, one at
+    /// 30° square).
+    private func saveTurn() {
+        guard let r = renderer, var s = currentStack else { return }
+        let t = atan2(sin(r.viewTurn), cos(r.viewTurn))
+        let quarters = (Int((t / (.pi / 2)).rounded()) % 4 + 4) % 4
+        guard (s.quarterTurns ?? 0) != quarters else { return }
+        s.quarterTurns = quarters == 0 ? nil : quarters
+        library.writeStack(s)
     }
 
     @objc private func panned(_ g: UIPanGestureRecognizer) {
@@ -4208,6 +4235,9 @@ final class CanvasViewController: UIViewController {
     /// as Cancel drops it.
     @objc private func undoTapped() {
         guard let r = renderer else { return }
+        // A color changed since the last stroke goes back first.
+        if !placing, undoColorStep() { return }
+        if !placing, r.latestDocument.canUndo { redoSteps.append(.canvas) }
         r.undo()
         if placing {
             if r.isPlacing {
@@ -4231,6 +4261,25 @@ final class CanvasViewController: UIViewController {
     /// floats, its own latest undone change).
     @objc private func redoTapped() {
         guard let r = renderer else { return }
+        // In the order Undo took them back: a color step, or the layer's.
+        if !placing {
+            guard let step = redoSteps.popLast() else { return }
+            switch step {
+            case .color(var c):
+                setColors(c.after)
+                c.layer = r.latestDocument.id
+                c.session = loadSession
+                c.mark = r.latestDocument.lastEditID
+                c.at = .distantPast
+                colorUndo.append(c)
+                UIAccessibility.post(notification: .announcement, argument: "Color redone")
+                return
+            case .canvas:
+                // Something new was done on the layer since: nothing
+                // older comes back either.
+                guard r.latestDocument.canRedo else { redoSteps.removeAll(); return }
+            }
+        }
         r.redo()
         if placing, r.isPlacing {
             pieceOverlay.update(cut: r.pieceIsCut, copied: r.pieceIsCopied, tearing: r.isTearing,
@@ -4293,7 +4342,10 @@ final class CanvasViewController: UIViewController {
                                      color: UIColor(red: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1),
                                      title: shown?.name ?? g.name, open: g.id == openGroup)
         }
-        groupChips.set(chips, canAdd: s.groups.count < ColorGroups.limit)
+        let paper = s.paper
+        groupChips.set(chips, canvas: UIColor(red: CGFloat(paper.x), green: CGFloat(paper.y), blue: CGFloat(paper.z),
+                                              alpha: 1),
+                       canAdd: s.groups.count < ColorGroups.limit)
         let kept = s.colorVersions?.count ?? 0
         versionsButton.configuration?.title = kept > 0 ? "\(kept)" : nil
         versionsButton.accessibilityValue = "\(kept) kept"
@@ -4441,6 +4493,141 @@ final class CanvasViewController: UIViewController {
         present(panel, animated: true)
     }
 
+    /// A swatch in the top bar tapped: the color picker for its group
+    /// (nil: the canvas), under it. The group or canvas follows the picker
+    /// live; each pick (a drag on the wheel, a swatch, the eyedropper) can
+    /// be undone.
+    private func pickColor(of group: UUID?, from swatch: UIView) {
+        guard presentedViewController == nil, !opening, let s = currentStack else { return }
+        finishPlacing(apply: true)
+        let start: SIMD3<Float>
+        if let g = group {
+            guard let node = s.node(g) else { return }
+            start = LayerStack.color(of: node)
+        } else {
+            start = s.paper
+        }
+        let picker = GroupColorViewController(color: UIColor(red: CGFloat(start.x), green: CGFloat(start.y),
+                                                             blue: CGFloat(start.z), alpha: 1),
+                                              title: group == nil ? "Canvas" : "Group Color")
+        picker.onChange = { [weak self] rgb in
+            if let g = group { self?.layerAction(.setColor(g, rgb, final: false)) }
+            else { self?.layerAction(.setCanvasColor(rgb)) }
+        }
+        picker.onDone = { [weak self] rgb in
+            if let g = group { self?.layerAction(.setColor(g, rgb, final: true)) }
+            else { self?.layerAction(.setCanvasColor(rgb)) }
+        }
+        picker.onEyedropper = { [weak self, weak picker] in
+            guard let self = self, let picker = picker else { return }
+            self.startEyedropper(for: group.map { .group($0) } ?? .canvas, picker: picker)
+        }
+        picker.modalPresentationStyle = .popover
+        if let pop = picker.popoverPresentationController {
+            pop.sourceView = swatch
+            pop.sourceRect = swatch.bounds
+            pop.permittedArrowDirections = .up
+            pop.backgroundColor = BarView.fill
+        }
+        present(picker, animated: true)
+    }
+
+    // MARK: - Color undo
+
+    /// A change of colors (a pick, an eyedropper pick, a version used):
+    /// the colors before and after, and where the open layer's history
+    /// stood then, so Undo takes colors and strokes back in the order
+    /// they were made.
+    private struct ColorStep {
+        var project: UUID
+        /// "canvas", a group's id, or "version": picks of one thing in
+        /// quick succession (a drag on the wheel) are one step.
+        var target: String
+        var before: ColorVersion
+        var after: ColorVersion
+        var at: Date
+        /// The open layer, the load it was made in, and its latest edit.
+        var layer: UUID
+        var session: Int
+        var mark: Int?
+    }
+    private enum RedoStep { case canvas, color(ColorStep) }
+    private var colorUndo: [ColorStep] = []
+    /// What Redo puts back, newest last: the open layer's edits (the
+    /// renderer keeps them) and color steps, in the order Undo took them.
+    private var redoSteps: [RedoStep] = []
+    /// Each layer opened is a session; the open layer's latest edit as it
+    /// opened (edits after that are newer than any earlier color step).
+    private var loadSession = 0
+    private var sessionMark: Int?
+    private var colorUndoProject: UUID?
+
+    /// A layer opened: a new session (and, in another project, no color
+    /// steps to undo).
+    private func colorUndoLoaded() {
+        guard let r = renderer else { return }
+        loadSession += 1
+        sessionMark = r.latestDocument.lastEditID
+        let project = currentStack?.id
+        if project != colorUndoProject {
+            colorUndo.removeAll()
+            redoSteps.removeAll()
+            colorUndoProject = project
+        }
+    }
+
+    /// Whether nothing on the open layer was done since `step`.
+    private func isNewest(_ step: ColorStep) -> Bool {
+        guard let r = renderer, step.project == currentStack?.id else { return false }
+        let now = r.latestDocument.lastEditID
+        if step.session == loadSession && step.layer == r.latestDocument.id { return now == step.mark }
+        return now == sessionMark
+    }
+
+    /// Records a change of colors from `before` to the stack's colors now.
+    private func noteColorChange(_ target: String, before: ColorVersion, after s: LayerStack) {
+        guard let r = renderer else { return }
+        let after = s.capturedColors(name: "")
+        guard !LayerStack.sameColors(before, after) else { return }
+        redoSteps.removeAll()
+        if var last = colorUndo.last, last.target == target, target != "version", last.project == s.id,
+           Date().timeIntervalSince(last.at) < 0.6, isNewest(last) {
+            last.after = after
+            last.at = Date()
+            colorUndo[colorUndo.count - 1] = last
+            return
+        }
+        colorUndo.append(ColorStep(project: s.id, target: target, before: before, after: after, at: Date(),
+                                   layer: r.latestDocument.id, session: loadSession,
+                                   mark: r.latestDocument.lastEditID))
+        if colorUndo.count > 100 { colorUndo.removeFirst() }
+    }
+
+    /// The project's colors set to `v` (an undo or redo of a color step).
+    private func setColors(_ v: ColorVersion) {
+        guard let r = renderer, var s = currentStack else { return }
+        s.applyColors(v)
+        s.modified = Date()
+        library.writeStack(s)
+        r.canvasColor = s.paper
+        applyLayers()
+        refreshLayersButton()
+        recolorTimer?.invalidate()
+        recolorTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
+            self?.saveScrapThumbnail()
+        }
+    }
+
+    /// Undo: the latest color step, if nothing was drawn since it.
+    private func undoColorStep() -> Bool {
+        guard let step = colorUndo.last, isNewest(step) else { return false }
+        colorUndo.removeLast()
+        setColors(step.before)
+        redoSteps.append(.color(step))
+        UIAccessibility.post(notification: .announcement, argument: "Color undone")
+        return true
+    }
+
     // MARK: - Color versions
 
     /// + : the colors as they are now (every group's and the canvas's),
@@ -4536,7 +4723,9 @@ final class CanvasViewController: UIViewController {
     /// A version tapped: the project takes its colors.
     private func applyColorVersion(_ id: UUID) {
         guard let r = renderer, var s = currentStack, let v = s.colorVersions?.first(where: { $0.id == id }) else { return }
+        let before = s.capturedColors(name: "")
         s.applyColors(v)
+        noteColorChange("version", before: before, after: s)
         s.modified = Date()
         library.writeStack(s)
         colorPreview = nil
@@ -4755,7 +4944,9 @@ final class CanvasViewController: UIViewController {
             s.update(id) { $0.hidden.toggle() }
             commitStack(s, relayer: true)
         case .setColor(let id, let rgb, let final):
+            let before = s.capturedColors(name: "")
             s.update(id) { $0.color = rgb }
+            noteColorChange(id.uuidString, before: before, after: s)
             s.modified = Date()
             library.writeStack(s)
             if s.group(of: open)?.id == id { r.inkColor = LayerStack.rgb(rgb) ?? r.inkColor }
@@ -4768,7 +4959,9 @@ final class CanvasViewController: UIViewController {
                 self?.saveScrapThumbnail()
             }
         case .setCanvasColor(let rgb):
+            let before = s.capturedColors(name: "")
             s.canvasColor = rgb
+            noteColorChange("canvas", before: before, after: s)
             s.modified = Date()
             library.writeStack(s)
             r.canvasColor = s.paper

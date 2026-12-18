@@ -97,6 +97,10 @@ struct LayerStack: Codable {
     var guides: [PageGuide]? = nil
     /// Color versions captured (oldest first), nil: none yet.
     var colorVersions: [ColorVersion]? = nil
+    /// Quarter turns clockwise the page was left turned on the screen
+    /// (1: a landscape page shown upright as portrait), nil: none. The
+    /// pixels are not turned; the page opens turned so.
+    var quarterTurns: Int? = nil
 
     // MARK: Clipping
 
@@ -719,6 +723,11 @@ extension LayerStack {
 
     /// The colors of `v`: each group it has takes its color (groups made
     /// since keep theirs), and the canvas its color.
+    /// Whether `a` and `b` hold the same colors (names and dates aside).
+    static func sameColors(_ a: ColorVersion, _ b: ColorVersion) -> Bool {
+        a.colors == b.colors && a.canvas == b.canvas
+    }
+
     mutating func applyColors(_ v: ColorVersion) {
         for g in groups {
             if let c = v.colors[g.id.uuidString], c.count == 3 { update(g.id) { $0.color = c } }

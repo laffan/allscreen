@@ -817,6 +817,19 @@ public final class StrokeDocument {
     /// Whether Undo has something to take back.
     public var canUndo: Bool { !undoable.isEmpty }
 
+    /// The latest event of the kinds Undo takes back (not a paper or
+    /// dry-time change), within the undo levels or not; nil with none.
+    /// The app compares it to tell whether anything was drawn since.
+    public var lastEditID: Int? {
+        for (i, e) in events.enumerated().reversed() {
+            switch e {
+            case .surface, .dryTime: continue
+            default: return ids[i]
+            }
+        }
+        return nil
+    }
+
     /// Whether Redo has something to put back.
     public var canRedo: Bool { !redoable.isEmpty }
 

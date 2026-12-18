@@ -327,10 +327,17 @@ final class Renderer: NSObject, MTKViewDelegate {
     var viewTurn: Float = 0 {
         didSet {
             guard viewTurn != oldValue else { return }
+            // Turned a quarter (or back): the page fits on its side, so
+            // the chosen size is taken again from the new fit.
+            if Self.isQuarterTurn(viewTurn) != Self.isQuarterTurn(oldValue) { holdViewSize() }
             onViewChanged?()
             needsPresent = true
         }
     }
+
+    /// A turn of exactly a quarter or three quarters (as a project opens
+    /// turned, see the app's saved turn): the page lies on its side.
+    static func isQuarterTurn(_ t: Float) -> Bool { abs(abs(sin(t)) - 1) < 1e-4 }
     /// The whole page slid on the screen by two fingers, in drawable
     /// pixels from the middle of the space between the bars (it may slide
     /// under the bars). Kept so some of the page stays on the screen (see
@@ -3485,9 +3492,11 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     /// Drawable pixels per canvas pixel at zoom 1: the whole page, square
     /// to the screen, fits the area. Turning doesn't change it (a turned
-    /// page's corners go under the bars).
+    /// page's corners go under the bars), but a page turned exactly a
+    /// quarter fits on its side (its width up the screen).
     private func fitScale(_ area: (origin: SIMD2<Float>, size: SIMD2<Float>)) -> Float {
-        let w = Float(canvasWidth), h = Float(canvasHeight)
+        var w = Float(canvasWidth), h = Float(canvasHeight)
+        if Self.isQuarterTurn(viewTurn) { swap(&w, &h) }
         return min(area.size.x / max(w, 1), area.size.y / max(h, 1))
     }
 

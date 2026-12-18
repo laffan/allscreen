@@ -139,8 +139,11 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
         canvasRow.alignment = .center
         canvasRow.heightAnchor.constraint(equalToConstant: PanelStyle.headerHeight).isActive = true
 
-        // One group's panel: new groups are made from the top bar.
+        // One group's panel: new groups, its color and the canvas color
+        // are all in the top bar.
         newGroupButton.isHidden = onlyGroup != nil
+        rule.isHidden = onlyGroup != nil
+        canvasRow.isHidden = onlyGroup != nil
         let foot = UIStackView(arrangedSubviews: [rule, canvasRow, newGroupButton])
         foot.axis = .vertical
         foot.spacing = 4
@@ -176,8 +179,8 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
             }
             // As tall as its layers, up to the usual height.
             let rows = CGFloat(groups.first.map { layers(of: $0).count } ?? 0)
-            let height = 4 + PanelStyle.headerHeight + rows * table.rowHeight + 6 + PanelStyle.headerHeight + 34
-            preferredContentSize = CGSize(width: 360, height: min(max(height, 220), 560))
+            let height = 4 + PanelStyle.headerHeight + rows * table.rowHeight + 6 + 16
+            preferredContentSize = CGSize(width: 360, height: min(max(height, 140), 520))
         }
         clips = s?.clipBases ?? [:]
         let count = s?.groups.count ?? 0
@@ -250,8 +253,10 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
         let header = GroupHeaderView()
         header.groupID = id
         header.show(hidden: g.hidden, color: LayerStack.color(of: g.isFolder ? g : nil), ruled: section > 0)
-        // Alone, a group is moved by its chip in the top bar.
+        // Alone, a group is moved, and its color picked, by its chip in
+        // the top bar.
         header.showsHandle = onlyGroup == nil
+        header.showsColor = onlyGroup == nil
         header.onEye = { [weak self] in self?.onAction?(.toggleHidden(id)) }
         header.onColor = { [weak self, weak header] in
             guard let self = self, let header = header else { return }
@@ -674,6 +679,12 @@ private final class GroupHeaderView: UIView, UIContextMenuInteractionDelegate {
 
     @objc private func handlePressed(_ g: UILongPressGestureRecognizer) { onDrag?(g) }
 
+    /// The color dot (hidden when the group is shown alone).
+    var showsColor: Bool {
+        get { !dot.isHidden }
+        set { dot.isHidden = !newValue }
+    }
+
     /// The drag handle (hidden when the group is shown alone).
     var showsHandle: Bool {
         get { handle.alpha > 0 }
@@ -795,9 +806,11 @@ private final class GroupLayerCell: UITableViewCell {
 // MARK: - The top bar's color groups
 
 /// The color groups, left to right (top of the list first) across the top
-/// bar: each its color and the name of its layer at hand. Tapped, a group
-/// opens its layers; held, it is dragged to another place among them. A +
-/// after them makes a new group.
+/// bar, then the canvas, then +. Each group's chip has its color as a
+/// swatch filling its left end (tapped: the color picker) and the name of
+/// its layer at hand (tapped: its layers); held anywhere, it is dragged to
+/// another place among them. The canvas chip, tapped, picks the canvas
+/// color. + makes a new group.
 final class GroupChipBar: UIView {
     struct Chip: Equatable {
         var id: UUID
@@ -807,8 +820,10 @@ final class GroupChipBar: UIView {
         var open: Bool
     }
 
-    /// A group tapped: its chip, to point a popover at.
+    /// A group's name tapped: its chip, to point a popover at.
     var onTap: ((UUID, UIView) -> Void)?
+    /// A swatch tapped: the group's (nil: the canvas's), and the swatch.
+    var onColor: ((UUID?, UIView) -> Void)?
     /// A group dropped into a new place: the gap among the groups (as they
     /// were) it goes into, 0 before the first.
     var onMove: ((UUID, Int) -> Void)?
@@ -821,14 +836,16 @@ final class GroupChipBar: UIView {
     }
 
     static let height: CGFloat = 40
-    static let maxChipWidth: CGFloat = 260
+    static let maxChipWidth: CGFloat = 195
+    static let canvasChipWidth: CGFloat = 112
     static let spacing: CGFloat = 8
 
     private(set) var chips: [Chip] = []
     private var views: [GroupChipView] = []
+    private let canvasChip = GroupChipView(canvas: true)
     private let add = UIButton(configuration: .gray())
     private var drag: (id: UUID, from: Int, to: Int, ghost: UIView, grab: CGFloat)?
-    private var pending: [Chip]?
+    private var pending: (chips: [Chip], canvas: UIColor)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -840,6 +857,11 @@ final class GroupChipBar: UIView {
         add.configuration = config
         add.accessibilityLabel = "New color group"
         add.addAction(UIAction { [weak self] _ in self?.onAdd?() }, for: .touchUpInside)
+        canvasChip.onColor = { [weak self] in
+            guard let self = self else { return }
+            self.onColor?(nil, self.canvasChip.swatchView)
+        }
+        addSubview(canvasChip)
         addSubview(add)
     }
 
@@ -847,19 +869,25 @@ final class GroupChipBar: UIView {
 
     override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: Self.height) }
 
-    /// The groups to show (top first), and whether another may be added.
-    func set(_ new: [Chip], canAdd: Bool) {
+    /// The groups to show (top first), the canvas color, and whether
+    /// another group may be added.
+    func set(_ new: [Chip], canvas: UIColor, canAdd: Bool) {
         add.isEnabled = canAdd
         add.accessibilityHint = canAdd ? nil : "A project has at most \(ColorGroups.limit) color groups"
         // Not while one is being dragged: shown once it is let go.
-        guard drag == nil else { pending = new; return }
+        guard drag == nil else { pending = (new, canvas); return }
+        canvasChip.show(GroupChipBar.Chip(id: UUID(), color: canvas, title: "Canvas", open: false))
         guard new != chips else { return }
         chips = new
         while views.count < chips.count {
-            let v = GroupChipView()
+            let v = GroupChipView(canvas: false)
             v.onTap = { [weak self, weak v] in
                 guard let self = self, let v = v, let id = v.groupID else { return }
                 self.onTap?(id, v)
+            }
+            v.onColor = { [weak self, weak v] in
+                guard let self = self, let v = v, let id = v.groupID else { return }
+                self.onColor?(id, v.swatchView)
             }
             v.onPress = { [weak self, weak v] press in
                 guard let self = self, let v = v else { return }
@@ -873,7 +901,7 @@ final class GroupChipBar: UIView {
                 self.onMove?(id, by > 0 ? to + 1 : to)
                 return true
             }
-            addSubview(v)
+            insertSubview(v, belowSubview: canvasChip)
             views.append(v)
         }
         while views.count > chips.count { views.removeLast().removeFromSuperview() }
@@ -886,13 +914,14 @@ final class GroupChipBar: UIView {
 
     private var chipWidth: CGFloat {
         let n = CGFloat(max(chips.count, 1))
-        let room = bounds.width - Self.height - Self.spacing * n
-        return max(44, min(Self.maxChipWidth, floor(room / n)))
+        let room = bounds.width - Self.height - Self.canvasChipWidth - Self.spacing * (n + 1)
+        return max(56, min(Self.maxChipWidth, floor(room / n)))
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         let w = chipWidth
+        let y = (bounds.height - Self.height) / 2
         // The order shown: the one being dragged in the gap it is over.
         var order = Array(views.indices)
         if let d = drag, d.from < order.count {
@@ -901,10 +930,12 @@ final class GroupChipBar: UIView {
         }
         var x: CGFloat = 0
         for i in order {
-            views[i].frame = CGRect(x: x, y: (bounds.height - Self.height) / 2, width: w, height: Self.height)
+            views[i].frame = CGRect(x: x, y: y, width: w, height: Self.height)
             x += w + Self.spacing
         }
-        add.frame = CGRect(x: x, y: (bounds.height - Self.height) / 2, width: Self.height, height: Self.height)
+        canvasChip.frame = CGRect(x: x, y: y, width: Self.canvasChipWidth, height: Self.height)
+        x += Self.canvasChipWidth + Self.spacing
+        add.frame = CGRect(x: x, y: y, width: Self.height, height: Self.height)
     }
 
     /// Held, then dragged: a picture of the chip follows the finger and the
@@ -968,77 +999,113 @@ final class GroupChipBar: UIView {
         })
         if let p = pending {
             pending = nil
-            set(p, canAdd: add.isEnabled)
+            set(p.chips, canvas: p.canvas, canAdd: add.isEnabled)
         }
     }
 }
 
-/// One color group in the top bar: its color and its layer's name; the
-/// open layer's group lighter and outlined.
+/// One chip in the top bar: a swatch of its color filling its left end,
+/// and its layer's name (or "Canvas"); the open layer's group lighter and
+/// outlined.
 private final class GroupChipView: UIView {
     var groupID: UUID?
+    /// The name tapped (a group's chip).
     var onTap: (() -> Void)?
+    /// The swatch tapped (anywhere on the canvas's chip).
+    var onColor: (() -> Void)?
     var onPress: ((UILongPressGestureRecognizer) -> Void)?
     /// Moved left (-1) or right (+1) by VoiceOver; false if it can't be.
     var onShift: ((Int) -> Bool)?
-    private let dot = UIView()
+    let swatchView = UIView()
     private let label = UILabel()
+    private let isCanvas: Bool
+    static let swatchWidth: CGFloat = 40
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    init(canvas: Bool) {
+        isCanvas = canvas
+        super.init(frame: .zero)
         layer.cornerRadius = 10
         layer.cornerCurve = .continuous
-        dot.layer.cornerRadius = 8
-        dot.layer.borderWidth = 1.5
-        dot.layer.borderColor = UIColor(white: 0.85, alpha: 1).cgColor
-        dot.isUserInteractionEnabled = false
+        clipsToBounds = true
+        backgroundColor = UIColor(white: 0.3, alpha: 1)
+        swatchView.isUserInteractionEnabled = false
+        // A hairline between the swatch and the name, so a dark color
+        // still shows its edge.
+        let edge = UIView()
+        edge.backgroundColor = UIColor(white: 1, alpha: 0.18)
+        edge.isUserInteractionEnabled = false
         label.font = .systemFont(ofSize: 15, weight: .medium)
         label.textColor = .white
         label.lineBreakMode = .byTruncatingTail
-        for v in [dot, label] as [UIView] {
+        for v in [swatchView, edge, label] as [UIView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
         NSLayoutConstraint.activate([
-            dot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            dot.centerYAnchor.constraint(equalTo: centerYAnchor),
-            dot.widthAnchor.constraint(equalToConstant: 16),
-            dot.heightAnchor.constraint(equalToConstant: 16),
-            label.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 8),
+            swatchView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            swatchView.topAnchor.constraint(equalTo: topAnchor),
+            swatchView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            swatchView.widthAnchor.constraint(equalToConstant: Self.swatchWidth),
+            edge.leadingAnchor.constraint(equalTo: swatchView.trailingAnchor),
+            edge.topAnchor.constraint(equalTo: topAnchor),
+            edge.bottomAnchor.constraint(equalTo: bottomAnchor),
+            edge.widthAnchor.constraint(equalToConstant: 1 / max(UIScreen.main.scale, 1)),
+            label.leadingAnchor.constraint(equalTo: swatchView.trailingAnchor, constant: 10),
             label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -10),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
-        // Tap to open; hold to drag (the tap waits for the hold to fail).
-        let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
-        press.minimumPressDuration = 0.35
-        press.allowableMovement = 12
-        addGestureRecognizer(press)
-        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
-        tap.require(toFail: press)
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+        if !canvas {
+            // Tap to open; hold to drag (the tap waits for the hold to fail).
+            let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
+            press.minimumPressDuration = 0.35
+            press.allowableMovement = 12
+            addGestureRecognizer(press)
+            tap.require(toFail: press)
+        }
         addGestureRecognizer(tap)
         isAccessibilityElement = true
         accessibilityTraits = .button
-        accessibilityHint = "Shows the group's layers. Hold and drag to put the groups in another order"
-        accessibilityCustomActions = [
-            UIAccessibilityCustomAction(name: "Move Left") { [weak self] _ in self?.onShift?(-1) ?? false },
-            UIAccessibilityCustomAction(name: "Move Right") { [weak self] _ in self?.onShift?(1) ?? false },
-        ]
+        if canvas {
+            accessibilityLabel = "Canvas color"
+            accessibilityHint = "Opens the color picker"
+        } else {
+            accessibilityHint = "Shows the group's layers. Hold and drag to put the groups in another order"
+            accessibilityCustomActions = [
+                UIAccessibilityCustomAction(name: "Change Color") { [weak self] _ in
+                    self?.onColor?()
+                    return true
+                },
+                UIAccessibilityCustomAction(name: "Move Left") { [weak self] _ in self?.onShift?(-1) ?? false },
+                UIAccessibilityCustomAction(name: "Move Right") { [weak self] _ in self?.onShift?(1) ?? false },
+            ]
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     func show(_ c: GroupChipBar.Chip) {
-        groupID = c.id
-        dot.backgroundColor = c.color
+        if !isCanvas { groupID = c.id }
+        swatchView.backgroundColor = c.color
         label.text = c.title
         backgroundColor = UIColor(white: c.open ? 0.42 : 0.3, alpha: 1)
         layer.borderWidth = c.open ? 1.5 : 0
         layer.borderColor = UIColor(white: 1, alpha: 0.85).cgColor
-        accessibilityLabel = "Color group, \(c.title)"
-        accessibilityValue = c.open ? "Open" : nil
+        if !isCanvas {
+            accessibilityLabel = "Color group, \(c.title)"
+            accessibilityValue = c.open ? "Open" : nil
+        }
     }
 
-    @objc private func tapped() { onTap?() }
+    @objc private func tapped(_ g: UITapGestureRecognizer) {
+        // The swatch (a little past it, for the finger) picks the color.
+        if isCanvas || g.location(in: self).x < Self.swatchWidth + 4 {
+            onColor?()
+        } else {
+            onTap?()
+        }
+    }
+
     @objc private func pressed(_ g: UILongPressGestureRecognizer) { onPress?(g) }
 }
 
