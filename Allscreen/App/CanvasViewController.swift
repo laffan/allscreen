@@ -656,6 +656,15 @@ final class CanvasViewController: UIViewController {
         groupChips.isHidden = true
         groupChips.onTap = { [weak self] id, chip in self?.showLayersPanel(group: id, from: chip) }
         groupChips.onColor = { [weak self] id, swatch in self?.pickColor(of: id, from: swatch) }
+        // A layer dragged out of a group's panel onto another group's chip
+        // goes to the top of that group.
+        groupChips.acceptsLayer = { [weak self] layer, group in
+            guard let s = self?.currentStack, let node = s.node(layer), !node.isFolder else { return false }
+            return s.group(of: layer)?.id != group
+        }
+        groupChips.onDropLayer = { [weak self] layer, group in
+            self?.layerAction(.moveLayer(layer, LayerSlot(folder: group, index: 0), clipped: false))
+        }
         groupChips.onMove = { [weak self] id, gap in self?.moveGroup(id, toGap: gap) }
         groupChips.onAdd = { [weak self] in self?.layerAction(.newGroup) }
         groupChips.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
@@ -4475,13 +4484,25 @@ final class CanvasViewController: UIViewController {
     private func setEyedropperPassthrough(_ views: [UIView]?) {
         var vc: UIViewController? = presentedViewController
         while let c = vc {
-            c.popoverPresentationController?.passthroughViews = views
+            // (A group's layers keep the chips live; see showLayersPanel.)
+            let chips: [UIView] = c === layersPanel ? [groupChips] : []
+            c.popoverPresentationController?.passthroughViews = (views ?? []) + chips
             vc = c.presentedViewController
         }
     }
 
-    /// A color group's layers (and its color), under its chip.
+    /// A color group's layers, under its chip. The chips stay live while
+    /// it is up (a layer can be dragged out onto one): tapping its own
+    /// chip closes it, another's opens that group's instead.
     private func showLayersPanel(group: UUID, from chip: UIView) {
+        if let up = layersPanel, up.presentingViewController != nil, presentedViewController === up {
+            let same = up.group == group
+            up.dismiss(animated: !same) { [weak self, weak chip] in
+                guard !same, let self = self, let chip = chip else { return }
+                self.showLayersPanel(group: group, from: chip)
+            }
+            return
+        }
         guard presentedViewController == nil, !opening, currentStack != nil else { return }
         finishPlacing(apply: true)
         let panel = ColorGroupsViewController(stack: { [weak self] in self?.currentStack },
@@ -4503,6 +4524,8 @@ final class CanvasViewController: UIViewController {
             pop.sourceRect = chip.bounds
             pop.permittedArrowDirections = .up
             pop.backgroundColor = BarView.fill
+            // Touches and drags reach the chips under the popover's dimming.
+            pop.passthroughViews = [groupChips]
         }
         layersPanel = panel
         present(panel, animated: true)
@@ -4513,6 +4536,14 @@ final class CanvasViewController: UIViewController {
     /// live; each pick (a drag on the wheel, a swatch, the eyedropper) can
     /// be undone.
     private func pickColor(of group: UUID?, from swatch: UIView) {
+        // From a chip while a group's layers are up: those close first.
+        if let up = layersPanel, presentedViewController === up {
+            up.dismiss(animated: false) { [weak self, weak swatch] in
+                guard let self = self, let swatch = swatch, self.presentedViewController == nil else { return }
+                self.pickColor(of: group, from: swatch)
+            }
+            return
+        }
         guard presentedViewController == nil, !opening, let s = currentStack else { return }
         finishPlacing(apply: true)
         let start: SIMD3<Float>

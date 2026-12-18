@@ -67,6 +67,8 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
     private let current: () -> UUID?
     /// The one group shown (its chip in the top bar was tapped); nil: all.
     private let onlyGroup: UUID?
+    /// The group it shows (nil: all).
+    var group: UUID? { onlyGroup }
     private let table = UITableView(frame: .zero, style: .grouped)
     private let newGroupButton = UIButton(configuration: .gray())
     private let canvasDot = ColorDot()
@@ -830,6 +832,10 @@ final class GroupChipBar: UIView {
     /// were) it goes into, 0 before the first.
     var onMove: ((UUID, Int) -> Void)?
     var onAdd: (() -> Void)?
+    /// A layer dragged out of a group's panel onto a group's chip: whether
+    /// the group takes it (not its own), and the drop.
+    var acceptsLayer: ((UUID, UUID) -> Bool)?
+    var onDropLayer: ((UUID, UUID) -> Void)?
     var isEnabled = true {
         didSet {
             alpha = isEnabled ? 1 : 0.5
@@ -894,6 +900,14 @@ final class GroupChipBar: UIView {
             v.onPress = { [weak self, weak v] press in
                 guard let self = self, let v = v else { return }
                 self.dragged(v, press: press)
+            }
+            v.acceptsLayer = { [weak self, weak v] layer in
+                guard let self = self, let id = v?.groupID else { return false }
+                return self.acceptsLayer?(layer, id) ?? false
+            }
+            v.onDropLayer = { [weak self, weak v] layer in
+                guard let self = self, let id = v?.groupID else { return }
+                self.onDropLayer?(layer, id)
             }
             v.onShift = { [weak self, weak v] by in
                 guard let self = self, let id = v?.groupID, let i = self.chips.firstIndex(where: { $0.id == id })
@@ -1009,8 +1023,18 @@ final class GroupChipBar: UIView {
 /// One chip in the top bar: a swatch of its color filling its left end,
 /// and its layer's name (or "Canvas"); the open layer's group lighter and
 /// outlined.
-private final class GroupChipView: UIView {
+private final class GroupChipView: UIView, UIDropInteractionDelegate {
     var groupID: UUID?
+    /// A layer dragged over it: whether its group takes it; the drop.
+    var acceptsLayer: ((UUID) -> Bool)?
+    var onDropLayer: ((UUID) -> Void)?
+    private var open = false
+    private var dropTarget = false {
+        didSet {
+            guard dropTarget != oldValue else { return }
+            UIView.animate(withDuration: 0.15) { self.showState() }
+        }
+    }
     /// The name tapped (a group's chip).
     var onTap: (() -> Void)?
     /// The swatch tapped (anywhere on the canvas's chip).
@@ -1078,6 +1102,8 @@ private final class GroupChipView: UIView {
             tap.require(toFail: press)
         }
         addGestureRecognizer(tap)
+        // A layer from a group's panel can be dropped on a group's chip.
+        if !canvas { addInteraction(UIDropInteraction(delegate: self)) }
         isAccessibilityElement = true
         accessibilityTraits = .button
         if canvas {
@@ -1104,9 +1130,8 @@ private final class GroupChipView: UIView {
         label.text = c.title
         kind.image = c.icon.flatMap { UIImage(systemName: $0) }
         kind.isHidden = kind.image == nil
-        backgroundColor = UIColor(white: c.open ? 0.42 : 0.3, alpha: 1)
-        layer.borderWidth = c.open ? 1.5 : 0
-        layer.borderColor = UIColor(white: 1, alpha: 0.85).cgColor
+        open = c.open
+        showState()
         if !isCanvas {
             let what: String? = c.icon.map {
                 switch $0 {
@@ -1120,6 +1145,56 @@ private final class GroupChipView: UIView {
             accessibilityLabel = "Color group, \(c.title)" + (what.map { ", \($0)" } ?? "")
             accessibilityValue = c.open ? "Open" : nil
         }
+    }
+
+    /// Lighter and outlined when open; lit in the tint while a
+    /// layer dragged over it would drop into it.
+    private func showState() {
+        if dropTarget {
+            backgroundColor = UIColor.tintColor.withAlphaComponent(0.45)
+            layer.borderWidth = 2
+            layer.borderColor = UIColor.tintColor.cgColor
+        } else {
+            backgroundColor = UIColor(white: open ? 0.42 : 0.3, alpha: 1)
+            layer.borderWidth = open ? 1.5 : 0
+            layer.borderColor = UIColor(white: 1, alpha: 0.85).cgColor
+        }
+    }
+
+    // MARK: Dropping a layer
+
+    /// The layer a drag from the panel carries (a layer's id, in-app).
+    private func layer(in session: UIDropSession) -> UUID? {
+        guard session.localDragSession != nil, session.items.count == 1 else { return nil }
+        return session.items.first?.localObject as? UUID
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+        layer(in: session) != nil
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+        guard let id = layer(in: session), acceptsLayer?(id) == true else {
+            dropTarget = false
+            return UIDropProposal(operation: .forbidden)
+        }
+        dropTarget = true
+        return UIDropProposal(operation: .move)
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidExit session: UIDropSession) {
+        dropTarget = false
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: UIDropSession) {
+        dropTarget = false
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
+        dropTarget = false
+        guard let id = layer(in: session) else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        onDropLayer?(id)
     }
 
     @objc private func tapped(_ g: UITapGestureRecognizer) {
