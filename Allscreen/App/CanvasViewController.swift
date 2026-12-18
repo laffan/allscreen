@@ -1065,7 +1065,30 @@ final class CanvasViewController: UIViewController {
             recentBrushButton.heightAnchor.constraint(equalToConstant: Self.recentBrushRowHeight),
             addRow.widthAnchor.constraint(equalToConstant: Self.sidebarWidth),
         ])
-        let navStack = UIStackView(arrangedSubviews: [addRow, moveB, zoomB, guidesButton, recentBrushButton])
+        // Move, Zoom, Guides and the recent brushes in a tray of their own, as the
+        // brush settings are, so they show over a light page or background.
+        let viewTrayStack = UIStackView(arrangedSubviews: [moveB, zoomB, guidesButton, recentBrushButton])
+        viewTrayStack.axis = .vertical
+        viewTrayStack.alignment = .center
+        viewTrayStack.spacing = 8
+        viewTrayStack.layoutMargins = UIEdgeInsets(top: 6, left: 0, bottom: 4, right: 0)
+        viewTrayStack.isLayoutMarginsRelativeArrangement = true
+        viewTrayStack.translatesAutoresizingMaskIntoConstraints = false
+        let viewTray = UIView()
+        viewTray.backgroundColor = BarView.fill
+        viewTray.layer.cornerRadius = Self.toolCorner
+        viewTray.layer.cornerCurve = .continuous
+        viewTray.overrideUserInterfaceStyle = .dark
+        viewTray.translatesAutoresizingMaskIntoConstraints = false
+        viewTray.addSubview(viewTrayStack)
+        NSLayoutConstraint.activate([
+            viewTray.widthAnchor.constraint(equalToConstant: Self.toolButtonWidth),
+            viewTrayStack.topAnchor.constraint(equalTo: viewTray.topAnchor),
+            viewTrayStack.bottomAnchor.constraint(equalTo: viewTray.bottomAnchor),
+            viewTrayStack.leadingAnchor.constraint(equalTo: viewTray.leadingAnchor),
+            viewTrayStack.trailingAnchor.constraint(equalTo: viewTray.trailingAnchor),
+        ])
+        let navStack = UIStackView(arrangedSubviews: [addRow, viewTray])
         navStack.axis = .vertical
         navStack.alignment = .center
         navStack.spacing = 8
