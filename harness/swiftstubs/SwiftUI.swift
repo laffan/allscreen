@@ -11,7 +11,8 @@ extension View {
   public func ignoresSafeArea() -> ModifiedView { ModifiedView() }
   public func statusBarHidden(_ hidden: Bool = true) -> ModifiedView { ModifiedView() }
   public func persistentSystemOverlays(_ v: Visibility) -> ModifiedView { ModifiedView() }
-  public func onOpenURL(perform action: @escaping (URL) -> Void) -> ModifiedView { ModifiedView() } }
+  public func onOpenURL(perform action: @escaping (URL) -> Void) -> ModifiedView { ModifiedView() }
+  public func handlesExternalEvents(preferring: Set<String>, allowing: Set<String>) -> ModifiedView { ModifiedView() } }
 public struct UIViewControllerRepresentableContext<R> {}
 public protocol UIViewControllerRepresentable: View { associatedtype UIViewControllerType: UIViewController
   typealias Context = UIViewControllerRepresentableContext<Self>

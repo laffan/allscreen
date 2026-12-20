@@ -38,13 +38,16 @@ namespace metal {
 enum class access { read, write, read_write, sample };
 enum class filter { nearest, linear };
 enum class address { clamp_to_edge, clamp_to_zero, repeat };
-struct sampler { constexpr sampler(filter, address) {} };
+enum class mip_filter { none, nearest, linear };
+struct sampler { constexpr sampler(filter, address) {} constexpr sampler(filter, mip_filter, address) {} };
+struct level { explicit level(float) {} };
 
 template <typename T, access A = access::sample> struct texture2d;
 template <access A> struct texture2d<float, A> {
     float4 read(uint2 coord, uint lod = 0) const;
     void write(float4 v, uint2 coord, uint lod = 0) const;
     float4 sample(sampler s, float2 coord) const;
+    float4 sample(sampler s, float2 coord, level lod) const;
     uint get_width() const;
     uint get_height() const;
 };

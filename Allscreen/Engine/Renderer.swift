@@ -51,6 +51,8 @@ struct ToolState {
     /// Sponge: a pattern to keep (the seed of the stroke it came from);
     /// nil gives every press a new one.
     var keptSeed: Float?
+    /// An imported brush's tip (kind .imported).
+    var tip: BrushTip?
     /// Linear-light RGB.
     var color: SIMD3<Float>
     /// Canvas pixels per reference pixel, set when a stroke begins.
@@ -102,15 +104,26 @@ struct ToolState {
     var pencilReach: Float? { kind == .pencil && !erases ? hardness : nil }
 
     var brushConfig: BrushConfig {
-        BrushConfig(kind: kind, radius: canvasRadius, load: strokeLoad, seed: seed, resume: resume,
-                    neverDry: kind == .ink && (erases || StrokeEngine.inkNeverDries(load: load)))
+        var c = BrushConfig(kind: kind, radius: canvasRadius, load: strokeLoad, seed: seed, resume: resume,
+                            neverDry: kind == .ink && (erases || StrokeEngine.inkNeverDries(load: load)))
+        if kind == .imported, let tip {
+            c.tipSpacing = tip.spacing
+            c.tipSizePressure = tip.sizePressure
+            c.tipJitter = tip.jitter
+        }
+        return c
     }
+
+    /// How far an imported brush's dabs stray across the stroke (its
+    /// tiles' reach, CanvasTiles.contact).
+    var tipJitter: Float { kind == .imported ? tip?.jitter ?? 0 : 0 }
 
     var recorded: RecordedTool {
         RecordedTool(kind: kind, radius: radius, load: load, water: water, presence: presence,
                      paintDensity: paintDensity, color: color, seed: seed, shape: shape,
                      soluble: kind == .pencil && soluble, erase: erases,
-                     hardness: kind == .pencil ? hardness : nil, chisel: kind == .marker && chisel, invert: inverts)
+                     hardness: kind == .pencil ? hardness : nil, chisel: kind == .marker && chisel, invert: inverts,
+                     tip: kind == .imported ? tip : nil)
     }
 
     init(kind: ToolKind, radius: Float, load: Float, water: Float = 0, presence: Float = 0.5,
@@ -360,6 +373,12 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     /// Message for the UI if Metal setup failed.
     private(set) var setupError: String?
+    /// Where each stroke's seed (its brush's own form) comes from. The
+    /// harness gives its own, to draw a stroke twice alike.
+    var newSeed: () -> Float = { Float.random(in: 0..<1) }
+    /// The time edits are made at, as the Pencil's samples tell it. The
+    /// harness gives its own, which runs faster than the wall's.
+    var wallClock: () -> Double = { CACurrentMediaTime() }
 
     // Hooks for the offscreen checks and benchmarks in harness/.
     /// Called with each command buffer just before it is committed.
@@ -724,7 +743,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                      "k_inkFine", "k_inkCopy", "k_inkCoarse", "k_coarseCopy", "k_oilBrushLoad",
                      "k_oilBrush", "k_oilCanvas", "k_solvent", "k_dryAll", "k_composite", "k_shiftLayer",
                      "k_liftPiece", "k_pieceFromImage", "k_placePiece", "k_tear", "k_pieceRaster", "k_stamp",
-                     "k_marker", "k_invert", "k_inkTake"]
+                     "k_marker", "k_invert", "k_inkTake", "k_tip"]
         for n in names {
             guard let f = lib.makeFunction(name: n) else {
                 throw NSError(domain: "Allscreen", code: 2,
@@ -878,7 +897,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     func setSurface(_ s: SurfaceKind) {
         guard replay == nil else { return }
         if strokes.isActive { strokeEnded(nil) }
-        document.recordSurface(s.rawValue, time: documentTime(CACurrentMediaTime()))
+        document.recordSurface(s.rawValue, time: documentTime(wallClock()))
         // A slider's changes faster than the frames: only the newest paper is made.
         if case .surface = edits.last { edits.removeLast() }
         enqueue(.surface(s))
@@ -1225,7 +1244,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         cancelPiece()
         dropGuide()
         document.clear()
-        documentEpoch = CACurrentMediaTime()
+        documentEpoch = wallClock()
         enqueue(.clear)
     }
 
@@ -1285,7 +1304,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             needsPresent = true
             return
         }
-        document.recordMove(step / document.scale, time: documentTime(CACurrentMediaTime()))
+        document.recordMove(step / document.scale, time: documentTime(wallClock()))
         enqueue(.move(SIMD2<Int>(Int(step.x), Int(step.y))))
     }
 
@@ -1407,14 +1426,14 @@ final class Renderer: NSObject, MTKViewDelegate {
     func setDryTime(_ seconds: Float?) {
         guard replay == nil else { return }
         if strokes.isActive { strokeEnded(nil) }
-        document.recordDryTime(seconds, time: documentTime(CACurrentMediaTime()))
+        document.recordDryTime(seconds, time: documentTime(wallClock()))
         enqueue(.dryTime(seconds))
     }
 
     func dryAll() {
         guard replay == nil, piece == nil else { return }
         if strokes.isActive { strokeEnded(nil) }
-        document.recordDry(time: documentTime(CACurrentMediaTime()))
+        document.recordDry(time: documentTime(wallClock()))
         enqueue(.dry)
     }
 
@@ -1533,7 +1552,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         if let p = tiling { d = p.reduced(d, size: SIMD2<Float>(Float(canvasWidth), Float(canvasHeight))) }
         guard d.x != 0 || d.y != 0 else { cancelMove(); return }
         moveShift = d
-        document.recordMove(d / document.scale, time: documentTime(CACurrentMediaTime()))
+        document.recordMove(d / document.scale, time: documentTime(wallClock()))
         enqueue(.move(SIMD2<Int>(Int(d.x), Int(d.y))))
     }
 
@@ -1893,7 +1912,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         document.recordImage(image, at: Placement(center: g.pose.center / k, scale: g.pose.scale / k,
                                                   rotation: g.pose.rotation, style: g.style,
                                                   mirrored: g.pose.mirrored),
-                             tears: g.tears, time: documentTime(CACurrentMediaTime()))
+                             tears: g.tears, time: documentTime(wallClock()))
         edits.append(.place(g, at: g.pose, torn: true))
         needsPresent = true
     }
@@ -2550,7 +2569,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         if case .lift = p.source, p.pose == p.start, p.tears.isEmpty, p.style.isPlain { cancelPiece(); return }
         piece = nil
         tearing = nil
-        let time = documentTime(CACurrentMediaTime())
+        let time = documentTime(wallClock())
         let k = document.scale
         // Cropped, it is recorded as the piece it was cut down to, whose
         // middle is the crop box's (with its frame drawn out past it, its
@@ -2644,7 +2663,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let kept = p.crop.map { Renderer.clip(outline, to: Renderer.canvasRect(p, $0)) } ?? outline
         document.recordLift(outline: kept.map { $0 / k },
                             to: Placement(center: Renderer.contentCenter(p, at: p.start) / k, scale: 1, rotation: 0),
-                            mode: .remove, time: documentTime(CACurrentMediaTime()))
+                            mode: .remove, time: documentTime(wallClock()))
         // The lift already took the marks off the canvas; nothing is placed
         // (cropped, the marks outside the crop go back).
         if let rest = outsideCropTexture(for: p) { edits.append(.placeMasked(p, at: p.start, mask: rest)) }
@@ -3122,7 +3141,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         if strokes.isActive { strokeEnded(nil) }
         commitPiece()
         releaseGuide()
-        if replay == nil { document.elapsed = documentTime(CACurrentMediaTime()) }
+        if replay == nil { document.elapsed = documentTime(wallClock()) }
         replay = nil
         enqueue(.load(doc))
     }
@@ -3135,7 +3154,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         if strokes.isActive { strokeEnded(nil) }
         commitPiece()
         releaseGuide()
-        if replay == nil { document.elapsed = documentTime(CACurrentMediaTime()) }
+        if replay == nil { document.elapsed = documentTime(wallClock()) }
         replay = nil
         enqueue(.restore(doc, snap))
     }
@@ -3218,7 +3237,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         t.density = document.density
         // A freshly formed brush; a sponge whose pattern is kept presses the
         // same face (and outline) every time.
-        t.seed = t.kind == .sponge ? (t.keptSeed ?? Float.random(in: 0..<1)) : Float.random(in: 0..<1)
+        t.seed = t.kind == .sponge ? (t.keptSeed ?? newSeed()) : newSeed()
         if t.kind == .sponge { lastSpongeSeed = t.seed }
         beginStroke(s, tool: t)
         document.beginStroke(tool: t.recorded, sample: documentSample(s))
@@ -3582,7 +3601,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private static let replayFrame = 1.0 / 60.0
 
     private func startReplay(_ doc: StrokeDocument) {
-        let now = CACurrentMediaTime()
+        let now = wallClock()
         // Simulated times stay in the past of the live clock, so live
         // scheduling continues normally afterwards.
         let end = max(doc.elapsed, doc.duration)
@@ -3715,7 +3734,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard let r = replay else { return }
         replay = nil
         r.doc.resetUndoToEnd(levels: undoStack.count)
-        let now = CACurrentMediaTime()
+        let now = wallClock()
         // Ink still wet at the end of the redraw carries on drying on the
         // live clock, from where the redraw left it.
         inkTiles.shiftClock(by: now - (r.epoch + r.clock))
@@ -3860,7 +3879,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 needsPresent = true
                 if encodeRestore(cb, snap, now: now) {
                     doc.clearUndo()
-                    documentEpoch = CACurrentMediaTime() - max(doc.elapsed, doc.duration) - 1
+                    documentEpoch = wallClock() - max(doc.elapsed, doc.duration) - 1
                     onRedrawProgress?(nil)
                 } else {
                     // Could not be copied in: redraw the strokes instead.
@@ -3970,7 +3989,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     let kinds: [ToolKind] = tool.kind == .ink ? [.ink, .oil] : [tool.kind]
                     segment.dabs = t.dabs(segment.dabs) { d in
                         kinds.map { grid.reach(d, kind: $0, radius: tool.canvasRadius,
-                                               pencilHardness: tool.pencilReach) }.max() ?? 0
+                                               pencilHardness: tool.pencilReach, tipJitter: tool.tipJitter) }.max() ?? 0
                     }
                 }
                 if let start = segment.touchdown {
@@ -3983,7 +4002,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 for d in segment.dabs {
                     for kind in kinds {
                         let r = grid.contact(d, kind: kind, radius: segment.tool.canvasRadius,
-                                                 pencilHardness: segment.tool.pencilReach)
+                                                 pencilHardness: segment.tool.pencilReach,
+                                                 tipJitter: segment.tool.tipJitter)
                         blockGrid.forEachTile(r) { pendingBlocks.insert($0) }
                     }
                 }
@@ -4320,7 +4340,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     // MARK: - Tools
 
-    private func toCarnet(_ d: Dab) -> CarnetDab {
+    private func toCarnet(_ d: Dab, kind: ToolKind) -> CarnetDab {
         var s = CarnetDab()
         s.pos = d.pos
         s.dir = d.dir
@@ -4334,7 +4354,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         s.seed = d.seed
         s.strokeTime = d.strokeTime
         s.travel = d.travel
-        s.pad1 = d.bleed
+        s.pad1 = kind == .imported ? d.turn : d.bleed
         return s
     }
 
@@ -4424,6 +4444,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         case .marker:
             // k_marker lays its dry ink into the stain.
             encodeDabTiles(seg, enc: enc, now: now)
+
+        case .imported:
+            // k_tip stamps the brush's tip into the stain, its ink dry.
+            encodeDabTiles(seg, enc: enc, now: now)
         }
     }
 
@@ -4437,7 +4461,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             let r = grid.contact(d, kind: .oil, radius: t.canvasRadius)
             if r.isEmpty { continue }
             var u = uniforms(tool: t)
-            u.dab = toCarnet(d)
+            u.dab = toCarnet(d, kind: .oil)
             u.rectOrigin = SIMD2<Int32>(Int32(r.x0), Int32(r.y0))
             u.rectSize = SIMD2<Int32>(Int32(r.width), Int32(r.height))
             setUniforms(enc, u)
@@ -4471,7 +4495,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         for d in dabs {
             var u = uniforms(tool: t)
             u.flags = mode
-            u.dab = toCarnet(d)
+            u.dab = toCarnet(d, kind: .oil)
             let r = grid.contact(d, kind: .oil, radius: t.canvasRadius)
             u.rectOrigin = SIMD2<Int32>(Int32(r.x0), Int32(r.y0))
             u.rectSize = SIMD2<Int32>(Int32(max(r.width, 0)), Int32(max(r.height, 0)))
@@ -4517,15 +4541,21 @@ final class Renderer: NSObject, MTKViewDelegate {
         let inverts = t.inverts
         let isInk = t.kind == .ink || t.kind == .sponge || inverts
         let isMarker = t.kind == .marker && !inverts
+        let isTip = t.kind == .imported && !inverts
         setUniforms(enc, uniforms(tool: t))
         enc.setTexture(paper, index: Int(TEX_PAPER))
+        if inverts || isTip {
+            // An imported brush's tip and grain (k_invert binds them for
+            // every tool; it reads them only for an imported brush).
+            bindTip(t, enc: enc)
+        }
         if inverts {
             enc.setTexture(base, index: Int(TEX_BASE))
             enc.setTexture(surf, index: Int(TEX_SURF))
             enc.setTexture(oil, index: Int(TEX_OIL))
             enc.setTexture(stain, index: Int(TEX_STAIN))
             enc.setTexture(ink, index: Int(TEX_INK))
-        } else if isMarker {
+        } else if isMarker || isTip {
             enc.setTexture(stain, index: Int(TEX_STAIN))
         } else if isInk {
             enc.setTexture(ink, index: Int(TEX_INK))
@@ -4549,8 +4579,9 @@ final class Renderer: NSObject, MTKViewDelegate {
             bins.removeAll(keepingCapacity: true)
             for d in seg.dabs[start..<min(start + batchSize, seg.dabs.count)] {
                 let bit = UInt32(1) << dabs.count
-                let r = grid.contact(d, kind: t.kind, radius: t.canvasRadius, pencilHardness: t.pencilReach)
-                dabs.append(toCarnet(d))
+                let r = grid.contact(d, kind: t.kind, radius: t.canvasRadius, pencilHardness: t.pencilReach,
+                                     tipJitter: t.tipJitter)
+                dabs.append(toCarnet(d, kind: t.kind))
                 grid.forEachTile(r) { dabBins.insert(tile: $0, bit: bit) }
                 grid.forEachTile(r, margin: 1) { dirty.insert($0) }
             }
@@ -4564,7 +4595,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             guard !bins.isEmpty else { continue }
             upload(dabs, to: enc, index: Int(BUF_DABS))
             upload(bins, to: enc, index: Int(BUF_TILES))
-            dispatchTiles(enc, inverts ? "k_invert" : isMarker ? "k_marker" : isInk ? "k_inkDeposit" : "k_pencil",
+            dispatchTiles(enc, inverts ? "k_invert" : isTip ? "k_tip" : isMarker ? "k_marker"
+                            : isInk ? "k_inkDeposit" : "k_pencil",
                           count: bins.count)
         }
     }
@@ -5209,7 +5241,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     func printStamp(_ print: StampPrint) {
         guard replay == nil, canvasWidth > 0, let face = stampFaceTexture(print.face) else { return }
         if strokes.isActive { strokeEnded(nil) }
-        document.recordStamp(print, time: documentTime(CACurrentMediaTime()))
+        document.recordStamp(print, time: documentTime(wallClock()))
         enqueue(.stamp(press(print, scale: document.scale), face: face))
         needsPresent = true
     }
@@ -5217,6 +5249,108 @@ final class Renderer: NSObject, MTKViewDelegate {
     private func press(_ p: StampPrint, scale k: Float) -> StampPress {
         StampPress(center: p.center * k, side: p.side * k, rotation: p.rotation, color: p.color,
                    ink: p.ink, seed: p.seed, refScale: k)
+    }
+
+    // MARK: - Imported brushes
+
+    /// An imported brush's images by its id (the app's library, see
+    /// ImportedBrushes), loaded when a stroke first needs them. Nil, or a
+    /// brush no longer there: the round tip and the stand-in grain.
+    static var tipImages: ((String) -> (shape: TipImage?, grain: TipImage?))?
+
+    private struct TipTextures {
+        var shape: MTLTexture?
+        var grain: MTLTexture?
+        /// The grain image's own width (TipImage.sourceWidth).
+        var grainSource = 1
+    }
+    private var tipTextures: [String: TipTextures] = [:]
+
+    /// Forgets a brush's images (it was deleted or imported again).
+    func forgetTip(_ id: String) { tipTextures[id] = nil }
+
+    /// Reads a brush's images now, so its first stroke does not wait for them.
+    func prepareTip(_ id: String) { _ = textures(forTip: id) }
+
+    private func tipTexture(_ image: TipImage?) -> MTLTexture? {
+        guard let im = image, im.width > 0, im.height > 0, im.pixels.count >= im.width * im.height else { return nil }
+        // With its mip levels: it is stamped far smaller than it is.
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: im.width, height: im.height,
+                                                         mipmapped: true)
+        d.usage = [.shaderRead]
+        #if os(macOS)
+        d.storageMode = .managed
+        #else
+        d.storageMode = .shared
+        #endif
+        guard let t = device.makeTexture(descriptor: d) else { return nil }
+        im.pixels.withUnsafeBytes { b in
+            t.replace(region: MTLRegionMake2D(0, 0, im.width, im.height), mipmapLevel: 0,
+                      withBytes: b.baseAddress!, bytesPerRow: im.width)
+        }
+        // Committed before the buffer the stroke is being written to, so the
+        // levels are there when it runs.
+        if t.mipmapLevelCount > 1, let cb = queue.makeCommandBuffer(), let blit = cb.makeBlitCommandEncoder() {
+            blit.generateMipmaps(for: t)
+            blit.endEncoding()
+            cb.commit()
+        }
+        return t
+    }
+
+    private func textures(forTip id: String) -> TipTextures {
+        if let t = tipTextures[id] { return t }
+        let images = id.isEmpty ? nil : Self.tipImages?(id)
+        let t = TipTextures(shape: tipTexture(images?.shape), grain: tipTexture(images?.grain),
+                            grainSource: images?.grain?.sourceWidth ?? 1)
+        tipTextures[id] = t
+        return t
+    }
+
+    /// k_tip's and k_invert's tip: its settings (BUF_TIP) and images
+    /// (TEX_TIP_SHAPE, TEX_TIP_GRAIN; a blank stands in for any missing).
+    private func bindTip(_ t: ToolState, enc: MTLComputeCommandEncoder) {
+        var p = CarnetTipParams()
+        p.opacity = 1
+        p.roundness = 1
+        p.grainScale = 1
+        p.grainSize = SIMD2<Float>(1, 1)
+        p.shapeSize = SIMD2<Float>(1, 1)
+        var shape: MTLTexture?, grain: MTLTexture?
+        if t.kind == .imported, let tip = t.tip {
+            let tex = textures(forTip: tip.id)
+            shape = tip.hasShape ? tex.shape : nil
+            grain = tip.hasGrain ? tex.grain : nil
+            p.sizePressure = tip.sizePressure
+            p.minSize = 0
+            // The load is the brush's Opacity control.
+            p.opacity = tip.opacity * min(max(t.load, 0), 1)
+            p.opacityPressure = tip.opacityPressure
+            p.rotation = tip.rotation
+            p.angle = tip.angle
+            p.azimuth = tip.azimuth ? 1 : 0
+            p.scatter = tip.scatter
+            p.jitter = tip.jitter
+            p.shapeInvert = tip.shapeInvert ? 1 : 0
+            p.hasShape = shape != nil ? 1 : 0
+            p.hardness = tip.hardness
+            p.grainDepth = tip.grainDepth
+            p.grainMovement = tip.grainMovement
+            p.grainInvert = tip.grainInvert ? 1 : 0
+            p.hasGrain = grain != nil ? 1 : 0
+            p.roundness = tip.roundness
+            if let s = shape { p.shapeSize = SIMD2<Float>(Float(s.width), Float(s.height)) }
+            if let g = grain {
+                p.grainSize = SIMD2<Float>(Float(g.width), Float(g.height))
+                // Grain pixels follow the strokes' scale, as the tip's size
+                // does; an image made smaller to be kept, its own pixels.
+                p.grainScale = tip.grainPixel(radius: t.radius, width: tex.grainSource) * t.resScale
+                    * Float(tex.grainSource) / Float(g.width)
+            }
+        }
+        enc.setBytes(&p, length: MemoryLayout<CarnetTipParams>.stride, index: Int(BUF_TIP))
+        enc.setTexture(shape ?? untorn, index: Int(TEX_TIP_SHAPE))
+        enc.setTexture(grain ?? untorn, index: Int(TEX_TIP_GRAIN))
     }
 
     /// A stamp's face as the GPU samples it: one channel, 1 where the

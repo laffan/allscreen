@@ -56,6 +56,77 @@ do {
     check(!RecordedTool(kind: .pencil, radius: 2, load: 1, water: 0, presence: 0, color: .zero, seed: 0, invert: true).invert,
           "invert alone (not erasing) is not kept")
 }
+// Imported brushes: a Procreate brush's settings read into a tip (as the
+// attached Platypus brush holds them), and their strokes written with the
+// tip (version 19) and read back.
+do {
+    let platypus: [String: BrushSetting] = [
+        "name": .text("Platypus"), "plotSpacing": .number(0.00168098), "dynamicsPressureSize": .number(0.55),
+        "dynamicsPressureOpacity": .number(0.3), "paintOpacity": .number(1), "minOpacity": .number(0),
+        "maxOpacity": .number(1), "shapeRotation": .number(0.0612289), "shapeAngle": .number(-1.57206),
+        "shapeAzimuth": .flag(true), "shapeInverted": .flag(true), "grainDepth": .number(0.966519),
+        "textureScale": .number(5.76), "textureMovement": .number(0.76), "textureInverted": .flag(false),
+        "textureApplication": .number(0), "textureZoom": .number(0.596795), "grainBlendMode": .number(8),
+        "bundledShapePath": .text("Procreate_Library/Platypus_Shape.png"),
+        "bundledGrainPath": .text("Procreate_Library/Sandpiper_Grain.png"),
+    ]
+    let tip = BrushTip(id: "A1", settings: platypus, hasShape: false, hasGrain: false)
+    check(tip.name == "Platypus", "the brush's name")
+    check(abs(tip.spacing - 0.041) < 0.001, "spacing: the square root of plotSpacing (4.1%)")
+    check(tip.azimuth && tip.shapeInvert && !tip.grainInvert, "its flags")
+    check(abs(tip.grainMovement - 0.24) < 1e-6 && abs(tip.grainDepth - 0.966519) < 1e-6,
+          "its grain: mostly rolling (Movement 76%), so dragged a little")
+    check(abs(tip.grainTile - 2085.3) < 0.1 && abs(tip.grainFollow - 0.403205) < 1e-5, "its size, and how it follows the tip's")
+    check(abs(tip.grainPixel(radius: 132, width: 2048) - 2085.3 / 2048) < 1e-3, "at a tip 264 across, its own size")
+    check(tip.grainPixel(radius: 33, width: 2048) < 0.6 * tip.grainPixel(radius: 132, width: 2048)
+          && tip.grainPixel(radius: 33, width: 1024) == 2 * tip.grainPixel(radius: 33, width: 2048),
+          "smaller with a smaller tip, and the same size whatever the image's pixels")
+    var still = platypus
+    still["textureApplication"] = .number(1)
+    still["textureMovement"] = .number(1)
+    let lying = BrushTip(id: "T", settings: still, hasShape: true, hasGrain: true)
+    check(lying.grainMovement == 0 && lying.grainTile == 0 && lying.grainFollow == 0,
+          "a Texturized grain lies on the paper, whatever its Movement")
+    check(abs(lying.grainPixel(radius: 5, width: 1024) - 5.76 / Float(2).squareRoot()) < 1e-5
+          && lying.grainPixel(radius: 5, width: 1024) == lying.grainPixel(radius: 90, width: 2048),
+          "its size by its pixels, whatever the tip's")
+    still["grainBlendMode"] = .number(7)
+    check(BrushTip(id: "S", settings: still, hasShape: true, hasGrain: true).grainInvert, "a subtracted grain is turned round")
+    var bare = platypus
+    bare["bundledGrainPath"] = nil
+    check(BrushTip(id: "N", settings: bare, hasShape: false, hasGrain: false).grainDepth == 0, "no grain named: none drawn")
+    bare["bundledGrainPath"] = .text("Brush-Preset-Blank.png")
+    check(BrushTip(id: "N", settings: bare, hasShape: false, hasGrain: false).grainDepth == 0, "nor for a blank one")
+    check(!tip.hasShape && !tip.hasGrain, "no images in the file: the round tip and the stand-in")
+    let odd = BrushTip(id: "B", settings: ["plotSpacing": .number(-3), "shapeRoundness": .number(9),
+                                            "grainDepth": .number(.nan)], hasShape: true, hasGrain: true)
+    check(odd.spacing == 0.01 && odd.roundness == 1 && odd.grainDepth == 0 && odd.name == "Brush",
+          "settings out of range are brought in")
+
+    func sample(_ x: Float, _ t: Double) -> StylusSample {
+        StylusSample(position: SIMD2(x, 40), force: 0.5, altitude: 1.2, azimuth: SIMD2(0, 1), timestamp: t)
+    }
+    let strokes = StrokeDocument(name: "i", size: SIMD2<Float>(200, 100), scale: 1, surface: 0)
+    let tool = RecordedTool(kind: .imported, radius: 12, load: 1, water: 0, presence: 0, color: SIMD3(0.1, 0, 0),
+                            seed: 0.5, tip: tip)
+    strokes.beginStroke(tool: tool, sample: sample(10, 0)); strokes.addSample(sample(80, 0.1)); strokes.endStroke()
+    let erase = RecordedTool(kind: .imported, radius: 12, load: 1, water: 0, presence: 0, color: .zero,
+                             seed: 0.6, erase: true, invert: true, tip: odd)
+    strokes.beginStroke(tool: erase, sample: sample(40, 1)); strokes.addSample(sample(60, 1.1)); strokes.endStroke()
+    let data = strokes.encoded()
+    let version = data.subdata(in: 4..<8).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }
+    check(version == 19, "an imported brush's stroke: version 19")
+    let read = try StrokeDocument.decode(data)
+    var tools: [RecordedTool] = []
+    for e in read.events { if case .stroke(let s) = e { tools.append(s.tool) } }
+    check(tools.count == 2 && tools[0].kind == .imported && tools[0].tip == tip, "its tip comes back whole")
+    check(tools.count == 2 && tools[1].invert && tools[1].tip == odd, "and the inverted one's")
+    check(RecordedTool(kind: .ink, radius: 2, load: 1, water: 0, presence: 0, color: .zero, seed: 0, tip: tip).tip == nil,
+          "other tools keep no tip")
+    // A later version's longer list of numbers: the known ones are read.
+    let more = BrushTip(id: "C", name: "More", numbers: tip.numbers + [7, 8, 9])
+    check(more == BrushTip(id: "C", name: "More", numbers: tip.numbers), "numbers a later version adds are passed over")
+}
 // Tint alone still makes a jittered grid; tints kept while Tint is off.
 var t = PieceGrid(columns: 0...1, rows: 0...0, gap: .zero)
 t.tints = [SIMD3<Float>(0, 0, 1)]

@@ -263,6 +263,7 @@ For an M1 trace, use the **Release** configuration and add `CARNET_PROFILE=1` un
 | Color-mixing weights | `pigmentConcentration()` in `CarnetCore.h` |
 | Pencil pressure curve, dab spacing, brush load drain | `StrokeEngine.swift` |
 | Default sizes, setting ranges, presets | `CanvasViewController.swift`, `ToolSidebar.swift` (`BrushSize`: the six sizes) |
+| Imported brushes (a brush's settings in the engine's terms; a dab's turn, size, cover and build-up) | `BrushTip.swift`; `tipFrame()`, `tipCover()`, `tipLay()` in `CarnetCore.h`; `k_tip` in `Kernels.metal`; how each was measured in `docs/imported-brushes.md` |
 | Stamp print (grain, lean, pad mottle, ragged edge, gathering, squeeze) | `stampPrint()` in `CarnetCore.h`; `k_stamp` in `Kernels.metal`; lean and ink color in `encodeStamp` in `Renderer.swift` |
 | Guides (sizes, ticks, snapping, lift steadying) | `Guides.swift` |
 
@@ -277,6 +278,9 @@ make test                          # a placed piece's style read back, stroke sc
 make run SWIFTC=/path/to/swiftc    # render all scenarios × surfaces → build/out/*.png
 SWIFTC=/path/to/swiftc swiftstubs/typecheck.sh
 make stamp                         # stamp prints on each paper → build/out/stamp_s*.png
+make brush BRUSHES=a.brush         # the Procreate brush reader; prints every setting a file holds
+make library LIBRARY=dir BRUSHES=a.brush  # the library of imported brushes; dir: a folder of Procreate's images, outside the repository
+make tips LIBRARY=dir BRUSHES=a.brush     # (a Mac) those brushes drawn by the iPad's renderer → build/tips/*.png
 metal_check/check.sh               # Xcode on a Mac with tier-2 Metal; also runs metal_bench/bench.sh
 ```
 

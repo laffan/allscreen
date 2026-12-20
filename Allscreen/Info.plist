@@ -3,8 +3,9 @@
 <plist version="1.0">
 <dict>
 	<!-- Merged with the keys Xcode generates (GENERATE_INFOPLIST_FILE).
-	     These tell iPadOS that Allscreen opens Photoshop files, so it shows
-	     in the share sheet and in Files' Share and Open In. -->
+	     These tell iPadOS that Allscreen opens Photoshop files and Procreate
+	     brushes, so it
+	     shows in the share sheet and in Files' Share and Open In. -->
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
@@ -17,6 +18,19 @@
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>com.adobe.photoshop-image</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Procreate Brush</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>io.natelaffan.procreate-brush</string>
+				<string>io.natelaffan.procreate-brushset</string>
 			</array>
 		</dict>
 	</array>
@@ -42,6 +56,55 @@
 				<array>
 					<string>image/vnd.adobe.photoshop</string>
 					<string>application/x-photoshop</string>
+				</array>
+			</dict>
+		</dict>
+		<!-- Procreate's brushes. Its own identifiers for them are not
+		     published; these are ours, by extension. On an iPad with
+		     Procreate its types (if it exports any) come first, and these
+		     entries may need its identifiers added to them
+		     (docs/imported-brushes.md). -->
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>io.natelaffan.procreate-brush</string>
+			<key>UTTypeDescription</key>
+			<string>Procreate Brush</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.zip-archive</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>brush</string>
+				</array>
+				<key>public.mime-type</key>
+				<array>
+					<string>application/vnd.procreate.brush</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>io.natelaffan.procreate-brushset</string>
+			<key>UTTypeDescription</key>
+			<string>Procreate Brush Set</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.zip-archive</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>brushset</string>
+				</array>
+				<key>public.mime-type</key>
+				<array>
+					<string>application/vnd.procreate.brushset</string>
 				</array>
 			</dict>
 		</dict>

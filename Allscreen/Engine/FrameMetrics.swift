@@ -24,6 +24,8 @@ final class FrameMetrics {
         guard !touchdowns.isEmpty else { return }
         let times = touchdowns
         touchdowns.removeAll()
+        // The simulator's drawables don't tell when they are shown.
+        #if !targetEnvironment(simulator)
         drawable.addPresentedHandler { presented in
             let time = presented.presentedTime
             guard time > 0 else { return }
@@ -34,6 +36,7 @@ final class FrameMetrics {
                 self.scheduleReport()
             }
         }
+        #endif
     }
 
     func encoded(_ cb: MTLCommandBuffer, since start: Double, bytes: Int) {

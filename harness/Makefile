@@ -4,6 +4,11 @@
 #                  metal_stdlib (catches C++-level mistakes, not Metal-only rules)
 #   make psd       PSD reader and writer: round trip, damaged files, and a
 #                  cross-check with ImageMagick when it is installed
+#   make brush     Procreate brush reader: sample and damaged files
+#                  (BRUSHES=a.brush prints what it reads from your own)
+#   make library   the imported brushes' library, on a Mac (LIBRARY=folder of
+#                  Procreate's images, BRUSHES=a.brush: checks your own)
+#   make tips      your own brushes drawn by the iPad's renderer, on a Mac
 #   make pencil    a test sheet of the pencil's grades (build/out)
 #   make stamp     a test sheet of rubber stamp prints (build/out)
 #   make run       build everything, render all scenarios on all surfaces
@@ -20,7 +25,7 @@ BUILD    := build
 SCENARIOS := ink wash pencil oil mixed interact blend
 SURFACES  := 0 1 2
 
-.PHONY: all check test run clean psd pencil stamp projectfiles
+.PHONY: all check test run clean psd brush library tips pencil stamp projectfiles
 
 all: $(BUILD)/run $(BUILD)/strokegen
 
@@ -30,8 +35,8 @@ $(BUILD):
 $(BUILD)/run: run.cpp engine.cpp engine.h $(SHADERS)/CarnetCore.h $(SHADERS)/CarnetCompat.h $(SHADERS)/CarnetTypes.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) run.cpp engine.cpp -o $@
 
-$(BUILD)/strokegen: strokegen/main.swift ../Allscreen/Engine/StrokeEngine.swift ../Allscreen/Engine/StrokeDocument.swift ../Allscreen/Engine/PatternRepeat.swift | $(BUILD)
-	$(SWIFTC) -O ../Allscreen/Engine/StrokeEngine.swift ../Allscreen/Engine/StrokeDocument.swift ../Allscreen/Engine/PatternRepeat.swift strokegen/main.swift -o $@
+$(BUILD)/strokegen: strokegen/main.swift ../Allscreen/Engine/StrokeEngine.swift ../Allscreen/Engine/StrokeDocument.swift ../Allscreen/Engine/PatternRepeat.swift ../Allscreen/Engine/BrushTip.swift | $(BUILD)
+	$(SWIFTC) -O ../Allscreen/Engine/StrokeEngine.swift ../Allscreen/Engine/StrokeDocument.swift ../Allscreen/Engine/PatternRepeat.swift ../Allscreen/Engine/BrushTip.swift strokegen/main.swift -o $@
 
 check:
 	$(CXX) -std=c++17 -fsyntax-only -x c++ -D__METAL_VERSION__=300 -flax-vector-conversions=none \
@@ -52,9 +57,12 @@ $(BUILD)/erase_test: erase_test.cpp engine.cpp engine.h $(SHADERS)/CarnetCore.h 
 $(BUILD)/place_test: place_test.cpp engine.cpp engine.h $(SHADERS)/CarnetCore.h $(SHADERS)/CarnetCompat.h $(SHADERS)/CarnetTypes.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) place_test.cpp engine.cpp -o $@
 
+$(BUILD)/tip_test: tip_test.cpp engine.cpp engine.h $(SHADERS)/CarnetCore.h $(SHADERS)/CarnetCompat.h $(SHADERS)/CarnetTypes.h | $(BUILD)
+	$(CXX) $(CXXFLAGS) tip_test.cpp engine.cpp -o $@
+
 STROKE_TEST_SRC := ../Allscreen/Engine/StrokeEngine.swift ../Allscreen/Engine/CanvasTiles.swift \
                    ../Allscreen/Engine/ImageExport.swift ../Allscreen/Engine/StrokeDocument.swift \
-                   ../Allscreen/Engine/PatternRepeat.swift
+                   ../Allscreen/Engine/PatternRepeat.swift ../Allscreen/Engine/BrushTip.swift
 
 $(BUILD)/pencil_preview: pencil_preview.cpp engine.cpp engine.h $(SHADERS)/CarnetCore.h $(SHADERS)/CarnetCompat.h $(SHADERS)/CarnetTypes.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) pencil_preview.cpp engine.cpp -o $@
@@ -95,6 +103,51 @@ $(BUILD)/psd_test: psd_test/main.c $(PSD_SRC) | $(BUILD)
 	clang -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter \
 	    -I../Allscreen/Engine ../Allscreen/Engine/PSDCodec.c psd_test/main.c -lz -lm -o $@
 
+BRUSH_SRC := ../Allscreen/Engine/BrushCodec.c ../Allscreen/Engine/BrushCodec.h
+
+# The Procreate brush reader, with the sanitizers as the PSD test has them.
+# BRUSHES=path/to/a.brush prints what the reader finds in your own files.
+$(BUILD)/brush_test: brush_test/main.c $(BRUSH_SRC) | $(BUILD)
+	gcc -std=gnu11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Wno-unused-parameter \
+	    -I../Allscreen/Engine ../Allscreen/Engine/BrushCodec.c brush_test/main.c -lz -lm -o $@ 2>/dev/null || \
+	clang -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter \
+	    -I../Allscreen/Engine ../Allscreen/Engine/BrushCodec.c brush_test/main.c -lz -lm -o $@
+
+brush: $(BUILD)/brush_test
+	python3 -I brush_test/make_samples.py $(BUILD)
+	$(BUILD)/brush_test $(BUILD) $(BRUSHES)
+
+# The imported brushes' library (Mac only: ImageIO reads the images).
+# LIBRARY=path/to/Procreate's images BRUSHES=a.brush also checks that your
+# own brushes find the images they name; both are only read.
+LIBRARY_TEST_SRC := ../Allscreen/App/ImportedBrushes.swift ../Allscreen/Engine/BrushTip.swift
+
+$(BUILD)/library_test: library_test/main.swift $(LIBRARY_TEST_SRC) $(BRUSH_SRC) | $(BUILD)
+	clang -O2 -c ../Allscreen/Engine/BrushCodec.c -o $(BUILD)/BrushCodec.o
+	$(SWIFTC) -O -import-objc-header ../Allscreen/Engine/BrushCodec.h $(LIBRARY_TEST_SRC) library_test/main.swift \
+	    $(BUILD)/BrushCodec.o -lz -o $@
+
+library: $(BUILD)/library_test
+	python3 -I brush_test/make_samples.py $(BUILD)
+	LIBRARY="$(LIBRARY)" $(BUILD)/library_test $(BUILD) $(BRUSHES)
+
+# Your own brushes drawn by the iPad's renderer, under Procreate's previews
+# of them (a Mac with Metal): build/tips/*.png.
+#   make tips LIBRARY=path/to/Procreate's images BRUSHES=a.brush
+METAL_ENGINE := $(wildcard ../Allscreen/Engine/*.swift)
+
+$(BUILD)/tip_preview: tip_preview/main.swift ../Allscreen/App/ImportedBrushes.swift $(METAL_ENGINE) $(BRUSH_SRC) | $(BUILD)
+	for c in BrushCodec LayerInk; do clang -O2 -c ../Allscreen/Engine/$$c.c -o $(BUILD)/$$c.o || exit 1; done
+	xcrun -sdk macosx swiftc -O -suppress-warnings -import-objc-header ../Allscreen/Engine/Carnet-Bridging-Header.h \
+	    $(METAL_ENGINE) ../Allscreen/App/ImportedBrushes.swift tip_preview/main.swift $(BUILD)/BrushCodec.o $(BUILD)/LayerInk.o -lz -o $@
+
+$(BUILD)/default.metallib: $(wildcard $(SHADERS)/*) | $(BUILD)
+	xcrun -sdk macosx metal -c $(SHADERS)/Kernels.metal -o $(BUILD)/Kernels.air
+	xcrun -sdk macosx metallib $(BUILD)/Kernels.air -o $@
+
+tips: $(BUILD)/tip_preview $(BUILD)/default.metallib
+	$(BUILD)/tip_preview $(BUILD)/default.metallib "$(LIBRARY)" $(BUILD)/tips $(BRUSHES)
+
 psd: $(BUILD)/psd_test
 	$(BUILD)/psd_test
 	psd_test/crosscheck.sh $(BUILD)/psd_test
@@ -107,11 +160,12 @@ $(BUILD)/projectfiles: ../Allscreen/App/ProjectFiles.swift projectfiles/main.swi
 projectfiles: $(BUILD)/projectfiles
 	$(BUILD)/projectfiles
 
-test: $(BUILD)/media_test $(BUILD)/erase_test $(BUILD)/place_test $(BUILD)/stroke_test $(BUILD)/style_test psd
+test: $(BUILD)/media_test $(BUILD)/erase_test $(BUILD)/tip_test $(BUILD)/place_test $(BUILD)/stroke_test $(BUILD)/style_test psd brush
 	$(BUILD)/style_test
 	$(BUILD)/stroke_test
 	OMP_NUM_THREADS=1 $(BUILD)/media_test
 	$(BUILD)/erase_test
+	$(BUILD)/tip_test
 	$(BUILD)/place_test
 
 run: all

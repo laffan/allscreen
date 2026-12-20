@@ -11,11 +11,14 @@
 		080609668DFF3AB32D60D35F /* CanvasViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A55BFF019DB56F1CDD968CE /* CanvasViewController.swift */; };
 		4E551943381EE753AFD9A99A /* CanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 624329FAC2E21455963B6E81 /* CanvasView.swift */; };
 		7E1A2B3C4D5E6F708192A3B4 /* ToolSidebar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D5FC1A23E806F9B1C3D4E66 /* ToolSidebar.swift */; };
+		72F241DAAF5938DA5588EED6 /* ImportedBrushes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DCB657200A564B9C643BE30 /* ImportedBrushes.swift */; };
+		72340B6F66B0E99B0F5DD66A /* ImportedPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 462C99EF4A4AAADECE84C10E /* ImportedPanel.swift */; };
 		439B288BF2D7AD22A4C56BC6 /* Palettes.swift in Sources */ = {isa = PBXBuildFile; fileRef = C27539E5890BCA659235A438 /* Palettes.swift */; };
 		B192BDC6250063016967D619 /* Stampbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = B472E1DDC9243C2FF819D827 /* Stampbox.swift */; };
 		C6E9823569AA2C7AE58B544D /* Guides.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBB7DEB650DD45523E9939D1 /* Guides.swift */; };
 		8A3C5E7F9B1D2F4A6C8E0B13 /* DocumentLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B4D6F8A0C2E4B6D8F1A3C57 /* DocumentLibrary.swift */; };
 		808166C5BAB9450FD4D8EF6C /* StrokeEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2058E1A942335CEAFFB3935C /* StrokeEngine.swift */; };
+		C316CDA5FDC386E4A53A09C3 /* BrushTip.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73E8CB8B3916431D2AB7246F /* BrushTip.swift */; };
 		BBAA600C09D89025293D56CB /* CanvasTiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCA4BA2DB6B4D53EE5CA50B6 /* CanvasTiles.swift */; };
 		5C4EB0912D7F6E8A0B2C3D55 /* StrokeDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D5FC1A23E807F9B1C3D4E66 /* StrokeDocument.swift */; };
 		1E0A7C5D9B3F4E2A8C6D0F11 /* ImageExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F1B8D6EAC404F3B9D7E1A22 /* ImageExport.swift */; };
@@ -41,6 +44,7 @@
 		552C7DEDA34F638AA5A4F759 /* LayerInk.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22E439643B11B56B648FAD47 /* LayerInk.swift */; };
 		79835AC086833CB545A4BBA3 /* PatternRepeat.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6627271F5060276388A33E6 /* PatternRepeat.swift */; };
 		584351E5A7D5313E32E8D288 /* LayerInk.c in Sources */ = {isa = PBXBuildFile; fileRef = 88477C2F57C99BD2714B5F7E /* LayerInk.c */; };
+		2F19E85520059CFF53D5F746 /* BrushCodec.c in Sources */ = {isa = PBXBuildFile; fileRef = 16F4327AEB74C9EA402F21E7 /* BrushCodec.c */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -48,11 +52,14 @@
 		4A55BFF019DB56F1CDD968CE /* CanvasViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CanvasViewController.swift"; sourceTree = "<group>"; };
 		624329FAC2E21455963B6E81 /* CanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CanvasView.swift"; sourceTree = "<group>"; };
 		6D5FC1A23E806F9B1C3D4E66 /* ToolSidebar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ToolSidebar.swift"; sourceTree = "<group>"; };
+		0DCB657200A564B9C643BE30 /* ImportedBrushes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ImportedBrushes.swift"; sourceTree = "<group>"; };
+		462C99EF4A4AAADECE84C10E /* ImportedPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ImportedPanel.swift"; sourceTree = "<group>"; };
 		C27539E5890BCA659235A438 /* Palettes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Palettes.swift"; sourceTree = "<group>"; };
 		B472E1DDC9243C2FF819D827 /* Stampbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Stampbox.swift"; sourceTree = "<group>"; };
 		EBB7DEB650DD45523E9939D1 /* Guides.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Guides.swift"; sourceTree = "<group>"; };
 		9B4D6F8A0C2E4B6D8F1A3C57 /* DocumentLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DocumentLibrary.swift"; sourceTree = "<group>"; };
 		2058E1A942335CEAFFB3935C /* StrokeEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "StrokeEngine.swift"; sourceTree = "<group>"; };
+		73E8CB8B3916431D2AB7246F /* BrushTip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BrushTip.swift"; sourceTree = "<group>"; };
 		DCA4BA2DB6B4D53EE5CA50B6 /* CanvasTiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CanvasTiles.swift"; sourceTree = "<group>"; };
 		6D5FC1A23E807F9B1C3D4E66 /* StrokeDocument.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "StrokeDocument.swift"; sourceTree = "<group>"; };
 		2F1B8D6EAC404F3B9D7E1A22 /* ImageExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ImageExport.swift"; sourceTree = "<group>"; };
@@ -85,7 +92,9 @@
 		22E439643B11B56B648FAD47 /* LayerInk.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LayerInk.swift"; sourceTree = "<group>"; };
 		A6627271F5060276388A33E6 /* PatternRepeat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PatternRepeat.swift"; sourceTree = "<group>"; };
 		88477C2F57C99BD2714B5F7E /* LayerInk.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "LayerInk.c"; sourceTree = "<group>"; };
+		16F4327AEB74C9EA402F21E7 /* BrushCodec.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "BrushCodec.c"; sourceTree = "<group>"; };
 		6617D89F8BC13DFADEB53E28 /* LayerInk.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "LayerInk.h"; sourceTree = "<group>"; };
+		131DA6628E25C5A48728B2E1 /* BrushCodec.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "BrushCodec.h"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -134,6 +143,8 @@
 				4A55BFF019DB56F1CDD968CE /* CanvasViewController.swift */,
 				624329FAC2E21455963B6E81 /* CanvasView.swift */,
 				6D5FC1A23E806F9B1C3D4E66 /* ToolSidebar.swift */,
+				0DCB657200A564B9C643BE30 /* ImportedBrushes.swift */,
+				462C99EF4A4AAADECE84C10E /* ImportedPanel.swift */,
 				C27539E5890BCA659235A438 /* Palettes.swift */,
 				B472E1DDC9243C2FF819D827 /* Stampbox.swift */,
 				EBB7DEB650DD45523E9939D1 /* Guides.swift */,
@@ -159,6 +170,7 @@
 			isa = PBXGroup;
 			children = (
 				2058E1A942335CEAFFB3935C /* StrokeEngine.swift */,
+				73E8CB8B3916431D2AB7246F /* BrushTip.swift */,
 				DCA4BA2DB6B4D53EE5CA50B6 /* CanvasTiles.swift */,
 				6D5FC1A23E807F9B1C3D4E66 /* StrokeDocument.swift */,
 				2F1B8D6EAC404F3B9D7E1A22 /* ImageExport.swift */,
@@ -171,7 +183,9 @@
 				22E439643B11B56B648FAD47 /* LayerInk.swift */,
 				A6627271F5060276388A33E6 /* PatternRepeat.swift */,
 				88477C2F57C99BD2714B5F7E /* LayerInk.c */,
+				16F4327AEB74C9EA402F21E7 /* BrushCodec.c */,
 				6617D89F8BC13DFADEB53E28 /* LayerInk.h */,
+				131DA6628E25C5A48728B2E1 /* BrushCodec.h */,
 			);
 			path = Engine;
 			sourceTree = "<group>";
@@ -260,11 +274,14 @@
 				080609668DFF3AB32D60D35F /* CanvasViewController.swift in Sources */,
 				4E551943381EE753AFD9A99A /* CanvasView.swift in Sources */,
 				7E1A2B3C4D5E6F708192A3B4 /* ToolSidebar.swift in Sources */,
+				72F241DAAF5938DA5588EED6 /* ImportedBrushes.swift in Sources */,
+				72340B6F66B0E99B0F5DD66A /* ImportedPanel.swift in Sources */,
 				439B288BF2D7AD22A4C56BC6 /* Palettes.swift in Sources */,
 				B192BDC6250063016967D619 /* Stampbox.swift in Sources */,
 				C6E9823569AA2C7AE58B544D /* Guides.swift in Sources */,
 				8A3C5E7F9B1D2F4A6C8E0B13 /* DocumentLibrary.swift in Sources */,
 				808166C5BAB9450FD4D8EF6C /* StrokeEngine.swift in Sources */,
+				C316CDA5FDC386E4A53A09C3 /* BrushTip.swift in Sources */,
 				BBAA600C09D89025293D56CB /* CanvasTiles.swift in Sources */,
 				5C4EB0912D7F6E8A0B2C3D55 /* StrokeDocument.swift in Sources */,
 				1E0A7C5D9B3F4E2A8C6D0F11 /* ImageExport.swift in Sources */,
@@ -289,6 +306,7 @@
 				552C7DEDA34F638AA5A4F759 /* LayerInk.swift in Sources */,
 				79835AC086833CB545A4BBA3 /* PatternRepeat.swift in Sources */,
 				584351E5A7D5313E32E8D288 /* LayerInk.c in Sources */,
+				2F19E85520059CFF53D5F746 /* BrushCodec.c in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

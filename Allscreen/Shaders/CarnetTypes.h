@@ -28,6 +28,9 @@
 #define CARNET_TOOL_SPONGE   3   // drinks wet ink (k_inkDeposit), smears ink, paint and pencil
 #define CARNET_STAMP_FILL    2.0f   // CarnetStampUniforms.ink for a Fill (see k_stamp)
 #define CARNET_TOOL_MARKER   4   // Allscreen: a poster marker's flat, opaque line (k_marker)
+#define CARNET_TOOL_IMPORTED 5   // a brush imported from Procreate: its tip and grain images stamped, the
+                                 // ink laid dry into the stain (k_tip, CarnetTipParams)
+#define CARNET_TIP_MIRRORED  8.0f // added to an imported dab's turn (Dab.turn) when it is a mirror image
 
 #define CARNET_SURFACE_FLAT        0
 #define CARNET_SURFACE_GRAPH       1
@@ -112,6 +115,12 @@
 // k_composite with the open layer clipped: the clipping layer's ink (R8,
 // over CarnetUniforms.layerClipRect). Shares its slot with a piece texture.
 #define TEX_LAYER_CLIP   24
+// k_tip (an imported brush): its tip's shape and its grain, r = how much
+// paint passes (Procreate's own images, white the paint unless inverted).
+// They share their slots with the piece's mask and image, which k_tip
+// never binds.
+#define TEX_TIP_SHAPE   26
+#define TEX_TIP_GRAIN   27
 
 #define BUF_UNIFORMS    0
 #define BUF_DABS        1
@@ -123,6 +132,7 @@
 #define BUF_TEAR        7   // CarnetTearUniforms
 #define BUF_PIECE_WARP  8   // CarnetPieceWarp
 #define BUF_STAMP       9   // CarnetStampUniforms
+#define BUF_TIP         10  // CarnetTipParams (k_tip)
 
 // Per-tile feedback from the ink passes.
 #define CARNET_TILE_WET      1   // surface water remains
@@ -186,7 +196,8 @@ typedef struct {
     float seed;             // per-stroke random number 0..1 (re-forms the brush)
     float strokeTime;       // seconds since the stroke began
     float travel;           // canvas pixels travelled since the stroke began
-    float pad1;
+    float pad1;             // marker: seconds held; oil: its lift; imported brush: a pattern copy's turn
+                            // (radians, plus CARNET_TIP_MIRRORED for a mirror image)
 } CarnetDab;                 // 64 bytes
 
 // ---------------------------------------------------------------------------
@@ -457,6 +468,37 @@ typedef struct {
     float stampPad0;
     float stampPad1;
 } CarnetStampUniforms;        // 80 bytes
+
+// ---------------------------------------------------------------------------
+// An imported brush's tip (k_tip): Procreate's Brush Studio settings as
+// read from the brush file (BrushTip.swift), in the engine's terms. Each
+// dab stamps the shape image, turned and sized, and the grain image lets
+// paint through it. See carnet::tipCover for how each is used.
+// ---------------------------------------------------------------------------
+typedef struct {
+    float sizePressure;      // 0: pressure leaves the size .. 1: size follows pressure from minSize
+    float minSize;           // share of the full size at no pressure
+    float opacity;           // the stroke's most opacity, 0..1
+    float opacityPressure;   // as sizePressure, for opacity
+    float rotation;          // -1..1: how far the tip turns with the stroke's heading (-1 against it)
+    float angle;             // radians: the tip's own turn
+    float azimuth;           // 1: the tip turns with the Pencil's lean instead of the stroke
+    float scatter;           // each dab turned at random, up to this share of a half turn
+    float jitter;            // dabs strewn across the stroke, share of the tip's diameter
+    float shapeInvert;       // 1: the shape image's dark is the paint
+    float hasShape;          // 0: no image (Procreate's own, not in the file): a round tip
+    float hardness;          // the round tip's edge, 0 soft .. 1 hard
+    float grainDepth;        // 0: the grain shows not at all .. 1: fully
+    float grainScale;        // canvas pixels per grain image pixel
+    float grainMovement;     // 0: the grain lies on the paper .. 1: it is dragged along with the tip
+    float grainInvert;       // 1: the grain image's dark lets the paint through
+    float hasGrain;          // 0: no image: a stand-in grain from noise (when grainDepth > 0)
+    float flipX;             // 1: the shape mirrored across
+    float flipY;             // 1: the shape mirrored along
+    float roundness;         // the tip squashed across, 1 = as drawn .. 0.05
+    simd_float2 grainSize;   // grain image pixels
+    simd_float2 shapeSize;   // shape image pixels
+} CarnetTipParams;            // 96 bytes
 
 // ---------------------------------------------------------------------------
 // Default tuning. Used by Swift and by the harness; never by Metal code.

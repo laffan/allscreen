@@ -13,6 +13,8 @@ let library = try device.makeLibrary(URL: URL(fileURLWithPath: CommandLine.argum
 let renderer = Renderer(device: device, commandQueue: queue, library: library)!
 precondition(renderer.setupError == nil, renderer.setupError ?? "")
 let view = MTKView(frame: .zero, device: device)
+// Every stroke the same brush: pictures of a stroke drawn twice must agree.
+renderer.newSeed = { 0.37 }
 view.isPaused = true
 view.autoResizeDrawable = false
 let width = 151, height = 77  // partial 16px tiles and partial 64px undo blocks
@@ -20,6 +22,7 @@ view.drawableSize = CGSize(width: width, height: height)
 // Stylus timestamps share the renderer's clock (strokes are recorded in
 // document time for redraws).
 var clock = CACurrentMediaTime()
+renderer.wallClock = { clock }
 
 /// The composited canvas, RGBA, at its current size (a redraw in progress
 /// is run to completion first).
@@ -66,6 +69,14 @@ func meanDifference(_ a: [UInt8], _ b: [UInt8], downsample: Int = 1) -> Double {
     return sum / Double(width * height * 3)
 }
 
+/// The same picture: the composite dithers wet paint afresh each frame, so
+/// a level or two either way is the same.
+func same(_ a: [UInt8], _ b: [UInt8]) -> Bool {
+    let most = zip(a, b).reduce(0) { max($0, abs(Int($1.0) - Int($1.1))) }
+    if most > 2 { print("largest difference \(most) levels") }
+    return a.count == b.count && most <= 2
+}
+
 func stroke(_ tool: ToolKind, _ a: SIMD2<Float>, _ b: SIMD2<Float>) {
     renderer.tool = ToolState(kind: tool, radius: tool == .pencil ? 5 : 9, load: 1,
                               water: 0.8, color: SIMD3(0.02, 0.08, 0.25))
@@ -103,29 +114,30 @@ second()
 _ = image()
 for _ in 0..<5 { _ = image(after: 1.0 / 60) }
 renderer.undo()
-precondition(image() == wet, "undo lost wet ink or its dry stain")
+precondition(same(image(), wet), "undo lost wet ink or its dry stain")
 
 stroke(.oil, SIMD2(140, 42), SIMD2(73, 55))
 let mixed = image()
 renderer.dryAll()
 precondition(image() != mixed, "Dry failed to bake mixed wet media")
 renderer.undo()
-precondition(image() == mixed, "undo Dry failed to restore mixed media")
+precondition(same(image(), mixed), "undo Dry failed to restore mixed media")
 renderer.undo()
-precondition(image() == wet, "undo oil failed to restore the underlying wash")
+precondition(same(image(), wet), "undo oil failed to restore the underlying wash")
 
 // The paper changes under the marks and can change back.
 renderer.dryAll()
 let dried = image()
 renderer.setSurface(.graph)
 let graphMarks = image()
-precondition(graphMarks != dried, "surface change did not change the paper")
+// The canvas shows the print, the marks alone, whatever the paper.
+precondition(same(graphMarks, dried), "the paper shows through the print")
 renderer.setSurface(.flat)
 precondition(image() == dried, "switching the paper back changed the marks")
 renderer.setSurface(.graph)
 renderer.clear()
 let graph = image()
-precondition(graph != paper && graph != graphMarks)
+precondition(same(graph, paper) && graph != graphMarks, "clear left marks")
 first()
 renderer.clear()
 precondition(image() == graph, "clear must follow queued drawing")
