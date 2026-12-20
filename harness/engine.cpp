@@ -224,7 +224,7 @@ void Engine::makeTipMips()
     tipParams.shapeSize = f2(float(tipShape.w), float(tipShape.h));
 }
 
-float Engine::tipDabCover(float2 x, const CarnetDab& d, TipFrame& f) const
+float Engine::tipDabValue(float2 x, const CarnetDab& d, TipFrame& f) const
 {
     float2 rel = x - d.pos;
     float reach = tipReach(U.tool, tipParams);
@@ -233,33 +233,46 @@ float Engine::tipDabCover(float2 x, const CarnetDab& d, TipFrame& f) const
     float3 l = tipLocal(x, f, tipParams);
     if (l.z <= 0.0f) return 0.0f;
     float s = tipParams.hasShape > 0.5f ? sampleLevel(tipShapeMips, f2(l.x, l.y), tipShapeLevel(f, tipParams), false).x : 1.0f;
-    float g = tipParams.hasGrain > 0.5f 
+    float g = tipParams.hasGrain > 0.5f && tipParams.texturized < 0.5f
         ? sampleLevel(tipGrainMips, tipGrainUV(x, f, tipParams), tipGrainLevel(tipParams), true).x : 0.5f;
-    return tipCover(x, f, tipParams, s, g, U.surface.resScale);
+    return tipDab(x, f, tipParams, s, g, U.surface.resScale);
 }
 
 void Engine::tip(const std::vector<CarnetDab>& dabs)
 {
     if (dabs.empty()) return;
     makeTipMips();
+    if (tipAmount.size() != size_t(W) * H) tipAmount.assign(size_t(W) * H, 0u);
     float reach = tipDabReach();
     float3 ink = markerDensity(U.tool.color.xyz);
+    float opacity = saturate(tipParams.opacity);
     Rect r = dabRect(dabs, reach);
     #pragma omp parallel for schedule(dynamic, 4)
     for (int y = r.y0; y < r.y1; ++y) {
         for (int xx = r.x0; xx < r.x1; ++xx) {
             float2 x = f2(float(xx) + 0.5f, float(y) + 0.5f);
-            float4 st = stain.read(xx, y);
-            float was = printInk(st.xyz), m = was;
-            TipFrame f;
+            uint32_t& packed = tipAmount[size_t(y) * W + xx];
+            float was = tipAmountOf(packed, tipParams), now = was;
+            TipFrame f{};
             for (const CarnetDab& d : dabs) {
                 float2 rel = x - d.pos;
                 if (dot(rel, rel) > reach * reach) continue;
-                float cover = tipDabCover(x, d, f);
-                if (cover > 0.0f) m = tipLay(m, cover, f.alpha);
+                float a = tipDabValue(x, d, f);
+                if (a > 0.0f) now = carnet::tipAmount(now, a, f.transfer, tipParams);
             }
-            if (m <= was) continue;
-            stain.write(toHalf(f4(max(st.xyz, markerPrintDensity(ink, m)), st.w)), xx, y);
+            if (now == was) continue;
+            packed = tipPackAmount(now, tipParams);
+            float g = 0.5f;
+            if (tipParams.texturized > 0.5f && tipParams.hasGrain > 0.5f) {
+                g = sampleLevel(tipGrainMips, tipGrainUV(x, f, tipParams), tipGrainLevel(tipParams), true).x;
+            } else if (tipParams.texturized > 0.5f) {
+                g = tipStandInGrain(x, f, tipParams, U.surface.resScale);
+            }
+            float shownWas = opacity * tipShown(was, g, tipParams), shownNow = opacity * tipShown(now, g, tipParams);
+            if (shownNow == shownWas) continue;
+            float4 st = stain.read(xx, y);
+            float m = printInk(st.xyz);
+            stain.write(toHalf(f4(tipPrint(st.xyz, ink, m, tipLay(m, shownWas, shownNow)), st.w)), xx, y);
         }
     }
 }
@@ -827,7 +840,7 @@ void Engine::invert(const std::vector<CarnetDab>& dabs)
                 if (dot(rel, rel) > reach * reach) continue;
                 if (U.tool.kind == CARNET_TOOL_IMPORTED) {
                     TipFrame f;
-                    keep *= tipEraseKeep(tipDabCover(x, d, f), d, f);
+                    keep *= tipEraseKeep(tipDabValue(x, d, f) * saturate(tipParams.opacity), d, f);
                 } else {
                     keep *= invertKeep(x, d, U.tool, U.surface, paperH, sf.y, cover, paint);
                 }

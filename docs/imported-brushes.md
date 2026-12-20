@@ -38,6 +38,7 @@ How a name finds its file (`ImportedBrushes.resolve`):
 | The sidebar's menu | `Allscreen/App/ImportedPanel.swift` |
 | How a dab is drawn (`tipFrame` .. `tipLay`) | `Allscreen/Shaders/CarnetCore.h` |
 | `k_tip`; `k_invert` for the inverted brush | `Allscreen/Shaders/Kernels.metal` |
+| The stroke's amount (`TEX_TIP_AMOUNT`), its serial | `Allscreen/Engine/Renderer.swift` |
 | The brush in stroke files (version 19) | `Allscreen/Engine/StrokeDocument.swift` |
 
 A brush is a folder in `Application Support/Brushes/`: `brush.json` (the tip
@@ -53,8 +54,7 @@ against the images and each file's own preview (`QuickLook/Thumbnail.png`,
 1060 x 324 at 264 ppi).
 
 - **Polarity.** White is the paint, in shape and grain; `shapeInverted` and
-  `textureInverted` turn it. Grains blended with Subtract (`grainBlendMode` 7)
-  come out the other way round. The images' alpha hardly matters.
+  `textureInverted` turn it. The images' alpha hardly matters.
 - **Spacing** is the square root of `plotSpacing`.
 - **Grain movement.** `textureApplication` 1 is Texturized: the grain lies
   still on the paper. 0 is Moving, where `textureMovement` 1 also lies still
@@ -63,30 +63,88 @@ against the images and each file's own preview (`QuickLook/Thumbnail.png`,
   Moving: the whole image is 256√2 · `textureScale` across, whatever its
   pixels, times (tip diameter / 264)^(1 − `textureZoom`). The second fits to
   about 5%, and does not explain brushes with movement 0.
-- **Build-up.** Each dab covers its share (shape × grain) of what shows, up to
-  the stroke's opacity. The share is counted in print cover (`printInk`), and
-  the ink is the marker's (`markerPrintDensity`), so a dab prints as it
-  covers. (Carnet's ink is seen as light through it, so there the share is of
-  the light.) Keeping only the densest dab, as the first version did, drew
-  strokes far too pale: mean darkness 0.28 where the previews have 0.83.
-  Building up halves the error (0.40 to 0.24).
-- **Pattern layers.** A pattern's copies of a dab turn and mirror its tip with
-  them (`Dab.turn`), so strokes meet across the tile's edges. The grain does
-  not turn: it stays the canvas's, as the paper's tooth does for the pencil.
+- **Opacity** is `maxOpacity`. `paintOpacity` is only the opacity last chosen
+  with the brush in Procreate (as `paintSize` is its size): the previews,
+  drawn at full, pay it no mind, and one brush has it at 0.
+- **Bleed** (`dynamicsPressureBleed`): light pressure lets through only what is
+  dense enough, past a floor of bleed × (1 − pressure), with an edge
+  1 − bleed wide (at least 0.05). A full-bleed brush lays crisp, solid stamps,
+  as its preview does. Fitted on the 131 bleed brushes: it took their darkness
+  error from 0.32 to 0.14.
 - **`Reset/`** in a file is its author's reset point, not another brush.
 - No grain named, or `Brush-Preset-Blank.png`, is no grain.
+
+## How Procreate draws a stroke
+
+Procreate's shaders are in the app as an unencrypted Metal library
+(`ValkyrieMetal.metallib`); `xcrun metal-objdump -d` gives their LLVM IR,
+with argument names. These parts of the drawing come from it, written afresh
+here (`CarnetCore.h`); nothing of Procreate's is copied or shipped.
+
+- **A dab** (`ValkyrieFragmentParticles`): the shape image's value s (turned
+  if inverted); a Moving grain blended in (below); then
+  `saturate(bleed · s + bleedOffset) × opacity` (`tipDab`).
+- **The grain's blend** (`blendGrain`): first
+  `G = saturate((contrast + 1)(g − 0.5) + brightness + 0.5)`, then
+  `mix(s, blend(s, G), depth)` by `grainBlendMode` (Procreate's layer blend
+  modes by number: 1 Multiply, 7 Subtract, 8 Linear Burn and so on;
+  `tipBlendChannel`). The extended modes 27 Height and 28 Linear Height push
+  the grain up through the shape: `saturate(12 · s · depth − G)`.
+- **The stroke's amount** A at each pixel, raised by each dab a with flow t
+  (`tipAmount`). By default `d = a·t`, A' = d + (1 − d) A: close dabs run up
+  to full. Modulated (`renderingModulatedTransfer`) `d = a (1 − A) t`. A glaze
+  (`renderingMaxTransfer`) raises A to `a·t` (modulated: `mix(A, t, a)`) and no
+  further.
+- **What shows** (`ValkyrieFragmentStrokeSynthesize`, `tipShown`): wet edges,
+  `mix(A, 1 − |sin(4.5A) / 4.5A|, wetEdgesAmount)`; a Texturized grain blended
+  into that, the same way, adding paint only where the stroke has some
+  (`A + min(1, 63.75 A) · (more)`); with `alphaThreshold`, solid past
+  `alphaThresholdAmount` and nothing short of it. The stroke's opacity goes on
+  once, at the end: a stroke never passes it, however it goes back over
+  itself, and the next stroke builds afresh.
+
+Allscreen keeps A for the stroke being drawn in `TEX_TIP_AMOUNT` (16 bits,
+tagged with the stroke's serial, so another stroke's A counts as none), and
+prints the stroke into the stain as it now shows. The share is counted in
+print cover (`printInk`): what was printed before the stroke is worked back
+out from what it shows now, `1 − (1 − m)(1 − now) / (1 − was)` (`tipLay`), so
+the result is the same however the dabs are batched. The ink is the marker's
+(`markerPrintDensity`), so it prints as it covers; it goes on dry, and denser
+ink already there stays (`tipPrint`). (Carnet's ink is seen as light through
+it, so there the share is of the light; the two draw the same stroke.)
+
+**Pattern layers.** A pattern's copies of a dab turn and mirror its tip with
+them (`Dab.turn`), so strokes meet across the tile's edges. The grain does
+not turn: it stays the canvas's, as the paper's tooth does for the pencil.
+
+Worked out on Procreate's CPU, so not in the shaders: where dabs go, their
+size, opacity and flow by pressure, and bleed's two numbers. Those are read
+from the settings as above, and checked against the previews.
+
+**Against the previews** (615 brushes, the preview's own stroke, mean
+darkness of what each draws): the first version's error was 0.24
+(correlation 0.63); this one's is 0.19 (0.79). Plain brushes come within a
+few percent. What is left is mostly wet mixing (its previews are darker and
+smoother), dual brushes, and how large the preview's tip is, which no one
+rule gives.
 
 ![Tip sheet](harness/imported.png)
 
 The sheet (from `tip_test`, with shapes and grains it makes itself): a round
 tip; a bar shape following the stroke; grain lying on the paper; grain dragged
-with the tip; the stand-in grain; size and opacity from pressure.
+with the tip; the stand-in grain; size and opacity from pressure, in a glaze.
+(Not glazed, dabs that crowd run up to full, as in Procreate.)
 
-Not read: the brush's own size (the app's six sizes are used), wet mix, wet
-and burnt edges, dual brushes, tapers, smoothing, colour dynamics, grain
-brightness, contrast and rotation, the other blend modes, `shapeCount`, and
-tilt, roll and speed dynamics. Platypus is a wet-mix brush with burnt edges,
-so its body is more broken up here than in Procreate.
+Not read: the brush's own size (the app's six sizes are used), wet mix
+(dilution, charge, attack, pull, grade), burnt edges, dual brushes, tapers,
+smoothing, colour dynamics, grain rotation, `shapeCount`, size and spacing
+jitter, and tilt, roll and speed dynamics. Platypus is a wet-mix brush with
+burnt edges, so its body is more broken up here than in Procreate.
+
+Procreate's previews lean the Pencil (`previewTiltEnabled`) by
+`previewTiltAngleOffset`; with `shapeAzimuth` that turns the tip. Platypus's
+bristle bar lies about 33° off across its preview stroke, which is why it is
+smooth there; drawn upright with the bar square across, its dabs show.
 
 ## Opening files from other apps
 
@@ -103,11 +161,16 @@ From `harness/`:
 - `make library LIBRARY=... BRUSHES=...`: the brush library, and that every
   image the brushes name is found.
 - `make tips LIBRARY=... BRUSHES=...` (a Mac): strokes by the iPad's renderer
-  under Procreate's previews. Don't commit the pictures.
-- `build/tip_test`: the CPU mirror of the kernel.
-
-The measurements above were made in Carnet, whose copy of this document this
-follows.
+  under Procreate's previews. Don't commit the pictures. `TIP_STROKE=` a JSON
+  list of the preview stroke's points (`{x, y, t, p}`, from your own copy of
+  Procreate's `ValkyrieBrushThumbnailStroke.plist`) draws along the preview's
+  own path; the Pencil leans as in the preview.
+- `build/tip_test`: the CPU mirror of the kernel, and Procreate's arithmetic.
+- `metal_check/check.sh` (a Mac): imported strokes building up, undone and
+  redrawn, through the iPad's renderer.
 
 Not tried: a real iPad and Pencil, its speed there (Platypus lays a dab every
 4% of its width), and a side-by-side with Procreate itself.
+
+The measurements above were made in Carnet, whose copy of this document this
+follows.

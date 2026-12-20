@@ -84,12 +84,15 @@ struct Engine {
     CarnetTipParams tipParams{};
     Tex4 tipShape, tipGrain;
     std::vector<Tex4> tipShapeMips, tipGrainMips;   // made from them by each stroke (makeTipMips)
+    // The stroke's amount at each pixel (TEX_TIP_AMOUNT), tagged with
+    // tipParams.serial: set a new serial for each stroke.
+    std::vector<uint32_t> tipAmount;
     void makeTipMips();
     void tip(const std::vector<CarnetDab>& dabs);
     // StrokeEngine.reach for an imported brush.
     float tipDabReach() const;
-    // One dab's cover at x (as Kernels.metal's tipDabCover).
-    float tipDabCover(float2 x, const CarnetDab& d, carnet::TipFrame& f) const;
+    // One dab at x (as Kernels.metal's tipDabValue).
+    float tipDabValue(float2 x, const CarnetDab& d, carnet::TipFrame& f) const;
     // inkOnly: CARNET_DRY_INK_ONLY (wet paint stays wet).
     void dryAll(bool inkOnly = false);
     void composite(std::vector<uint8_t>& rgb) const;

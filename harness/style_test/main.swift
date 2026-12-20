@@ -91,7 +91,40 @@ do {
           && lying.grainPixel(radius: 5, width: 1024) == lying.grainPixel(radius: 90, width: 2048),
           "its size by its pixels, whatever the tip's")
     still["grainBlendMode"] = .number(7)
-    check(BrushTip(id: "S", settings: still, hasShape: true, hasGrain: true).grainInvert, "a subtracted grain is turned round")
+    let subtracted = BrushTip(id: "S", settings: still, hasShape: true, hasGrain: true)
+    check(subtracted.grainBlend == 7 && !subtracted.grainInvert, "a subtracted grain is subtracted, not turned round")
+    still["grainBlendModeExtended"] = .number(27)
+    check(BrushTip(id: "S", settings: still, hasShape: true, hasGrain: true).grainBlend == 27,
+          "the extended blend mode (Height) over the plain one")
+    var rendered = platypus
+    rendered["textureContrast"] = .number(0.149); rendered["textureBrightness"] = .number(-0.049)
+    rendered["dynamicsGlazedFlow"] = .number(0.6); rendered["dynamicsPressureOpacityTransfer"] = .number(0.755)
+    rendered["renderingMaxTransfer"] = .flag(true); rendered["renderingModulatedTransfer"] = .flag(true)
+    rendered["wetEdgesAmount"] = .number(0.22); rendered["dynamicsPressureBleed"] = .number(1)
+    rendered["dynamicsJitterOpacity"] = .number(0.15)
+    let r = BrushTip(id: "R", settings: rendered, hasShape: true, hasGrain: true)
+    check(r.grainBlend == 8 && abs(r.grainContrast - 0.149) < 1e-6 && abs(r.grainBrightness + 0.049) < 1e-6,
+          "its grain's blend (Linear Burn), contrast and brightness")
+    check(abs(r.flow - 0.6) < 1e-6 && abs(r.flowPressure - 0.755) < 1e-6 && r.maxTransfer && r.modulated,
+          "its flow and rendering mode")
+    check(abs(r.wetEdges - 0.22) < 1e-6 && r.bleedPressure == 1 && abs(r.opacityJitter - 0.15) < 1e-6,
+          "its wet edges, bleed and opacity jitter")
+    var solid = rendered
+    solid["alphaThreshold"] = .flag(true); solid["alphaThresholdAmount"] = .number(0.3)
+    solid["paintOpacity"] = .number(0.2); solid["maxOpacity"] = .number(0.9)
+    let t2 = BrushTip(id: "Q", settings: solid, hasShape: true, hasGrain: true)
+    check(t2.alphaThreshold == 0.3 && r.alphaThreshold == nil, "its alpha threshold, when it has one")
+    check(abs(t2.opacity - 0.9) < 1e-6, "its opacity is its most (paintOpacity is only the last one chosen)")
+    check(BrushTip(id: "Q", name: t2.name, numbers: t2.numbers) == t2, "the threshold comes back from its numbers")
+    check(BrushTip(id: "R", name: r.name, numbers: r.numbers) == r, "all of it comes back from its numbers")
+    let older = BrushTip(id: "O", name: "Old", numbers: Array(r.numbers.prefix(20)))
+    check(older.grainBlend == 1 && older.flow == 1 && !older.maxTransfer && older.wetEdges == 0,
+          "an earlier version's shorter numbers: the rest as Procreate's defaults")
+    if let data = try? JSONEncoder().encode(r), let back = try? JSONDecoder().decode(BrushTip.self, from: data) {
+        check(back == r, "saved and read back")
+    } else {
+        check(false, "saved and read back")
+    }
     var bare = platypus
     bare["bundledGrainPath"] = nil
     check(BrushTip(id: "N", settings: bare, hasShape: false, hasGrain: false).grainDepth == 0, "no grain named: none drawn")

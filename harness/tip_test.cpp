@@ -1,7 +1,8 @@
 // An imported brush (a Procreate brush file): the tip's shape stamped and
 // turned, its grain lying on the paper or dragged along by the tip, pressure
-// on size and opacity, and the inverted brush, through the CPU mirror of
-// k_tip and k_invert. Writes a sheet of strokes to the directory given as
+// on size and opacity, how a stroke builds up (Procreate's blends, flow,
+// glazes, wet edges and bleed), and the inverted brush, through the CPU
+// mirror of k_tip and k_invert. Writes a sheet of strokes to the directory given as
 // the first argument (PPM).
 #include "engine.h"
 #include <algorithm>
@@ -58,8 +59,15 @@ CarnetTipParams roundTip()
     P.hardness = 0.8f;
     P.grainScale = 1;
     P.grainSize = f2(64, 64);
+    P.grainBlend = 1;
+    P.flow = 1;
+    P.serial = 1;
+    P.alphaThreshold = -1;
     return P;
 }
+
+// The next stroke: its amount starts afresh (Renderer.nextTipStroke).
+void nextStroke(Engine& e) { e.tipParams.serial += 1; }
 
 void setup(Engine& e, int w, int h, float radius)
 {
@@ -159,7 +167,11 @@ void roundAndOpacity()
     float half = inkAt(h, 0.5f);
     check(std::abs(density(h, 80, 32) - half) < 0.02f * half, "at half opacity, half the cover");
     h.tip(stroke(f2(140, 33), f2(20, 33), 1.0f, full));
-    check(std::abs(density(h, 80, 32) - half) < 0.02f * half, "a stroke over it does not build past its opacity");
+    check(std::abs(density(h, 80, 32) - half) < 0.02f * half, "the stroke going back over itself does not build past its opacity");
+    nextStroke(h);
+    h.tip(stroke(f2(140, 33), f2(20, 33), 1.0f, full));
+    float twice = inkAt(h, 0.75f);
+    check(std::abs(density(h, 80, 32) - twice) < 0.02f * twice, "a second stroke covers half of what is left");
 
     // Size and opacity follow pressure.
     Engine p;
@@ -408,6 +420,113 @@ void largeImages()
           "a fine grain drawn small is an even tone");
 }
 
+// Procreate's own arithmetic, as its shaders have it.
+void procreateMath()
+{
+    auto near = [](float a, float b) { return std::abs(a - b) < 1e-4f; };
+    check(near(tipBlendChannel(1, 0.6f, 0.5f), 0.3f) && near(tipBlendChannel(8, 0.6f, 0.5f), 0.1f)
+          && near(tipBlendChannel(7, 0.6f, 0.5f), 0.1f) && near(tipBlendChannel(2, 0.6f, 0.5f), 0.8f)
+          && near(tipBlendChannel(19, 0.6f, 0.5f), 0.5f) && near(tipBlendChannel(0, 0.6f, 0.5f), 0.8f),
+          "blends: multiply, linear burn, subtract, screen, darken, normal");
+    check(near(tipBlendChannel(11, 0.25f, 0.5f), 0.25f) && near(tipBlendChannel(9, 0.25f, 0.5f), 0.5f)
+          && near(tipBlendChannel(10, 0.75f, 0.5f), 0.5f) && near(tipBlendChannel(26, 0.25f, 0.5f), 0.5f)
+          && near(tipBlendChannel(13, 0.6f, 0.5f), 0.6f),
+          "overlay, colour dodge and burn, divide; a colour-only mode leaves it");
+    // The grain's contrast and brightness before it is blended.
+    check(near(tipBlendGrain(1, 1.0f, 0.75f, 1.0f, 1.0f, 0.0f), 1.0f)
+          && near(tipBlendGrain(1, 1.0f, 0.5f, 1.0f, 0.0f, -0.25f), 0.25f)
+          && near(tipBlendGrain(1, 1.0f, 0.0f, 0.5f, 0.0f, 0.0f), 0.5f),
+          "the grain's contrast, brightness and depth");
+    check(near(tipBlendGrain(27, 0.05f, 0.3f, 1.0f, 0.0f, 0.0f), 0.3f) && near(tipBlendGrain(27, 0.02f, 0.3f, 1.0f, 0.0f, 0.0f), 0.0f),
+          "height: the grain pushes up through the shape");
+    // How a stroke builds.
+    CarnetTipParams P = roundTip();
+    float A = 0;
+    for (int i = 0; i < 4; ++i) A = tipAmount(A, 0.5f, 1.0f, P);
+    check(near(A, 1.0f - 0.0625f), "each dab covers its share of what is left");
+    P.maxTransfer = 1;
+    A = 0;
+    for (int i = 0; i < 4; ++i) A = tipAmount(A, 1.0f, 0.4f, P);
+    check(near(A, 0.4f), "a glaze rises to its flow and no further");
+    P.modulated = 1;
+    A = 0.2f;
+    check(near(tipAmount(A, 0.5f, 0.6f, P), 0.4f), "modulated, half the way to its flow");
+    P = roundTip();
+    P.wetEdges = 1;
+    check(tipShown(1.0f, 0.5f, P) < 0.8f && tipShown(0.7f, 0.5f, P) > 0.95f && tipShown(0.0f, 0.5f, P) == 0.0f,
+          "wet edges: a built-up middle holds back from its edge");
+    P = roundTip();
+    P.texturized = 1;
+    P.grainDepth = 1;
+    P.grainBlend = 3;   // add: the grain gives paint where the stroke has a little
+    check(near(tipShown(0.5f, 0.4f, P), 0.9f) && near(tipShown(0.004f, 0.4f, P), 0.004f + 0.255f * 0.4f)
+          && tipShown(0.0f, 1.0f, P) == 0.0f,
+          "a Texturized grain adds paint only where the stroke has some");
+    P = roundTip();
+    P.alphaThreshold = 0.3f;
+    check(tipShown(0.31f, 0.5f, P) == 1.0f && tipShown(0.29f, 0.5f, P) == 0.0f, "an alpha threshold: solid past it, nothing short of it");
+    // The print: laid over what was there, whatever came between.
+    float a = tipLay(0.2f, 0.0f, 0.3f), b = tipLay(a, 0.3f, 0.8f), c = tipLay(0.2f, 0.0f, 0.8f);
+    check(near(b, c) && near(c, 1.0f - 0.8f * 0.2f), "laid in steps or at once, the same");
+    check(near(tipLay(b, 0.8f, 0.6f), tipLay(0.2f, 0.0f, 0.6f)), "and as wet edges hold it back, back to less");
+    float3 dark = f3(2.0f, 2.0f, 2.0f), light = f3(0.1f, 0.1f, 0.1f);
+    float3 kept = tipPrint(dark, light, 0.5f, 0.9f);
+    check(near(kept.x, 2.0f), "ink lighter than what is under it does not lighten it");
+    float3 own = markerPrintDensity(light, 0.9f), back = tipPrint(own, light, 0.9f, 0.6f);
+    check(near(back.x, markerPrintDensity(light, 0.6f).x), "but the stroke's own ink can go back");
+    // Bleed: light pressure lets only the shape's light through.
+    P = roundTip();
+    P.bleedPressure = 1;
+    CarnetToolParams T{};
+    T.radius = 10;
+    CarnetDab d{};
+    d.dir = f2(1, 0);
+    d.pressure = 0.5f;
+    TipFrame f = tipFrame(d, T, P);
+    check(near(f.bleed * 0.5f + f.bleedOffset, 0.0f) && f.bleed * 0.56f + f.bleedOffset >= 1.0f,
+          "full bleed at half pressure: what is under half is lost, the rest solid");
+    d.pressure = 1;
+    f = tipFrame(d, T, P);
+    check(f.bleed * 0.05f + f.bleedOffset >= 1.0f - 1e-4f && f.bleedOffset == 0.0f, "and pressed fully, a crisp, solid stamp");
+    P.bleedPressure = 0;
+    d.pressure = 0.3f;
+    f = tipFrame(d, T, P);
+    check(near(f.bleed, 1.0f) && near(f.bleedOffset, 0.0f), "no bleed: the shape as it is");
+}
+
+// A stroke as Procreate builds it: a glaze holds at its flow, wet edges
+// ring a wide stroke, a white ink over dark paper leaves it.
+void buildUp()
+{
+    Engine g;
+    setup(g, 200, 80, 14);
+    g.tipParams.maxTransfer = 1;
+    g.tipParams.flow = 0.4f;
+    g.tip(stroke(f2(20, 40), f2(180, 40), 1.0f, full));
+    g.tip(stroke(f2(180, 41), f2(20, 41), 1.0f, full));
+    float glaze = inkAt(g, 0.4f);
+    check(std::abs(density(g, 100, 40) - glaze) < 0.03f * glaze, "a glaze stroke holds at its flow, gone over or not");
+
+    Engine w;
+    setup(w, 200, 80, 24);
+    w.tipParams.wetEdges = 1;
+    w.tipParams.hardness = 0;
+    w.tip(stroke(f2(20, 40), f2(180, 40), 1.0f, full));
+    float middle = density(w, 100, 40), ring = 0;
+    for (int y = 40; y < 70; ++y) ring = std::max(ring, density(w, 100, y));
+    std::printf("     wet edges: middle %.3f, ring %.3f\n", middle, ring);
+    check(ring > 1.15f * middle, "wet edges: the stroke's edge is darker than its middle");
+
+    Engine k;
+    setup(k, 200, 80, 14);
+    k.tip(stroke(f2(20, 40), f2(180, 40), 1.0f, full));
+    float dark = density(k, 100, 40);
+    nextStroke(k);
+    k.U.tool.color = f4(0.98f, 0.98f, 0.98f, 1.0f);
+    k.tip(stroke(f2(100, 10), f2(100, 70), 1.0f, full));
+    check(density(k, 100, 40) >= dark - 1e-3f, "a light ink does not lighten a dark one");
+}
+
 // The sheet: a round tip; a turning bar; grain on the paper; grain
 // dragged; the stand-in grain; pressure on size and opacity.
 void sheet(const std::string& dir)
@@ -458,6 +577,9 @@ void sheet(const std::string& dir)
     e.tipParams.sizePressure = 1;
     e.tipParams.minSize = 0.1f;
     e.tipParams.opacityPressure = 0.7f;
+    // A glaze (Procreate's Light Glaze), so its dabs' opacity shows: an
+    // ordinary stroke runs up to full where its dabs crowd.
+    e.tipParams.maxTransfer = 1;
     e.U.tool.color = f4(0.05f, 0.12f, 0.5f, 1.0f);
     e.tip(wave(340, 620, 220, 12));
     save(e, dir, "imported");
@@ -471,6 +593,8 @@ int main(int argc, char** argv)
     roundAndOpacity();
     shapeTurns();
     grain();
+    procreateMath();
+    buildUp();
     inverted();
     patternCopies();
     largeImages();

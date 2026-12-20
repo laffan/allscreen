@@ -117,10 +117,14 @@
 #define TEX_LAYER_CLIP   24
 // k_tip (an imported brush): its tip's shape and its grain, r = how much
 // paint passes (Procreate's own images, white the paint unless inverted).
-// They share their slots with the piece's mask and image, which k_tip
-// never binds.
+// TEX_TIP_AMOUNT: how far the stroke has built up at each pixel, as
+// Procreate keeps it, r = the stroke's serial << 16 | the amount (unorm16);
+// a pixel tagged with another serial holds none of this stroke. They share
+// their slots with the piece's mask, image and tearing, which k_tip never
+// binds.
 #define TEX_TIP_SHAPE   26
 #define TEX_TIP_GRAIN   27
+#define TEX_TIP_AMOUNT  28
 
 #define BUF_UNIFORMS    0
 #define BUF_DABS        1
@@ -473,7 +477,7 @@ typedef struct {
 // An imported brush's tip (k_tip): Procreate's Brush Studio settings as
 // read from the brush file (BrushTip.swift), in the engine's terms. Each
 // dab stamps the shape image, turned and sized, and the grain image lets
-// paint through it. See carnet::tipCover for how each is used.
+// paint through it. See carnet::tipDab and carnet::tipShown for how each is used.
 // ---------------------------------------------------------------------------
 typedef struct {
     float sizePressure;      // 0: pressure leaves the size .. 1: size follows pressure from minSize
@@ -496,9 +500,25 @@ typedef struct {
     float flipX;             // 1: the shape mirrored across
     float flipY;             // 1: the shape mirrored along
     float roundness;         // the tip squashed across, 1 = as drawn .. 0.05
+    float grainBlend;        // how the grain goes into the shape: Procreate's blend mode, by the
+                             // brush file's numbers (carnet::tipBlendChannel)
+    float grainContrast;     // the grain's contrast (0: as drawn), and its brightness
+    float grainBrightness;
+    float flow;              // each dab's share of the way to full (Procreate's Flow)
+    float flowPressure;      // as sizePressure, for the flow
+    float maxTransfer;       // 1: a dab raises the stroke to its own amount and no further (glazes)
+    float modulated;         // 1: a dab's share goes by what the stroke has yet to cover
+    float wetEdges;          // the stroke's middle held back from its edges, 0..1
+    float texturized;        // 1: the grain lies on the paper and goes into the whole stroke;
+                             // 0: into each dab (it moves with grainMovement)
+    float bleedPressure;     // light pressure lets only the shape's and grain's light through
+    float opacityJitter;     // each dab's opacity lowered at random, up to this share
+    float serial;            // the stroke, 1..65535: k_tip's amounts from other strokes count as none
+    float alphaThreshold;    // -1: none; else the stroke is solid where it shows more than this
+    float tipPad0;
     simd_float2 grainSize;   // grain image pixels
     simd_float2 shapeSize;   // shape image pixels
-} CarnetTipParams;            // 96 bytes
+} CarnetTipParams;            // 152 bytes
 
 // ---------------------------------------------------------------------------
 // Default tuning. Used by Swift and by the harness; never by Metal code.

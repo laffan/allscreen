@@ -223,4 +223,46 @@ guard let marked = exported(transparent: true) else { preconditionFailure("PNG e
 precondition(alphaRange(marked).max > 200, "pencil missing from the transparent export")
 renderer.clear()
 
-print("Offscreen renderer passed on \(device.name): same-frame strokes, two undos, drying wet ink and oil, paper changes under existing marks, a long input burst, redraws at 1x and 2x and export.")
+// Imported brushes: each stroke builds up afresh (its amounts tagged with
+// its own serial), two in the same frame included; undo and a redraw
+// bring them back. A round tip at half opacity, no images.
+renderer.setSurface(.flat)
+renderer.clear()
+let plain = image()
+let halfTip = BrushTip(id: "check", name: "Check", spacing: 0.1, opacity: 0.5)
+func tipStroke(_ a: SIMD2<Float>, _ b: SIMD2<Float>) {
+    var t = ToolState(kind: .imported, radius: 9, load: 1, water: 0, color: SIMD3(0.02, 0.02, 0.03))
+    t.tip = halfTip
+    renderer.tool = t
+    func point(_ i: Int) -> StylusSample {
+        StylusSample(position: a + (b - a) * Float(i) / 24, force: 0.8, altitude: 1.4,
+                     azimuth: SIMD2(1, 0), timestamp: clock - Double(24 - i) / 240)
+    }
+    renderer.strokeBegan(point(0))
+    for i in 1..<24 { renderer.strokeMoved(point(i)) }
+    renderer.strokeEnded(point(24))
+}
+func red(_ img: [UInt8], _ x: Int, _ y: Int) -> Int { Int(img[4 * (y * width + x)]) }
+tipStroke(SIMD2(10, 38), SIMD2(140, 38))
+let across = image()
+precondition(red(plain, 75, 38) - red(across, 75, 38) > 40, "the imported stroke left no mark")
+// Back over itself, the same stroke stays at its opacity.
+tipStroke(SIMD2(75, 8), SIMD2(75, 70))
+let crossed = image()
+precondition(red(across, 75, 38) - red(crossed, 75, 38) > 20, "a second imported stroke did not build over the first")
+precondition(abs(red(crossed, 75, 20) - red(across, 40, 38)) <= 3, "the second stroke alone is not as dark as the first")
+renderer.undo()
+precondition(image() == across, "undo of the second imported stroke changed the first")
+renderer.clear()
+tipStroke(SIMD2(10, 38), SIMD2(140, 38))
+tipStroke(SIMD2(75, 8), SIMD2(75, 70))
+let sameFrame = image()
+precondition(abs(red(sameFrame, 75, 38) - red(crossed, 75, 38)) <= 3, "two imported strokes in one frame did not each build afresh")
+renderer.load(renderer.document)
+for _ in 0..<120 { _ = image(after: 1.0 / 60) }
+let tipRedrawn = image()
+let tipDiff = meanDifference(sameFrame, tipRedrawn)
+precondition(tipDiff < 1, "imported strokes redrawn differ by \(tipDiff)")
+renderer.clear()
+
+print("Offscreen renderer passed on \(device.name): same-frame strokes, two undos, drying wet ink and oil, paper changes under existing marks, a long input burst, redraws at 1x and 2x, export, and imported strokes building up, undone and redrawn.")

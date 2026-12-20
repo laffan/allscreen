@@ -2,6 +2,7 @@
 // Metal-capable Mac: one PNG a brush, Procreate's own preview of it over
 // the app's stroke at about the same size and path, to set side by side.
 //
+//   [TIP_STROKE=points.json] [TIP_LEAN=1] [TIP_SIZE=1]
 //   tip_preview <default.metallib> <Procreate's images> <out folder> a.brush ...
 //
 // The images are only read; the brushes are kept in a folder of their own
@@ -56,10 +57,32 @@ func canvas() -> CGImage {
                    provider: CGDataProvider(data: data as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
 }
 
-func stroke(_ tip: BrushTip, radius: Float) {
+// TIP_STROKE: a JSON list of Procreate's preview stroke's points ({x, y,
+// t, p}, in its points: drawn at 2x, from the bottom; the Pencil upright),
+// read from your own copy of the app; without it, an S of about the same
+// shape.
+struct PreviewPoint: Decodable { var x, y, t, p: Double }
+let previewStroke: [PreviewPoint]? = ProcessInfo.processInfo.environment["TIP_STROKE"].flatMap {
+    try? JSONDecoder().decode([PreviewPoint].self, from: Data(contentsOf: URL(fileURLWithPath: $0)))
+}
+
+func stroke(_ tip: BrushTip, radius: Float, lean: Float?) {
     var t = ToolState(kind: .imported, radius: radius, load: 1, water: 0, color: SIMD3(0.005, 0.005, 0.006))
     t.tip = tip
     renderer.tool = t
+    if let pts = previewStroke, pts.count > 1 {
+        let t0 = clock
+        func sample(_ q: PreviewPoint) -> StylusSample {
+            StylusSample(position: SIMD2(Float(2 * q.x), Float(height) - Float(2 * q.y)), force: Float(q.p),
+                         altitude: lean == nil ? .pi / 2 : 1.0,
+                         azimuth: lean.map { SIMD2(cos($0), sin($0)) } ?? .zero, timestamp: t0 + q.t)
+        }
+        renderer.strokeBegan(sample(pts[0]))
+        for q in pts.dropFirst().dropLast() { renderer.strokeMoved(sample(q)) }
+        renderer.strokeEnded(sample(pts[pts.count - 1]))
+        clock = t0 + pts[pts.count - 1].t + 1
+        return
+    }
     let n = 160
     func point(_ i: Int) -> StylusSample {
         let u = Float(i) / Float(n)
@@ -76,14 +99,25 @@ func stroke(_ tip: BrushTip, radius: Float) {
 for file in args.dropFirst(4) {
     for tip in (try? store.import(URL(fileURLWithPath: file))) ?? [] {
         let e = store.entry(tip.id)!
-        // The preview's tip: about 530 px across at previewSize 1.
-        let size = Float(e.settings["previewSize"]?.number ?? 0.3) * 530
+        // The preview's tip: about 530 px across at previewSize 1. No one
+        // rule fits every brush (Meander's is 58 px, a third of this, as
+        // its maxSize is small; Cressy's, at maxSize 9.8, is near this).
+        // TIP_SIZE: a share of it, to fit by eye.
+        let scale = Float(ProcessInfo.processInfo.environment["TIP_SIZE"] ?? "") ?? 1
+        let size = Float(e.settings["previewSize"]?.number ?? 0.3) * 530 * scale
         _ = canvas()
         renderer.clear()
         _ = canvas()
         clock += 5
         let t0 = CACurrentMediaTime()
-        stroke(tip, radius: max(size / 2, 2))
+        // Procreate leans the Pencil for its preview (previewTiltEnabled),
+        // previewTiltAngleOffset round from the canvas's x, clockwise as
+        // the canvas is drawn (Platypus's bar lies so). TIP_LEAN=1: the
+        // other way.
+        let sign: Float = ProcessInfo.processInfo.environment["TIP_LEAN"] == "1" ? 1 : -1
+        let lean = e.settings["previewTiltEnabled"] == .flag(true)
+            ? sign * Float(e.settings["previewTiltAngleOffset"]?.number ?? 0) : nil
+        stroke(tip, radius: max(size / 2, 2), lean: lean)
         let image = canvas()
         let ms = (CACurrentMediaTime() - t0) * 1000
         let c = CGContext(data: nil, width: width, height: height * 2 + 8, bitsPerComponent: 8, bytesPerRow: 0,

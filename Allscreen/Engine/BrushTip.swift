@@ -18,7 +18,9 @@
 //   shapeRoundness   Roundness: the shape squashed across
 //   shapeInverted    the shape image's dark is the paint (white otherwise)
 //   plotJitter       Jitter: dabs strewn across the stroke
-//   paintOpacity     Opacity, between minOpacity and maxOpacity
+//   maxOpacity       the brush's most opacity (paintOpacity is only the
+//                    opacity last chosen with it in Procreate: its
+//                    previews, drawn at full, pay it no mind)
 //   dynamicsPressureSize, dynamicsPressureOpacity
 //                    how far pressure sets size and opacity
 //   grainDepth       Depth: how strongly the grain shows
@@ -33,8 +35,24 @@
 //                    0 Follow Size, that much at a tip 264 px across and
 //                    in proportion to the tip
 //   textureInverted  the grain image's dark lets the paint through
-//   grainBlendMode   only 7, Subtract, is told from Multiply: it takes the
-//                    grain away, so its light is what holds paint back
+//   grainBlendMode   how the grain goes into the shape: Procreate's blend
+//                    modes by number (grainBlendModeExtended when there,
+//                    which adds 27 Height and 28 Linear Height)
+//   textureContrast, textureBrightness  the grain's, before it is blended
+//   dynamicsGlazedFlow  Flow: each dab's share of the way to full
+//   dynamicsPressureOpacityTransfer  how far pressure sets the flow
+//   renderingMaxTransfer, renderingModulatedTransfer  the rendering mode:
+//                    a glaze raises the stroke to each dab's own level
+//                    and no further; modulated, a dab's share goes by what
+//                    is left
+//   wetEdgesAmount   Wet edges
+//   dynamicsPressureBleed  Bleed: light pressure lets only the shape's
+//                    and grain's light through
+//   dynamicsJitterOpacity  each dab's opacity lowered at random
+//   alphaThreshold, alphaThresholdAmount  the stroke solid wherever it
+//                    shows more than the amount, and nothing elsewhere
+// How the blends, contrast, bleed, flow, the modes and wet edges work is
+// Procreate's own, read from its shaders (docs/imported-brushes.md).
 // The grain's sizes were measured, not read anywhere: each brush's own
 // preview (QuickLook/Thumbnail.png, 264 ppi) matched against its grain
 // image at every size (docs/imported-brushes.md has the numbers). In both
@@ -102,13 +120,41 @@ public struct BrushTip: Codable, Equatable {
     public var hasGrain: Bool
     /// The round tip's edge, 0 soft ... 1 hard (no shape image).
     public var hardness: Float
+    /// How the grain goes into the shape: Procreate's blend mode, by the
+    /// brush file's numbers (carnet::tipBlendChannel).
+    public var grainBlend: Float
+    /// The grain's contrast and brightness, before it is blended.
+    public var grainContrast: Float
+    public var grainBrightness: Float
+    /// Each dab's share of the way to full, and how far pressure sets it.
+    public var flow: Float
+    public var flowPressure: Float
+    /// A glaze: a dab raises the stroke to its own level and no further.
+    public var maxTransfer: Bool
+    /// A dab's share goes by what the stroke has yet to cover.
+    public var modulated: Bool
+    /// The stroke's middle held back from its edges, 0...1.
+    public var wetEdges: Float
+    /// Light pressure lets only the shape's and grain's light through.
+    public var bleedPressure: Float
+    /// Each dab's opacity lowered at random, up to this share.
+    public var opacityJitter: Float
+    /// The stroke solid where it shows more than this, and nothing
+    /// elsewhere; nil: no threshold.
+    public var alphaThreshold: Float?
+    /// The grain lies still on the paper and goes into the whole stroke
+    /// (Texturized); otherwise into each dab (Moving).
+    public var texturized: Bool { grainTile <= 0 }
 
     public init(id: String, name: String, spacing: Float = 0.1, sizePressure: Float = 0, opacity: Float = 1,
                 opacityPressure: Float = 0, rotation: Float = 0, angle: Float = 0, azimuth: Bool = false,
                 scatter: Float = 0, jitter: Float = 0, shapeInvert: Bool = false, roundness: Float = 1,
                 grainDepth: Float = 0, grainScale: Float = 0.5, grainMovement: Float = 0, grainInvert: Bool = false,
                 hasShape: Bool = false, hasGrain: Bool = false, hardness: Float = 0.8,
-                grainTile: Float = 0, grainFollow: Float = 0) {
+                grainTile: Float = 0, grainFollow: Float = 0, grainBlend: Float = 1, grainContrast: Float = 0,
+                grainBrightness: Float = 0, flow: Float = 1, flowPressure: Float = 0, maxTransfer: Bool = false,
+                modulated: Bool = false, wetEdges: Float = 0, bleedPressure: Float = 0, opacityJitter: Float = 0,
+                alphaThreshold: Float? = nil) {
         self.id = id
         self.name = name
         self.spacing = spacing
@@ -131,6 +177,17 @@ public struct BrushTip: Codable, Equatable {
         self.hardness = hardness
         self.grainTile = grainTile
         self.grainFollow = grainFollow
+        self.grainBlend = grainBlend
+        self.grainContrast = grainContrast
+        self.grainBrightness = grainBrightness
+        self.flow = flow
+        self.flowPressure = flowPressure
+        self.maxTransfer = maxTransfer
+        self.modulated = modulated
+        self.wetEdges = wetEdges
+        self.bleedPressure = bleedPressure
+        self.opacityJitter = opacityJitter
+        self.alphaThreshold = alphaThreshold
         clamp()
     }
 
@@ -143,8 +200,7 @@ public struct BrushTip: Codable, Equatable {
         var name = "Brush"
         if case .text(let n)? = settings["name"], !n.trimmingCharacters(in: .whitespaces).isEmpty { name = n }
         let plot = max(num("plotSpacing", 0.01), 0)
-        let minO = num("minOpacity", 0), maxO = num("maxOpacity", 1)
-        let opacity = minO + (maxO - minO) * min(max(num("paintOpacity", 1), 0), 1)
+        let opacity = num("maxOpacity", 1)
         // A brush that has no grain, or a blank one, has nothing to show a
         // stand-in for.
         let depth = hasGrain || Self.named("bundledGrainPath", in: settings) != nil ? num("grainDepth", 0) : 0
@@ -166,10 +222,21 @@ public struct BrushTip: Codable, Equatable {
                   grainDepth: depth,
                   grainScale: scale / root2,
                   grainMovement: still ? 0 : 1 - num("textureMovement", 1),
-                  grainInvert: flag("textureInverted") != (settings["grainBlendMode"]?.number == 7),
+                  grainInvert: flag("textureInverted"),
                   hasShape: hasShape, hasGrain: hasGrain,
                   grainTile: still ? 0 : max(256 * root2 * scale, 1),
-                  grainFollow: still ? 0 : 1 - num("textureZoom", 1))
+                  grainFollow: still ? 0 : 1 - num("textureZoom", 1),
+                  grainBlend: Float(settings["grainBlendModeExtended"]?.number ?? settings["grainBlendMode"]?.number ?? 1),
+                  grainContrast: num("textureContrast", 0),
+                  grainBrightness: num("textureBrightness", 0),
+                  flow: num("dynamicsGlazedFlow", 1),
+                  flowPressure: num("dynamicsPressureOpacityTransfer", 0),
+                  maxTransfer: flag("renderingMaxTransfer"),
+                  modulated: flag("renderingModulatedTransfer"),
+                  wetEdges: num("wetEdgesAmount", 0),
+                  bleedPressure: num("dynamicsPressureBleed", 0),
+                  opacityJitter: num("dynamicsJitterOpacity", 0),
+                  alphaThreshold: flag("alphaThreshold") ? num("alphaThresholdAmount", 0) : nil)
     }
 
     /// The image of Procreate's own that a brush names under `key`
@@ -209,6 +276,15 @@ public struct BrushTip: Codable, Equatable {
         hardness = c(hardness, 0, 1)
         grainTile = c(grainTile, 0, 20000)
         grainFollow = c(grainFollow, 0, 1)
+        grainBlend = c(grainBlend.rounded(), 0, 63)
+        grainContrast = c(grainContrast, -1, 4)
+        grainBrightness = c(grainBrightness, -1, 1)
+        flow = c(flow, 0, 1)
+        flowPressure = c(flowPressure, 0, 1)
+        wetEdges = c(wetEdges, 0, 1)
+        bleedPressure = c(bleedPressure, 0, 1)
+        opacityJitter = c(opacityJitter, 0, 1)
+        alphaThreshold = alphaThreshold.map { c($0, 0, 1) }
     }
 
     /// Conservative reach (canvas px) of a dab round its centre: the tip's
@@ -217,13 +293,36 @@ public struct BrushTip: Codable, Equatable {
         max(radius, 0.5) * (1.4143 + 2 * max(jitter, 0)) + 2
     }
 
+    // MARK: - Saved (ImportedBrushes, StrokeDocument)
+
+    private enum CodingKeys: String, CodingKey { case id, name, numbers }
+
+    /// As `numbers`, so a brush saved by an earlier version, which held
+    /// fewer, still reads (the library reads its settings afresh anyway).
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try c.decode(String.self, forKey: .id)
+        let name = try c.decode(String.self, forKey: .name)
+        let numbers = try c.decodeIfPresent([Float].self, forKey: .numbers) ?? []
+        self.init(id: id, name: name, numbers: numbers)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(numbers, forKey: .numbers)
+    }
+
     // MARK: - In stroke files (StrokeDocument)
 
     /// The numbers, in a fixed order; flags as 0 or 1.
     var numbers: [Float] {
         [spacing, sizePressure, opacity, opacityPressure, rotation, angle, azimuth ? 1 : 0, scatter, jitter,
          shapeInvert ? 1 : 0, roundness, grainDepth, grainScale, grainMovement, grainInvert ? 1 : 0,
-         hasShape ? 1 : 0, hasGrain ? 1 : 0, hardness, grainTile, grainFollow]
+         hasShape ? 1 : 0, hasGrain ? 1 : 0, hardness, grainTile, grainFollow,
+         grainBlend, grainContrast, grainBrightness, flow, flowPressure, maxTransfer ? 1 : 0, modulated ? 1 : 0,
+         wetEdges, bleedPressure, opacityJitter, alphaThreshold ?? -1]
     }
 
     /// From `numbers`; a file from a later version may hold more, which
@@ -235,7 +334,11 @@ public struct BrushTip: Codable, Equatable {
                   scatter: at(7, 0), jitter: at(8, 0), shapeInvert: at(9, 0) != 0, roundness: at(10, 1),
                   grainDepth: at(11, 0), grainScale: at(12, 0.5), grainMovement: at(13, 0),
                   grainInvert: at(14, 0) != 0, hasShape: at(15, 0) != 0, hasGrain: at(16, 0) != 0,
-                  hardness: at(17, 0.8), grainTile: at(18, 0), grainFollow: at(19, 0))
+                  hardness: at(17, 0.8), grainTile: at(18, 0), grainFollow: at(19, 0),
+                  grainBlend: at(20, 1), grainContrast: at(21, 0), grainBrightness: at(22, 0), flow: at(23, 1),
+                  flowPressure: at(24, 0), maxTransfer: at(25, 0) != 0, modulated: at(26, 0) != 0,
+                  wetEdges: at(27, 0), bleedPressure: at(28, 0), opacityJitter: at(29, 0),
+                  alphaThreshold: at(30, -1) < 0 ? nil : at(30, -1))
     }
 }
 

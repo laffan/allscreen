@@ -153,6 +153,8 @@ struct ToolState {
                   paintDensity: r.paintDensity, color: r.color, resScale: doc.scale, density: doc.density, seed: r.seed,
                   shape: r.shape, soluble: r.soluble, erase: r.erase, hardness: r.hardness, chisel: r.chisel,
                   invert: r.invert)
+        // An imported brush redraws with the tip it was drawn with.
+        tip = r.kind == .imported ? r.tip : nil
     }
 }
 
@@ -410,6 +412,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var ink: MTLTexture!         // TEX_INK, authoritative
     private var inkNext: MTLTexture!     // TEX_INK_NEXT, fine pass output
     private var stain: MTLTexture!
+    /// k_tip: the imported brush's stroke, built up at each pixel
+    /// (TEX_TIP_AMOUNT), made with the first such stroke; and the stroke's
+    /// serial, which tags it.
+    private var tipAmount: MTLTexture?
+    private var tipSerial: UInt32 = 0
     private var lead: MTLTexture!        // pencil color; a = liftable share of a drying ink edge
     private var soluble: MTLTexture!     // share of the pencil laid that water can dissolve
     private(set) var display: MTLTexture!
@@ -826,6 +833,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // Release the previous canvas first (frames in flight keep their own references).
         paper = nil; base = nil; surf = nil; oil = nil; ink = nil; inkNext = nil
         stain = nil; lead = nil; soluble = nil; display = nil; exportImage = nil; exportList = nil
+        tipAmount = nil
         fineListBuffers = []; coarseListBuffers = []; tileDtBuffers = []; tileDtWritten = []
         compositeListBuffers = []; wetFlagBuffers = []; coarseFlagBuffers = []
         paper = makeTexture(.rgba16Float, w, h)
@@ -4446,7 +4454,9 @@ final class Renderer: NSObject, MTKViewDelegate {
             encodeDabTiles(seg, enc: enc, now: now)
 
         case .imported:
-            // k_tip stamps the brush's tip into the stain, its ink dry.
+            // k_tip stamps the brush's tip into the stain, its ink dry,
+            // each stroke building up afresh (TEX_TIP_AMOUNT).
+            if seg.begins || tipAmount == nil { nextTipStroke() }
             encodeDabTiles(seg, enc: enc, now: now)
         }
     }
@@ -4557,6 +4567,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.setTexture(ink, index: Int(TEX_INK))
         } else if isMarker || isTip {
             enc.setTexture(stain, index: Int(TEX_STAIN))
+            if isTip { enc.setTexture(tipAmount, index: Int(TEX_TIP_AMOUNT)) }
         } else if isInk {
             enc.setTexture(ink, index: Int(TEX_INK))
             enc.setTexture(stain, index: Int(TEX_STAIN))
@@ -5307,6 +5318,29 @@ final class Renderer: NSObject, MTKViewDelegate {
         return t
     }
 
+    /// A new imported brush stroke: the next serial. The amounts start at
+    /// none, and start again when the serials run out.
+    private func nextTipStroke() {
+        tipSerial = tipSerial >= 65535 ? 0 : tipSerial
+        if tipSerial == 0 || tipAmount == nil {
+            tipAmount = makeTexture(.r32Uint, canvasWidth, canvasHeight)
+            // Cleared before any frame that draws with it (one queue, in order).
+            let rowBytes = canvasWidth * 4
+            if let zeros = device.makeBuffer(length: rowBytes * canvasHeight, options: .storageModePrivate),
+               let cb = queue.makeCommandBuffer(), let blit = cb.makeBlitCommandEncoder(),
+               let tex = tipAmount {
+                blit.fill(buffer: zeros, range: 0..<zeros.length, value: 0)
+                blit.copy(from: zeros, sourceOffset: 0, sourceBytesPerRow: rowBytes,
+                          sourceBytesPerImage: rowBytes * canvasHeight,
+                          sourceSize: MTLSize(width: canvasWidth, height: canvasHeight, depth: 1),
+                          to: tex, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
+                blit.endEncoding()
+                cb.commit()
+            }
+        }
+        tipSerial += 1
+    }
+
     /// k_tip's and k_invert's tip: its settings (BUF_TIP) and images
     /// (TEX_TIP_SHAPE, TEX_TIP_GRAIN; a blank stands in for any missing).
     private func bindTip(_ t: ToolState, enc: MTLComputeCommandEncoder) {
@@ -5316,6 +5350,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         p.grainScale = 1
         p.grainSize = SIMD2<Float>(1, 1)
         p.shapeSize = SIMD2<Float>(1, 1)
+        p.grainBlend = 1
+        p.flow = 1
+        p.alphaThreshold = -1
         var shape: MTLTexture?, grain: MTLTexture?
         if t.kind == .imported, let tip = t.tip {
             let tex = textures(forTip: tip.id)
@@ -5339,6 +5376,19 @@ final class Renderer: NSObject, MTKViewDelegate {
             p.grainInvert = tip.grainInvert ? 1 : 0
             p.hasGrain = grain != nil ? 1 : 0
             p.roundness = tip.roundness
+            p.grainBlend = tip.grainBlend
+            p.grainContrast = tip.grainContrast
+            p.grainBrightness = tip.grainBrightness
+            p.flow = tip.flow
+            p.flowPressure = tip.flowPressure
+            p.maxTransfer = tip.maxTransfer ? 1 : 0
+            p.modulated = tip.modulated ? 1 : 0
+            p.wetEdges = tip.wetEdges
+            p.texturized = tip.texturized ? 1 : 0
+            p.bleedPressure = tip.bleedPressure
+            p.opacityJitter = tip.opacityJitter
+            p.serial = Float(tipSerial)
+            p.alphaThreshold = tip.alphaThreshold ?? -1
             if let s = shape { p.shapeSize = SIMD2<Float>(Float(s.width), Float(s.height)) }
             if let g = grain {
                 p.grainSize = SIMD2<Float>(Float(g.width), Float(g.height))
