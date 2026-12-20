@@ -663,7 +663,7 @@ final class CanvasViewController: UIViewController {
         // The color groups, left to right across the bar: tap one for its
         // layers, hold one to drag it to another place.
         groupChips.isHidden = true
-        groupChips.onTap = { [weak self] id, chip in self?.showLayersPanel(group: id, from: chip) }
+        groupChips.onTap = { [weak self] id, chip in self?.groupChipTapped(id, from: chip) }
         groupChips.onColor = { [weak self] id, swatch in self?.pickColor(of: id, from: swatch) }
         // A layer dragged out of a group's panel onto another group's chip
         // goes to the top of that group.
@@ -4354,9 +4354,9 @@ final class CanvasViewController: UIViewController {
     }
 
     /// The top bar's color groups: each group's color (a version's, while
-    /// one is previewed) and the name of its open layer, or the one last
-    /// open in it, or its top layer; the color versions kept; and the
-    /// group's list again if it is up.
+    /// one is previewed) and the name of the layer it stands for
+    /// (`chipLayer`); the color versions kept; and the group's list again
+    /// if it is up.
     private func refreshLayersButton() {
         guard let r = renderer, var s = library.stack(ofLayer: r.latestDocument.id) else {
             if !groupChips.isHidden {
@@ -4374,10 +4374,7 @@ final class CanvasViewController: UIViewController {
         let openGroup = s.group(of: open)?.id
         if let g = openGroup, g != open { lastLayerOfGroup[g] = open }
         let chips = s.groups.map { g -> GroupChipBar.Chip in
-            let layers = layersIn(g)
-            let shown = layers.first { $0.id == open }
-                ?? lastLayerOfGroup[g.id].flatMap { id in layers.first { $0.id == id } }
-                ?? layers.first
+            let shown = chipLayer(of: g, open: open)
             let c = LayerStack.color(of: g)
             return GroupChipBar.Chip(id: g.id,
                                      color: UIColor(red: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1),
@@ -4403,6 +4400,44 @@ final class CanvasViewController: UIViewController {
     /// A group's layers, top first, those in folders inside it included.
     private func layersIn(_ node: LayerNode) -> [LayerNode] {
         node.children.flatMap { $0.isFolder ? layersIn($0) : [$0] }
+    }
+
+    /// The layer a group's chip stands for, and opens when tapped: the
+    /// open layer in the open layer's group; in another, the layer edited
+    /// last (its drawing's last change; the higher of two changed within a
+    /// second of each other, so a project nothing was drawn in since it was
+    /// made gives its top layer), else the one last open in it, else its
+    /// top layer.
+    private func chipLayer(of g: LayerNode, open: UUID) -> LayerNode? {
+        let layers = layersIn(g)
+        if let o = layers.first(where: { $0.id == open }) { return o }
+        var best: (layer: LayerNode, edited: Date)?
+        for l in layers {
+            guard let edited = library.entry(l.id)?.modified else { continue }
+            if best == nil || edited.timeIntervalSince(best!.edited) > 1 { best = (l, edited) }
+        }
+        return best?.layer
+            ?? lastLayerOfGroup[g.id].flatMap { id in layers.first { $0.id == id } }
+            ?? layers.first
+    }
+
+    /// A group's chip tapped (not its swatch): the open layer's group
+    /// shows or hides its list; another group opens the layer its chip
+    /// stands for (the one edited last in it), closing a list that is up.
+    /// A group with no layers shows its list.
+    private func groupChipTapped(_ id: UUID, from chip: UIView) {
+        guard let r = renderer, let s = currentStack, let g = s.groups.first(where: { $0.id == id }) else { return }
+        let open = r.latestDocument.id
+        guard s.group(of: open)?.id != id, let target = chipLayer(of: g, open: open) else {
+            showLayersPanel(group: id, from: chip)
+            return
+        }
+        guard !opening else { return }
+        if let up = layersPanel, up.presentingViewController != nil, presentedViewController === up {
+            up.dismiss(animated: true)
+        }
+        guard presentedViewController == nil || presentedViewController === layersPanel else { return }
+        layerAction(.open(target.id))
     }
 
     /// A group dragged to another place among them (the gap it was let go

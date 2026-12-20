@@ -824,7 +824,8 @@ final class GroupChipBar: UIView {
         var icon: String? = nil
     }
 
-    /// A group's name tapped: its chip, to point a popover at.
+    /// A group's name tapped: its chip, to point a popover at (the open
+    /// group's opens its list; another group's opens the layer it shows).
     var onTap: ((UUID, UIView) -> Void)?
     /// A swatch tapped: the group's (nil: the canvas's), and the swatch.
     var onColor: ((UUID?, UIView) -> Void)?
@@ -1144,6 +1145,8 @@ private final class GroupChipView: UIView, UIDropInteractionDelegate {
             }
             accessibilityLabel = "Color group, \(c.title)" + (what.map { ", \($0)" } ?? "")
             accessibilityValue = c.open ? "Open" : nil
+            accessibilityHint = (c.open ? "Shows the group's layers" : "Opens this layer, the one edited last in the group")
+                + ". Hold and drag to put the groups in another order"
         }
     }
 
