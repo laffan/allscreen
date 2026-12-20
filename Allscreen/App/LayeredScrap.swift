@@ -118,6 +118,15 @@ struct LayerStack: Codable {
     /// (1: a landscape page shown upright as portrait), nil: none. The
     /// pixels are not turned; the page opens turned so.
     var quarterTurns: Int? = nil
+    /// From a Photoshop file with hex-named groups: its folders not named
+    /// with a hex color (each a folder of its layers) and its layers
+    /// outside every folder, top first. Kept, but neither shown nor
+    /// printed, until put in a group (Unassigned, beside + in the groups
+    /// bar). Nil: none.
+    var unassigned: [LayerNode]? = nil
+    /// The step that puts the unassigned in groups is still to show (the
+    /// first time the project opens after its import).
+    var assignPending: Bool? = nil
 
     // MARK: Clipping
 
@@ -177,6 +186,19 @@ struct LayerStack: Codable {
             }
         }
         walk(rows)
+        return out
+    }
+
+    /// Every layer kept, the unassigned's too (top first, those last):
+    /// the files that are the project's.
+    var allLayerIDs: [UUID] {
+        var out = layerIDs
+        func walk(_ rows: [LayerNode]) {
+            for r in rows {
+                if r.isFolder { walk(r.children) } else { out.append(r.id) }
+            }
+        }
+        walk(unassigned ?? [])
         return out
     }
 
@@ -350,6 +372,57 @@ struct LayerStack: Codable {
     mutating func moveInto(_ id: UUID, folder: UUID) {
         guard id != folder, !isInside(folder, id), node(folder)?.isFolder == true, let n = remove(id) else { return }
         insert(n, at: LayerSlot(folder: folder, index: 0))
+    }
+
+    // MARK: Unassigned
+
+    /// An unassigned item, by its id.
+    func unassignedItem(_ id: UUID) -> LayerNode? { unassigned?.first { $0.id == id } }
+
+    /// Takes an unassigned item out of the list.
+    @discardableResult
+    mutating func takeUnassigned(_ id: UUID) -> LayerNode? {
+        guard let i = unassigned?.firstIndex(where: { $0.id == id }) else { return nil }
+        let n = unassigned?.remove(at: i)
+        if unassigned?.isEmpty == true { unassigned = nil }
+        return n
+    }
+
+    /// An item's layers, ready to go in a group: a folder's in order, each
+    /// hidden with it and at its opacity times the folder's.
+    static func layers(of n: LayerNode) -> [LayerNode] {
+        guard n.isFolder else { return [n] }
+        return n.children.flatMap { c -> [LayerNode] in
+            layers(of: c).map { l in
+                var l = l
+                l.hidden = l.hidden || n.hidden
+                l.opacity *= n.opacity
+                l.clipped = nil
+                l.clipping = nil
+                return l
+            }
+        }
+    }
+
+    /// Puts an unassigned item's layers at the top of a color group.
+    /// False (nothing changed) when either is gone.
+    @discardableResult
+    mutating func assign(_ id: UUID, toGroup group: UUID) -> Bool {
+        guard groups.contains(where: { $0.id == group }), let n = takeUnassigned(id) else { return false }
+        update(group) { g in g.children.insert(contentsOf: Self.layers(of: n), at: 0) }
+        return true
+    }
+
+    /// Makes an unassigned item a color group of its own, at the top, in
+    /// `color`: a folder keeps its name, a layer gets a group named as
+    /// groups are. False when there are already as many groups as can be.
+    @discardableResult
+    mutating func makeGroup(of id: UUID, color: [Float]) -> Bool {
+        guard groups.count < ColorGroups.limit, let n = takeUnassigned(id) else { return false }
+        let name = n.isFolder && !n.name.isEmpty ? n.name : ColorGroups.defaultName(groups.count)
+        rows.insert(LayerNode(id: UUID(), name: name, isFolder: true, children: Self.layers(of: n), color: color),
+                    at: 0)
+        return true
     }
 }
 

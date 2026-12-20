@@ -34,7 +34,7 @@ Each color pick can be undone and redone (two-finger and three-finger tap, or Co
 
 The panel shows the one group it was opened from:
 
-* A group is a top-level folder with one color. It can hold any number of layers, and a project has at most five groups. Groups are shown by their color alone, with no name; a Photoshop export still names them (Color 1, Color 2 …).
+* A group is a top-level folder with one color. It can hold any number of layers, and a project has at most five groups. Groups are shown by their color alone, with no name; a Photoshop export names each with its color in hex (see [Photoshop files](#photoshop-files)).
 * The group's heading has an eye at the left and a **+** menu (New Layer, New Pattern Layer) at the right. Hold the heading for **Delete Group**. The open layer's highlight shares the chips' corner radius, the thumbnails a smaller one inside it.
 * Rows can be dragged up and down, hidden, renamed and deleted. To move a layer to another group, drag it out of the panel onto that group's chip in the top bar: the chip lights up in the tint color while the layer would drop there, and the layer goes to the top of that group. (A group's own chip doesn't light up.) A row's menu also has **Move to Group**, which does the same. While the panel is up the chips still answer: tap the panel's own chip to close it, or another group's chip to open that group's layer edited last (the panel closes). The row menu also has **Merge Down**: it draws the layer onto the drawing layer under it, at the canvas's resolution, then removes it. Undo on that layer takes the marks back off.
 * **Clipping layers** are masks. Hold a layer and choose **Make Clipping Layer** (its name is then underlined; **Release Clipping Layer** undoes it). Layers clipped to it sit directly above it, indented, with a small arrow down to it, and show only where it has ink. To clip a layer, drag it onto the clipping layer (just above it, or among its clipped layers), or choose **Clip to Layer Below** when the layer under it clips or is clipped. A layer dropped at the top of the clipped layers keeps how it was, unless it was pulled sideways while dragged: about an indent to the right clips it, to the left releases it. Dragged anywhere else, it is released; **Release from Clipping Layer** does the same in place. A clipping layer's own ink doesn't show or print: it only decides where its clipped layers show (a pattern clipped to a big dot shows as a dotted disc). A clipping layer with nothing clipped to it is an ordinary layer. While a clipped layer is open, the part its clipping layer hides shows at 30%. While the clipping layer itself is open, its ink shows at 30% so it can be drawn on, and its clipped layers follow each stroke. Hiding the clipping layer hides its clipped layers too. Exports are always clipped. A Photoshop export keeps the clipped layers' own pixels and marks them clipped, as Photoshop does, and gives the clipping layer a fill opacity of 0, so it masks there without showing.
@@ -140,17 +140,25 @@ Every export is at the project's pixel size and says its resolution, so it opens
 
 **Exported PSDs** are laid out like this:
 * A "Canvas" layer in the canvas color is at the bottom.
-* Above it, each color group is a folder holding its layers.
+* Above it, each color group is a folder holding its layers, named with the group's color in hex: `#D8382E`. A group with a name of its own (one read from a Photoshop file) keeps it after the hex: `#D8382E Shadows`.
 * Each layer's pixels are in its group's color, with alpha as the ink.
-* Group and layer names, visibility, opacity, folder open/closed state and clipping are kept.
+* Anything unassigned (see below) comes after the groups, hidden and in black, under its own name.
+* Layer names, visibility, opacity, folder open/closed state and clipping are kept.
 
 A `.psd` can also be sent to Allscreen from another app (Files or a share sheet: pick **Allscreen**). The copy iPadOS leaves in the app's Inbox is moved into a private file at once; a file handed over any other way is copied in the background, 8 MB at a time. From the moment the file arrives until the project is open, a card over everything shows the file's name, the step (*Copying the file*, *Waiting to import* while another project opens, *Reading its layers*, *Making the layers*, *Opening*) and one bar for the whole import (`ImportProgressView` in `CanvasViewController.swift`); **Import PSD** shows the same card from *Reading its layers* on. To be quicker, the reader skips the merged picture of a file that has layers, frees each layer's decoded pixels once they are copied, the layers' pictures are made several at once (one per core, as far as the memory left allows), a layer that covers the whole page is encoded as PNG once rather than twice, and the grid's thumbnail is made from small copies in memory rather than by reading every layer's PNG back.
 
-**Imported PSDs** are read like this:
+**Imported PSDs with hex-named groups**: when any top-level folder's name starts with a hex color (`#RRGGBB`, then nothing or a space and a name), as in an Allscreen export or a file set up for it in Photoshop:
+* Those folders become the color groups, in exactly those colors (the rest of the name, if any, becomes the group's name). Folders inside them are flattened into their layers. Past five, the rest are left unassigned.
+* Every other top-level folder, and every top-level layer outside a folder, is left **unassigned**: kept as layers of the project (its files are the project's, deleted, cropped and duplicated with it), but not shown, printed or exported as ink.
+* The first time the project opens, **Assign to Color Groups** lists what is unassigned, each with a picture of its ink and a pull-down: Unassigned, one of the groups, or New Color Group (while there is room for one). **Done** moves the chosen ones (a folder's layers go to the top of the group, flattened, each with the folder's visibility and opacity folded in); **Later** leaves them all unassigned. It shows once (`LayerStack.assignPending`).
+* While anything is unassigned, an **Unassigned** button with the count sits beside **+** in the groups bar. Its menu lists each item (name, folder or layer, how many layers) with **Move to Group**, **New Color Group** and **Delete…**, and **Assign to Groups…** opens the step above again. Unassigned items are kept in `LayerStack.unassigned`, outside the groups, so nothing else in the app sees them.
+* The bottom canvas layer is read as below.
+
+**Other imported PSDs** are read like this:
 * Top-level folders become color groups. Folders inside them are flattened into their layers.
 * Each run of top-level layers between folders becomes a group.
 * Past five groups, the lowest are merged into the fifth.
-* A group takes the color of its marks, so an Allscreen export reads back with its colors.
+* A group takes the color of its marks, so an older Allscreen export (groups named Color 1, Color 2 …) reads back with its colors.
 * A bottom layer that is one opaque color becomes the canvas color.
 * Each layer becomes ink: by alpha where it has transparency, or by darkness where it is opaque (a scan).
 * Blend modes are read as Normal.
@@ -158,12 +166,12 @@ A `.psd` can also be sent to Allscreen from another app (Files or a share sheet:
 
 Limits on Photoshop round trips:
 * Image and text layers export as pixel layers, so their originals and text stay in Allscreen only.
-* An empty group exports no pixels, so it comes back with a starting color, not its own.
+* An empty group comes back in its own color through its hex name. Renamed in Photoshop to anything else, it is read as an ordinary folder: unassigned when other folders are hex-named, otherwise a group in a starting color.
 
 ## Files
 
 Projects are kept in Application Support/Drawings:
-* Each project has a `<id>.layers` file (JSON): its groups and layers, canvas color, resolution and units.
+* Each project has a `<id>.layers` file (JSON): its groups and layers, anything unassigned from a Photoshop file, canvas color, resolution and units.
 * Each layer is a drawing:
   * `<id>.carnet`: the recorded strokes (the engine's format; from version 16, a pattern layer's tile and repeat too; version 17 is written only when a placement is flipped, as a negative scale);
   * `.json`: name and size;
@@ -189,7 +197,7 @@ These run on Linux or macOS from `harness/`:
 * `make check` mock-compiles `Kernels.metal` and checks the Metal names.
 * `make test` runs the engine's stroke, style, media, erase and placement tests and the PSD codec tests.
 * `./build/strokegen pattern <grid|brick|half|mirror|radial> out.dabs` draws strokes across a pattern tile's edges, inside it and on a far copy, and prints the `CARNET_PATTERN=…` setting to render them with: `CARNET_PATTERN=… CARNET_PRINT=1 ./build/run out.dabs 0 out`. The Swift that draws strokes into the tile (`Engine/PatternRepeat.swift`) and the shader code that shows it (`patternSource` in `CarnetCore.h`) are the app's own.
-* `make projectfiles` runs the tests for color groups, coverage, composites, the PSD import plan, print sizes and the flood fill (FloodFill, kept for a fill of a closed shape though no tool uses it now).
+* `make projectfiles` runs the tests for color groups, coverage, composites, the PSD import plan (hex-named groups too), print sizes and the flood fill (FloodFill, kept for a fill of a closed shape though no tool uses it now).
 
 `make test` stops at one check in `media_test` (the move preview on dark graph paper differs by 6.3 of 255 against a limit of 6). Carnet's own harness fails the same check, and Allscreen doesn't offer that paper. The tests after it (`erase_test`, `place_test`) pass when run on their own. Three `stroke_test` checks inherited from Carnet assumed rules its engine no longer has. They now test the current rules.
 

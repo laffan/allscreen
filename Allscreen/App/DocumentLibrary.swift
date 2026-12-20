@@ -319,6 +319,17 @@ final class DocumentLibrary {
         for g in gone { deleteLayerFiles(g) }
     }
 
+    /// Deletes an unassigned item of a project (a layer, or a folder and
+    /// its layers) with its files.
+    func deleteUnassigned(_ id: UUID, of stackID: UUID) {
+        guard var s = stack(stackID), let n = s.takeUnassigned(id) else { return }
+        let gone = LayerStack.layers(of: n).map(\.id)
+        for g in gone { s.pictureOf[g] = nil }
+        s.modified = Date()
+        writeStack(s)
+        for g in gone { deleteLayerFiles(g) }
+    }
+
     private func deleteLayerFiles(_ id: UUID) {
         delete(id)
         let picture = layerPictureURL(id), original = url(id, "image")
@@ -357,8 +368,9 @@ final class DocumentLibrary {
         let folder = self.folder
         DispatchQueue.global(qos: .userInitiated).async {
             let plan = PSDImportPlan(picture)
-            // Every group's layers in one list, made in any order.
-            let leaves = plan.groups.flatMap { $0.layers }
+            // Every layer in one list (the groups', then the unassigned's),
+            // made in any order.
+            let leaves = plan.allLayers
             // The grid's thumbnail is made from a small picture of each.
             let k = min(1, 512 / Double(max(width, height)))
             let tw = max(1, Int(Double(width) * k)), th = max(1, Int(Double(height) * k))
@@ -418,14 +430,30 @@ final class DocumentLibrary {
             }
             var docs = made.compactMap { $0?.doc }
             var cursor = 0
-            var rows: [LayerNode] = plan.groups.map { g in
-                let layers = g.layers.map { l -> LayerNode in
+            func nodes(_ layers: [PSDImportPlan.Layer]) -> [LayerNode] {
+                layers.map { l -> LayerNode in
                     let doc = made[cursor]?.doc ?? StrokeDocument(name: "Layer", size: size, scale: scale, surface: surface)
+                    if made[cursor] == nil { docs.append(doc) }
                     cursor += 1
                     return LayerNode(id: doc.id, name: doc.name, isFolder: false, hidden: l.hidden, opacity: l.opacity)
                 }
-                return LayerNode(id: UUID(), name: g.name, isFolder: true, hidden: g.hidden, opacity: g.opacity,
-                                 expanded: g.expanded, children: layers, color: [g.color.x, g.color.y, g.color.z])
+            }
+            var rows: [LayerNode] = plan.groups.map { g in
+                LayerNode(id: UUID(), name: g.name, isFolder: true, hidden: g.hidden, opacity: g.opacity,
+                          expanded: g.expanded, children: nodes(g.layers), color: [g.color.x, g.color.y, g.color.z])
+            }
+            // In no group: a folder stays a folder of its layers; a layer
+            // alone stays one (its own hidden and opacity).
+            let unassigned: [LayerNode] = plan.unassigned.map { u in
+                let layers = nodes(u.layers)
+                guard u.isFolder else {
+                    var n = layers[0]
+                    n.hidden = u.hidden
+                    n.opacity = u.opacity
+                    return n
+                }
+                return LayerNode(id: UUID(), name: u.name, isFolder: true, hidden: u.hidden, opacity: u.opacity,
+                                 expanded: true, children: layers)
             }
             // A file of canvas alone: one empty group to draw in.
             if rows.isEmpty {
@@ -443,6 +471,10 @@ final class DocumentLibrary {
             var probe = LayerStack(id: UUID(), width: c.width, height: c.height, rows: rows, current: nil,
                                    modified: Date())
             probe.canvasColor = canvas
+            if !unassigned.isEmpty {
+                probe.unassigned = unassigned
+                probe.assignPending = true
+            }
             var pictures: [UUID: CGImage] = [:]
             for m in made { if let m = m, let small = m.small { pictures[m.doc.id] = small } }
             let thumb = LayerPictures.image(premultiplied: LayerPictures.composite(probe, pictures: pictures,
@@ -505,7 +537,7 @@ final class DocumentLibrary {
         let own = ["carnet", "json", "jpg", "canvas"].reduce(0) { $0 + size(url(id, $1)) }
         if let s = stack(id) {
             return own + size(url(id, "layers"))
-                + s.layerIDs.reduce(0) { $0 + bytesOnDisk($1) + size(layerPictureURL($1)) }
+                + s.allLayerIDs.reduce(0) { $0 + bytesOnDisk($1) + size(layerPictureURL($1)) }
         }
         return own
     }
@@ -697,7 +729,7 @@ final class DocumentLibrary {
             stacks.removeAll { $0.id == id }
             let file = url(id, "layers")
             queue.async { try? FileManager.default.removeItem(at: file) }
-            for l in s.layerIDs { deleteLayerFiles(l) }
+            for l in s.allLayerIDs { deleteLayerFiles(l) }
         }
         entries.removeAll { $0.id == id }
         rebuildItems()
@@ -782,6 +814,7 @@ final class DocumentLibrary {
             }
         }
         s.rows = remap(s.rows)
+        s.unassigned = s.unassigned.map(remap)
         s.id = map[id]!
         s.current = s.current.flatMap { map[$0] }
         s.pictureOf = Dictionary(uniqueKeysWithValues: s.pictureOf.compactMap { k, v in map[k].map { ($0, v) } })
@@ -840,7 +873,7 @@ final class DocumentLibrary {
     func cropProject(_ id: UUID, to crop: PageCrop, then done: @escaping (Bool) -> Void) {
         guard let s0 = stack(id), crop.width > 0, crop.height > 0, crop.x >= 0, crop.y >= 0,
               crop.x + crop.width <= s0.width, crop.y + crop.height <= s0.height else { done(false); return }
-        let ids = s0.layerIDs
+        let ids = s0.allLayerIDs
         let pageW = s0.width, pageH = s0.height
         let folder = self.folder
         queue.async {
@@ -894,6 +927,7 @@ final class DocumentLibrary {
                     }
                 }
                 walk(&s.rows)
+                if var u = s.unassigned { walk(&u); s.unassigned = u }
                 s.guides = s.guides?.compactMap { g in
                     var g = g
                     g.position -= g.vertical ? shift.x : shift.y

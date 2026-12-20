@@ -676,6 +676,7 @@ final class CanvasViewController: UIViewController {
         }
         groupChips.onMove = { [weak self] id, gap in self?.moveGroup(id, toGap: gap) }
         groupChips.onAdd = { [weak self] in self?.layerAction(.newGroup) }
+        groupChips.unassignedMenu = { [weak self] in self?.unassignedMenu() ?? [] }
         groupChips.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
         groupChips.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
         // A pattern layer: how its tile repeats.
@@ -3808,7 +3809,7 @@ final class CanvasViewController: UIViewController {
     private func deleteProject(_ id: UUID) {
         guard let r = renderer else { return }
         let wasOpen = currentStack?.id == id
-        let gone = (library.stack(id)?.layerIDs ?? []) + [id]
+        let gone = (library.stack(id)?.allLayerIDs ?? []) + [id]
         library.delete(id)
         for g in gone {
             savedAt[g] = nil
@@ -3848,6 +3849,7 @@ final class CanvasViewController: UIViewController {
         next?()
         browser?.refresh()
         if reveal { hideBrowser() }
+        offerAssigning()
     }
 
     /// Saves the open layer, then reads the chosen one (a project's: the
@@ -4385,6 +4387,7 @@ final class CanvasViewController: UIViewController {
         groupChips.set(chips, canvas: UIColor(red: CGFloat(paper.x), green: CGFloat(paper.y), blue: CGFloat(paper.z),
                                               alpha: 1),
                        canAdd: s.groups.count < ColorGroups.limit)
+        groupChips.setUnassigned(s.unassigned?.count ?? 0)
         let kept = s.colorVersions?.count ?? 0
         versionsButton.configuration?.title = kept > 0 ? "\(kept)" : nil
         versionsButton.accessibilityValue = "\(kept) kept"
@@ -5232,6 +5235,157 @@ final class CanvasViewController: UIViewController {
         savedAt[open] = .distantFuture
         library.deleteRow(id, of: s.id)
         openDocument(next)
+    }
+
+    // MARK: - Unassigned (a Photoshop file's layers in no group)
+
+    /// The menu of Unassigned, beside +: each layer or folder in no group,
+    /// to move into a group, make a group of, or delete; and the step
+    /// that assigns them all at once.
+    private func unassignedMenu() -> [UIMenuElement] {
+        guard let s = currentStack, let items = s.unassigned, !items.isEmpty else { return [] }
+        let groups = s.groups
+        let room = s.groups.count < ColorGroups.limit
+        let entries = items.map { item -> UIMenuElement in
+            let moves = groups.map { g -> UIMenuElement in
+                UIAction(title: g.name, image: Self.swatch(LayerStack.color(of: g))) { [weak self] _ in
+                    self?.assignUnassigned(item.id, to: .group(g.id))
+                }
+            }
+            let make = UIAction(title: "New Color Group", image: UIImage(systemName: "plus.square.on.square"),
+                                attributes: room ? [] : .disabled) { [weak self] _ in
+                self?.assignUnassigned(item.id, to: .newGroup)
+            }
+            let delete = UIAction(title: "Delete…", image: UIImage(systemName: "trash"), attributes: .destructive) {
+                [weak self] _ in self?.confirmDeleteUnassigned(item)
+            }
+            return UIMenu(title: item.name.isEmpty ? "Untitled" : item.name, subtitle: Self.unassignedDetail(item),
+                          image: UIImage(systemName: item.isFolder ? "folder" : "square"),
+                          children: [UIMenu(title: "Move to Group", options: .displayInline, children: moves),
+                                     make, delete])
+        }
+        let all = UIAction(title: "Assign to Groups…", image: UIImage(systemName: "checklist")) { [weak self] _ in
+            self?.showAssigning()
+        }
+        return [UIMenu(title: "In no color group: kept, not shown or printed", options: .displayInline,
+                       children: entries),
+                UIMenu(options: .displayInline, children: [all])]
+    }
+
+    /// "Layer", "Folder · 3 layers".
+    private static func unassignedDetail(_ item: LayerNode) -> String {
+        guard item.isFolder else { return "Layer" }
+        let n = LayerStack.layers(of: item).count
+        return n == 1 ? "Folder · 1 layer" : "Folder · \(n) layers"
+    }
+
+    /// A round swatch of a color, for menus.
+    private static func swatch(_ c: SIMD3<Float>) -> UIImage {
+        let color = UIColor(red: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1)
+        return UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { _ in
+            let ring = UIBezierPath(ovalIn: CGRect(x: 1, y: 1, width: 18, height: 18))
+            color.setFill()
+            ring.fill()
+            UIColor(white: 0.5, alpha: 0.6).setStroke()
+            ring.lineWidth = 1
+            ring.stroke()
+        }.withRenderingMode(.alwaysOriginal)
+    }
+
+    /// Puts an unassigned item in a group, or makes a group of it.
+    private func assignUnassigned(_ id: UUID, to choice: AssignLayersViewController.Choice) {
+        guard var s = currentStack else { return }
+        guard apply(choice, to: id, in: &s) else { return }
+        commitStack(s, relayer: true)
+    }
+
+    /// One item's choice, on a list: false when nothing changed.
+    private func apply(_ choice: AssignLayersViewController.Choice, to id: UUID, in s: inout LayerStack) -> Bool {
+        switch choice {
+        case .none:
+            return false
+        case .group(let g):
+            return s.assign(id, toGroup: g)
+        case .newGroup:
+            let color = ColorGroups.nextColor(after: s.groups.compactMap { $0.color })
+            return s.makeGroup(of: id, color: color)
+        }
+    }
+
+    private func confirmDeleteUnassigned(_ item: LayerNode) {
+        let name = item.name.isEmpty ? "Untitled" : item.name
+        let alert = UIAlertController(title: "Delete \u{201C}\(name)\u{201D}?",
+                                      message: item.isFolder ? "The folder and its layers are deleted." : nil,
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Delete", style: .destructive) { [weak self] _ in
+            guard let self = self, let s = self.currentStack else { return }
+            self.library.deleteUnassigned(item.id, of: s.id)
+            self.refreshLayersButton()
+        })
+        present(alert, animated: true)
+    }
+
+    /// The first time a project from a Photoshop file with hex-named
+    /// groups opens (with anything in no group): the step that assigns
+    /// them. Shown once; what is left stays under Unassigned.
+    private func offerAssigning() {
+        guard currentStack?.assignPending == true else { return }
+        // Once the grid has gone.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self = self, self.currentStack?.assignPending == true, !self.opening,
+                  self.presentedViewController == nil, self.browser?.view.isHidden != false else { return }
+            self.showAssigning()
+        }
+    }
+
+    /// Every unassigned item with a picture of its ink and a choice of
+    /// group; Done applies the choices, Later leaves them all unassigned.
+    private func showAssigning() {
+        guard var s = currentStack, let items = s.unassigned, !items.isEmpty, presentedViewController == nil else {
+            return
+        }
+        if s.assignPending == true {
+            // Shown once, however it is closed.
+            s.assignPending = nil
+            library.writeStack(s)
+        }
+        let groups = s.groups.map { g -> AssignLayersViewController.Group in
+            let c = LayerStack.color(of: g)
+            return .init(id: g.id, name: g.name,
+                         color: UIColor(red: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1))
+        }
+        let rows = items.map { AssignLayersViewController.Item(id: $0.id, name: $0.name.isEmpty ? "Untitled" : $0.name,
+                                                              detail: Self.unassignedDetail($0), folder: $0.isFolder) }
+        let vc = AssignLayersViewController(items: rows, groups: groups,
+                                            room: ColorGroups.limit - s.groups.count)
+        vc.onDone = { [weak self] choices in
+            guard let self = self, var s = self.currentStack else { return }
+            var changed = false
+            for item in rows {
+                if let c = choices[item.id], self.apply(c, to: item.id, in: &s) { changed = true }
+            }
+            if changed { self.commitStack(s, relayer: true) }
+        }
+        let nav = UINavigationController(rootViewController: vc)
+        nav.modalPresentationStyle = .formSheet
+        present(nav, animated: true)
+        // Pictures of each item's ink, as they are read.
+        let w = s.width, h = s.height
+        let k = min(1, 160 / Double(max(w, h, 1)))
+        let tw = max(1, Int(Double(w) * k)), th = max(1, Int(Double(h) * k))
+        let layers = items.map { (id: $0.id, layers: LayerStack.layers(of: $0)) }
+        library.readLayerPictures(layers.flatMap { $0.layers.map(\.id) }) { pictures in
+            var images: [UUID: UIImage] = [:]
+            for item in layers {
+                let shown = item.layers.compactMap { l in pictures[l.id].map { (image: $0, opacity: l.opacity) } }
+                let px = LayerPictures.flatten(shown, width: tw, height: th)
+                if let cg = LayerPictures.image(premultiplied: px, width: tw, height: th) {
+                    images[item.id] = UIImage(cgImage: cg)
+                }
+            }
+            DispatchQueue.main.async { [weak vc] in vc?.setPictures(images) }
+        }
     }
 
     // MARK: - Importing Photoshop files
