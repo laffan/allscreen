@@ -1,6 +1,6 @@
 // ImportedPanel.swift
 //
-// The sidebar's Imported menu: the brushes imported from Procreate
+// The sidebar's menu of imported brushes: those imported from Procreate
 // (ImportedBrushes), and the items that bring in more. The chosen brush's
 // settings tray sits under its button while it is in use, as a tool's sits
 // under its picture.
@@ -56,20 +56,22 @@ final class ImportedPanel: UIView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// The button shows `tip` (nil: just "Imported"), lit while in use.
+    /// The button shows `tip`, named (nil: just the import symbol), lit
+    /// while in use.
     func show(_ tip: BrushTip?, active: Bool, erasing: Bool) {
         current = tip?.id
         self.active = active
         var config = UIButton.Configuration.plain()
-        let name = tip?.name ?? "Imported"
-        config.attributedTitle = AttributedString(name, attributes: AttributeContainer([
-            .font: UIFont.systemFont(ofSize: 10, weight: .medium),
-        ]))
+        if let tip = tip {
+            config.attributedTitle = AttributedString(tip.name, attributes: AttributeContainer([
+                .font: UIFont.systemFont(ofSize: 10, weight: .medium),
+            ]))
+        }
         config.titleLineBreakMode = .byTruncatingTail
         config.titleAlignment = .center
         config.image = tip.flatMap { Self.thumbnail($0.id, store, width: width - 8) }
-            ?? UIImage(systemName: "paintbrush.pointed",
-                       withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium))
+            ?? UIImage(systemName: "square.and.arrow.down",
+                       withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium))
         config.imagePlacement = .top
         config.imagePadding = 3
         config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 3, bottom: 6, trailing: 3)
@@ -79,9 +81,9 @@ final class ImportedPanel: UIView {
         button.backgroundColor = active ? .tintColor : BarView.fill
         button.accessibilityLabel = tip.map { "Imported brush, \($0.name)" + (active && erasing ? ", inverted to erase" : "") }
             ?? "Imported brushes"
-        button.accessibilityHint = "Shows the brushes imported from Procreate, and imports more."
+        button.accessibilityHint = "Shows the imported brushes, and imports more."
         button.accessibilityTraits = active ? [.button, .selected] : .button
-        button.largeContentTitle = name
+        button.largeContentTitle = tip?.name ?? "Imported brushes"
     }
 
     /// The settings tray under the button, its top tucked behind it (take
@@ -118,7 +120,7 @@ final class ImportedPanel: UIView {
             UIAction(title: "Import Brush…", image: UIImage(systemName: "square.and.arrow.down")) { [weak self] _ in
                 self?.onImport?()
             },
-            UIAction(title: "Add Procreate Library…", image: UIImage(systemName: "folder.badge.plus")) { [weak self] _ in
+            UIAction(title: "Add Texture Library…", image: UIImage(systemName: "folder.badge.plus")) { [weak self] _ in
                 self?.onAddLibrary?()
             },
         ]

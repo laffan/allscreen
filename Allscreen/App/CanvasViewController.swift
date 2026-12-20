@@ -5523,7 +5523,7 @@ final class CanvasViewController: UIViewController {
             selectImported(first.id)
             let lacking = tips.contains { ImportedPanel.lacking(ImportedBrushes.shared.entry($0.id)) != nil }
             BriefNote.show((tips.count == 1 ? "Imported “\(first.name)”" : "Imported \(tips.count) brushes")
-                           + (lacking ? "\nSome of Procreate’s images are missing: Imported > Add Procreate Library…" : ""), in: view)
+                           + (lacking ? "\nSome textures are missing: tap the brush, then Add Texture Library…" : ""), in: view)
         }
         if !failed.isEmpty {
             showMessage("Could not import", failed.prefix(4).joined(separator: "\n")

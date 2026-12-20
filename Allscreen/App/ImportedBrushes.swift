@@ -12,7 +12,7 @@
 //   Brushes/<uuid>/thumbnail.png   Procreate's own picture of it
 //   Brushes/order.json             the menu's order
 //   ProcreateLibrary/<folder>/...  Procreate's images, as the user added
-//                                  them (Add Procreate Library...)
+//                                  them (Add Texture Library...)
 //
 // The app holds none of Procreate's images itself: they are its maker's.
 

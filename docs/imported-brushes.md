@@ -14,7 +14,7 @@ bundledShapePath = "Procreate_Library/Platypus_Shape.png"
 bundledGrainPath = "Procreate_Library/Sandpiper_Grain.png"
 ```
 
-**Add Procreate Library…** copies a folder of those images that the user has
+**Add Texture Library…** copies a folder of those images that the user has
 into `Application Support/ProcreateLibrary/`, left out of backups. Brushes
 imported before it find their images then. `.gitignore` ignores
 `ProcreateLibrary/` and `Procreate_Library/`; for the harness, give a path
