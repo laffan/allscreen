@@ -29,6 +29,33 @@ check(abs(r.scaleAmount - 0.35) < 1e-6, "Scale's amount comes back")
 check(r.pivot == g.pivot, "the pivot comes back")
 check(r.tints == g.tints, "the tints come back")
 check(at.style == style, "the whole style comes back")
+// The inverted tool's strokes (flag 16): written and read back, the old
+// eraser (flag 2 alone) still read as the old eraser, and the file's
+// version raised only when an inverted stroke is in it.
+do {
+    func sample(_ x: Float, _ t: Double) -> StylusSample {
+        StylusSample(position: SIMD2(x, 40), force: 0.5, altitude: 1.2, azimuth: SIMD2(0, 1), timestamp: t)
+    }
+    let strokes = StrokeDocument(name: "e", size: SIMD2<Float>(200, 100), scale: 1, surface: 0)
+    let old = RecordedTool(kind: .ink, radius: 8, load: 0.5, water: 0, presence: 0.5, color: SIMD3(0, 0, 0),
+                           seed: 0.3, erase: true)
+    strokes.beginStroke(tool: old, sample: sample(10, 0)); strokes.addSample(sample(40, 0.1)); strokes.endStroke()
+    let plain = strokes.encoded()
+    let version = { (d: Data) -> UInt32 in d.subdata(in: 4..<8).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) } }
+    check(version(plain) < 18, "no inverted stroke: the version older apps read")
+    let inv = RecordedTool(kind: .marker, radius: 9, load: 0.85, water: 0, presence: 0, color: SIMD3(0, 0.3, 0),
+                           seed: 0.4, erase: true, invert: true)
+    strokes.beginStroke(tool: inv, sample: sample(10, 1)); strokes.addSample(sample(60, 1.1)); strokes.endStroke()
+    let data = strokes.encoded()
+    check(version(data) == 18, "an inverted stroke: version 18")
+    let read = try StrokeDocument.decode(data)
+    var tools: [RecordedTool] = []
+    for e in read.events { if case .stroke(let s) = e { tools.append(s.tool) } }
+    check(tools.count == 2 && tools[0].erase && !tools[0].invert, "the old eraser comes back as the old eraser")
+    check(tools.count == 2 && tools[1].erase && tools[1].invert && tools[1].kind == .marker, "the inverted marker comes back inverted")
+    check(!RecordedTool(kind: .pencil, radius: 2, load: 1, water: 0, presence: 0, color: .zero, seed: 0, invert: true).invert,
+          "invert alone (not erasing) is not kept")
+}
 // Tint alone still makes a jittered grid; tints kept while Tint is off.
 var t = PieceGrid(columns: 0...1, rows: 0...0, gap: .zero)
 t.tints = [SIMD3<Float>(0, 0, 1)]

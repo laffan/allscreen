@@ -52,14 +52,16 @@ final class CanvasViewController: UIViewController {
     private static let toolOrder: [ToolKind] = [.pencil, .ink, .marker, .oil]
     /// The brush palette's buttons, one per tool.
     private var paletteButtons: [ToolKind: UIButton] = [:]
-    /// The other end of the current tool, picked with a double tap on the
-    /// Pencil's barrel: the pencil and the ink brush erase, the oil brush
-    /// carries solvent. Choosing a tool goes back to its drawing end.
+    /// The current tool inverted, picked with a double tap on the Pencil's
+    /// barrel: every brush, exactly as it is set, takes marks away instead
+    /// of laying them down (k_invert), whatever kind of mark they are.
+    /// Choosing a tool goes back to drawing with it.
     private var erasing = false
     private var lastPencilTap: TimeInterval = 0
-    private static let eraseSymbols: [ToolKind: String] = [.pencil: "eraser", .ink: "eraser.fill", .oil: "drop.fill"]
-    private static let eraseNames: [ToolKind: String] = [.pencil: "Pencil eraser", .ink: "Brush eraser",
-                                                         .oil: "Solvent"]
+    /// What VoiceOver calls a tool while it is inverted.
+    private static func eraseName(_ kind: ToolKind) -> String {
+        "\(toolNames[kind] ?? "Tool"), inverted to erase"
+    }
     // The selected tool's settings, shown under its icon in the sidebar.
     private let sizeScrub = ScrubControl(title: "Size")
     private let loadScrub = ScrubControl(title: "Load")
@@ -1348,7 +1350,7 @@ final class CanvasViewController: UIViewController {
             guard let b = paletteButtons[kind], let p = prefs[kind] else { continue }
             let pick = ToolArt.pick(kind, width: markWidth(radius: p.radius))
             let on = brushActive && kind == currentTool
-            let flipped = on && erasing && Self.eraseSymbols[kind] != nil
+            let flipped = on && erasing
             items.append((b, ToolArt.name(kind, index: pick.index),
                           artColor,
                           flipped, on, pick.scale, look(kind, p)))
@@ -3375,9 +3377,9 @@ final class CanvasViewController: UIViewController {
                           presence: ink ? InkAmount.presence(p.load) : p.presence, paintDensity: p.paintDensity,
                           color: Self.linear(p.color),
                           soluble: currentTool == .pencil && p.soluble,
-                          erase: erasing && Self.eraseSymbols[currentTool] != nil,
+                          erase: erasing,
                           hardness: currentTool == .pencil ? p.hardness : nil,
-                          chisel: currentTool == .marker && p.chisel)
+                          chisel: currentTool == .marker && p.chisel, invert: erasing)
         renderer?.tool = t
         // The tool's picture follows its size and color.
         refreshToolArt()
@@ -3419,24 +3421,24 @@ final class CanvasViewController: UIViewController {
             if let kind {
                 // The selected tool's picture turns round while its other
                 // end is in use (see refreshToolArt).
-                let reversed = erasing && kind == currentTool && Self.eraseSymbols[kind] != nil
-                b.accessibilityLabel = reversed ? Self.eraseNames[kind] : Self.toolNames[kind]
+                let reversed = erasing && kind == currentTool
+                b.accessibilityLabel = reversed ? Self.eraseName(kind) : Self.toolNames[kind]
                 b.largeContentTitle = b.accessibilityLabel
             }
         }
         refreshToolArt()
     }
 
-    /// The double tap on the Pencil: switch the current tool between its
-    /// drawing end and its eraser (or solvent). Taps while drawing, in the
-    /// move tool or with a tool that has no other end are ignored, as is
-    /// the double tap when the system setting says to ignore it.
+    /// The double tap on the Pencil: inverts the current brush, so the same
+    /// brush with the same settings erases, and back. Taps in the move tool
+    /// (or any mode that isn't a brush) are ignored, as is the double tap
+    /// when the system setting says to ignore it.
     fileprivate func pencilDoubleTapped() {
         let now = ProcessInfo.processInfo.systemUptime
         guard now - lastPencilTap > 0.2 else { return }   // one tap, reported twice
         lastPencilTap = now
         guard UIPencilInteraction.preferredTapAction != .ignore,
-              brushActive, Self.eraseSymbols[currentTool] != nil else { return }
+              brushActive else { return }
         erasing.toggle()
         updateToolPalette()
         pushTool()

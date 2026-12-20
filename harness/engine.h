@@ -72,6 +72,8 @@ struct Engine {
     void brushDab(const CarnetDab& d, int mode, double now = 0);    // k_oilBrush + k_oilCanvas (oil, ink or sponge)
     void oilDab(const CarnetDab& d, double now = 0) { brushDab(d, CARNET_EXCHANGE_OIL, now); }
     void solventDab(const CarnetDab& d);                             // k_solvent
+    // k_invert: the tool as U.tool has it, inverted, over every kind of mark.
+    void invert(const std::vector<CarnetDab>& dabs);
     // inkOnly: CARNET_DRY_INK_ONLY (wet paint stays wet).
     void dryAll(bool inkOnly = false);
     void composite(std::vector<uint8_t>& rgb) const;

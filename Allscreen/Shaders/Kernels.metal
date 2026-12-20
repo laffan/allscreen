@@ -221,6 +221,52 @@ kernel void k_marker(constant CarnetUniforms& U                [[buffer(BUF_UNIF
 }
 
 // ---------------------------------------------------------------------------
+// The inverted tool (a double tap on the Pencil's barrel): one threadgroup
+// per touched tile, as k_pencil. The tool's own footprint over the tile's
+// dabs gives the share of the marks left (carnet::invertKeep), and every
+// kind of mark is thinned by it (carnet::invertTake).
+// ---------------------------------------------------------------------------
+kernel void k_invert(constant CarnetUniforms& U                [[buffer(BUF_UNIFORMS)]],
+                     device const CarnetDab* dabs               [[buffer(BUF_DABS)]],
+                     device const uint2* bins                  [[buffer(BUF_TILES)]],
+                     texture2d<float, access::read> paper      [[texture(TEX_PAPER)]],
+                     texture2d<float, access::read_write> base  [[texture(TEX_BASE)]],
+                     texture2d<float, access::read_write> surf  [[texture(TEX_SURF)]],
+                     texture2d<float, access::read_write> oil   [[texture(TEX_OIL)]],
+                     texture2d<float, access::read_write> stain [[texture(TEX_STAIN)]],
+                     texture2d<float, access::read_write> ink   [[texture(TEX_INK)]],
+                     uint2 tg [[threadgroup_position_in_grid]],
+                     uint2 tid [[thread_position_in_threadgroup]])
+{
+    uint2 bin = bins[tg.x];
+    int2 p = tilePixel(bin.x, tid);
+    if (!insideCanvas(p, U)) return;
+    uint2 c = carnet::toU2(p);
+    float2 x = carnet::toF2(p) + 0.5f;
+
+    float4 bs = base.read(c);
+    float4 sf = surf.read(c);
+    float4 ol = oil.read(c);
+    float4 st = stain.read(c);
+    float4 wet = ink.read(c);
+    if (!carnet::invertHasMarks(bs, sf, ol, st, wet)) return;
+    float paperH = paper.read(c).x;
+    float cover = carnet::paintCoverAt(sf, ol);
+    float paint = max(ol.w, 0.0f) + max(sf.z, 0.0f);
+    float keep = 1.0f;
+    for (uint mask = bin.y; mask != 0; mask &= mask - 1u) {
+        keep *= carnet::invertKeep(x, dabs[ctz(mask)], U.tool, U.surface, paperH, sf.y, cover, paint);
+    }
+    if (keep >= 1.0f) return;
+    carnet::InvertOut o = carnet::invertTake(keep, bs, sf, ol, st, wet);
+    base.write(o.base, c);
+    surf.write(o.surf, c);
+    oil.write(o.oil, c);
+    if (st.x + st.y + st.z + st.w > 0.0f) stain.write(carnet::halfDither(o.stain, ditherSeed(p, U) + 7U), c);
+    if (wet.w > 0.0f || wet.x + wet.y + wet.z > 0.0f) ink.write(carnet::halfDither(o.ink, ditherSeed(p, U)), c);
+}
+
+// ---------------------------------------------------------------------------
 // Ink brush: accumulate each tile's dabs in stroke order into the
 // current wet film, including film laid by previous dabs in this batch.
 // ---------------------------------------------------------------------------

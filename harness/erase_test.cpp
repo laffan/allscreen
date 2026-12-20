@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <string>
 
 namespace {
@@ -204,6 +205,144 @@ void oil(const std::string& dir)
     check(dry1.sd > .08 && wet1.sd > .08, "it lifts unevenly");
 }
 
+// A vertical stroke down x from y0 to y1 (the inverted tools' test strokes).
+template <class P>
+std::vector<CarnetDab> vline(float x, float y0, float y1, float step, P pressure, float seed)
+{
+    std::vector<CarnetDab> dabs;
+    float travel = 0;
+    for (float y = y0; y <= y1; y += step) {
+        auto d = contact(x, y, pressure((y - y0) / std::max(y1 - y0, 1.0f)));
+        d.dir = {0, 1};
+        d.ds = travel > 0 ? step : 0;
+        d.dt = step / 300.0f;
+        d.speed = 300;
+        d.travel = travel;
+        d.seed = seed;
+        travel += step;
+        dabs.push_back(d);
+    }
+    return dabs;
+}
+
+// The inverted tools (a double tap on the Pencil's barrel): every tool, as
+// it is set, across bands of every kind of mark: graphite, dried ink,
+// marker ink, dried paint and wet paint. Each should take each.
+void inverted(const std::string& dir)
+{
+    Engine e;
+    e.init(360, 210, CARNET_SURFACE_WATERCOLOR, 264.0f / 25.4f);
+    auto& T = e.U.tool;
+    // Graphite.
+    T = CarnetToolParams{};
+    T.kind = CARNET_TOOL_PENCIL; T.radius = 5; T.load = 1; T.hardness = 0.3f;
+    for (int y = 16; y <= 40; y += 4) e.pencil(line(8, 352, float(y), 2.6f, [](float) { return .8f; }));
+    // Dried ink.
+    T = CarnetToolParams{};
+    T.kind = CARNET_TOOL_INK; T.radius = 10; T.load = .9f; T.presence = .5f;
+    T.color = carnet::f4(.004f, .004f, .005f, 1);
+    for (int y = 56; y <= 72; y += 8) { e.beginInkStroke(0); e.inkDeposit(line(8, 352, float(y), 4, [](float) { return .9f; })); }
+    e.dryAll(true);
+    // Marker ink.
+    T = CarnetToolParams{};
+    T.kind = CARNET_TOOL_MARKER; T.radius = 9; T.load = .85f; T.color = carnet::f4(.02f, .25f, .05f, 1);
+    e.marker(line(8, 352, 96, 2, [](float) { return .8f; }));
+    e.marker(line(8, 352, 108, 2, [](float) { return .8f; }));
+    // Dried paint, then wet paint.
+    T = CarnetToolParams{};
+    T.kind = CARNET_TOOL_OIL; T.radius = 12; T.load = 1; T.bristles = 30; T.paintDensity = .5f;
+    auto paint = [&](float y, float4 colour) {
+        T.color = colour;
+        auto stroke = line(8, 352, y, 1.2f, [](float) { return .9f; }, .37f + y * .001f);
+        e.oilBrushLoad(stroke[0], 1);
+        for (auto& d : stroke) e.oilDab(d);
+    };
+    for (float y : {130.0f, 142.0f}) paint(y, carnet::f4(.04f, .12f, .55f, 1));
+    e.dryAll();
+    for (float y : {176.0f, 188.0f}) paint(y, carnet::f4(.65f, .08f, .04f, 1));
+    save(e, dir, "inverted_before");
+
+    auto graphite = [&](int x, int y) { return double(e.surf.read(x, y).x); };
+    auto stained = [&](int x, int y) { float4 s = e.stain.read(x, y); return double(s.x + s.y + s.z); };
+    auto covered = [&](int x, int y) {
+        float4 b = e.base.read(x, y), o = e.oil.read(x, y);
+        return double((1.0f - b.w) + carnet::oilCoverage(o.w) * b.w);
+    };
+    struct Band { const char* name; int y0, y1; std::function<double(int, int)> value; };
+    std::vector<Band> bands = {
+        {"graphite", 22, 34, graphite}, {"dried ink", 58, 70, stained}, {"marker ink", 98, 106, stained},
+        {"dried paint", 132, 140, covered}, {"wet paint", 178, 186, covered},
+    };
+    struct Tool { const char* name; int kind; float x; float limit; };
+    std::vector<Tool> tools = {
+        {"pencil", CARNET_TOOL_PENCIL, 40, .5f}, {"ink brush", CARNET_TOOL_INK, 105, .4f},
+        {"marker", CARNET_TOOL_MARKER, 170, .25f}, {"oil brush", CARNET_TOOL_OIL, 235, .5f},
+        {"sponge", CARNET_TOOL_SPONGE, 305, .6f},
+    };
+    std::vector<std::vector<double>> before;
+    for (const Tool& t : tools) {
+        std::vector<double> row;
+        for (const Band& b : bands) row.push_back(stats(e, int(t.x) - 2, int(t.x) + 3, b.y0, b.y1, b.value).mean);
+        before.push_back(row);
+    }
+    std::vector<double> away0;
+    for (const Band& b : bands) away0.push_back(stats(e, 136, 142, b.y0, b.y1, b.value).mean);
+
+    for (const Tool& t : tools) {
+        T = CarnetToolParams{};
+        T.kind = t.kind; T.load = 1; T.erase = 1;
+        T.radius = t.kind == CARNET_TOOL_PENCIL ? 5 : t.kind == CARNET_TOOL_SPONGE ? 14 : 10;
+        T.hardness = t.kind == CARNET_TOOL_PENCIL ? .3f : 0;
+        T.presence = t.kind == CARNET_TOOL_INK ? .5f : 0;
+        T.bristles = 30; T.paintDensity = .5f;
+        if (t.kind == CARNET_TOOL_MARKER) T.load = .85f;
+        e.invert(vline(t.x, 6, 204, t.kind == CARNET_TOOL_PENCIL ? 2.6f : 2.0f, [](float) { return .85f; }, .61f));
+    }
+    save(e, dir, "inverted_after");
+    for (size_t i = 0; i < tools.size(); ++i) {
+        const Tool& t = tools[i];
+        std::printf("inverted %-9s:", t.name);
+        bool all = true;
+        for (size_t j = 0; j < bands.size(); ++j) {
+            double now = stats(e, int(t.x) - 2, int(t.x) + 3, bands[j].y0, bands[j].y1, bands[j].value).mean;
+            double share = now / std::max(before[i][j], 1e-9);
+            std::printf(" %s %.2f", bands[j].name, share);
+            if (before[i][j] <= 0 || share > t.limit) all = false;
+        }
+        std::printf("\n");
+        std::string what = std::string("the inverted ") + t.name + " takes every kind of mark";
+        check(all, what.c_str());
+    }
+    bool still = true;
+    for (size_t j = 0; j < bands.size(); ++j)
+        still = still && std::abs(stats(e, 136, 142, bands[j].y0, bands[j].y1, bands[j].value).mean - away0[j]) < 1e-6;
+    check(still, "the inverted tools leave the marks beside their strokes alone");
+    // The paper's dents stay where graphite was taken.
+    double dents = stats(e, 38, 43, 22, 34, [&](int x, int y) { return double(e.surf.read(x, y).y); }).mean;
+    check(dents > 0, "the dents stay");
+
+    // Batching: the same marker stroke in one batch or two leaves the same.
+    Engine a, b;
+    for (Engine* g : {&a, &b}) {
+        g->init(120, 60, CARNET_SURFACE_WATERCOLOR, 264.0f / 25.4f);
+        g->U.tool.kind = CARNET_TOOL_OIL; g->U.tool.radius = 12; g->U.tool.load = 1; g->U.tool.bristles = 30;
+        g->U.tool.color = carnet::f4(.65f, .08f, .04f, 1);
+        auto stroke = line(8, 112, 30, 1.2f, [](float) { return .9f; }, .4f);
+        g->oilBrushLoad(stroke[0], 1);
+        for (auto& d : stroke) g->oilDab(d);
+        g->U.tool = CarnetToolParams{};
+        g->U.tool.kind = CARNET_TOOL_MARKER; g->U.tool.radius = 9; g->U.tool.load = .85f; g->U.tool.erase = 1;
+    }
+    auto cross = vline(60, 4, 56, 2, [](float) { return .8f; }, .5f);
+    a.invert(cross);
+    b.invert(std::vector<CarnetDab>(cross.begin(), cross.begin() + 11));
+    b.invert(std::vector<CarnetDab>(cross.begin() + 11, cross.end()));
+    double diff = 0;
+    for (int y = 0; y < 60; ++y)
+        for (int x = 0; x < 120; ++x) diff = std::max(diff, double(std::abs(a.oil.read(x, y).w - b.oil.read(x, y).w)));
+    check(diff < 1e-5, "batched in one or two, the same paint is left");
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -212,6 +351,7 @@ int main(int argc, char** argv)
     pencil(dir);
     ink(dir);
     oil(dir);
+    inverted(dir);
     if (failures) std::printf("%d failed\n", failures);
     return failures ? 1 : 0;
 }

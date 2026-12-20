@@ -135,11 +135,23 @@ Every stroke starts with a clean brush loaded with the current color (as Fresco'
 
 ### The other end: double tap on the Pencil
 
-A double tap on the Apple Pencil's barrel (2nd generation and Pro) turns the current tool around, and a second double tap turns it back. Choosing a tool returns it to its drawing end. The tool's picture in the sidebar turns round, its other end out, while that end is in use. The sponge and the move tool have no other end, and the double tap does nothing when the Pencil settings say to ignore it. Strokes made with the other end are recorded as such (file version 3), so redraws and undo reproduce them.
+A double tap on the Apple Pencil's barrel (2nd generation and Pro) inverts the current brush: the same brush, exactly as it is set (size, pressure, grade, load or Age, presence, density, nib, sponge face), takes marks away instead of laying them down, and a second double tap turns it back. Every brush has this end, and every inverted brush takes every kind of mark alike: graphite and coloured lead, wet and dried ink, marker ink, wet and dried paint (and what was baked under paint). The paper and the dents pressed into it stay. Choosing a tool returns it to drawing. The tool's picture in the sidebar turns round while it is inverted, and VoiceOver calls it "…, inverted to erase". The move tool has no other end, and the double tap does nothing when the Pencil settings say to ignore it.
 
-- **Pencil → eraser** (`pencilErase()`, in `k_pencil`): the same size and the same contact as laying graphite (`pencilDab()`), so it erases in the lead's own grain. It takes from the tops of the tooth first and reaches less into the hollows, so heavy shading leaves a grey ghost in the paper's texture; pressing harder takes more, and burnished marks resist. Only graphite and colored lead are taken; the dents stay.
-- **Ink brush → brush eraser** (`inkEraseKeep()`, in `k_inkDeposit`): a brush of the current size with the ink brush's pressure law, a fine point at a light touch and its full belly pressed down, that takes dried and wet ink under it. Its hairs mark the edge of what it clears (with the presence setting). Wet ink around a cleared path flows back into it as the wash runs.
-- **Oil → solvent** (`solventWork()` and `solventLift()`, in `k_solvent`): the brush trades nothing; it softens and lifts paint, but not cleanly. It bites on the tops of the tooth and along the bristles (`oilContact()`), the solvent pools in blotches (half of them fixed in the paint, so a second pass leaves some of the same patches), wet paint comes away fast (`SOLVENT_WET`) leaving a thin glaze of its color (`SOLVENT_GLAZE`), and dried paint gives way more slowly (`SOLVENT_DRY`), with its relief.
+The inverted brush runs through one kernel, `k_invert` in `Kernels.metal` (`Engine::invert` in the harness). Each dab gives the share of the marks it leaves at a pixel from the brush's own footprint (`invertKeep()` in `CarnetCore.h`), and the shares multiply, so batching doesn't change the result; `invertTake()` then thins every layer by that share:
+
+- **Pencil**: the lead's own contact (`pencilDab()`), as the old pencil eraser had it: it takes from the tops of the tooth first, so heavy marks leave a ghost in the paper's texture; harder pressure takes more, burnished marks resist.
+- **Ink brush**: the brush's nib and hairs (`inkEraseKeep()`): a fine point at a light touch, its full belly pressed down. Wet ink around a cleared path flows back into it as the wash runs.
+- **Marker**: the felt's print (`markerCover()`), with its streaks and frayed ends: each sweep of the nib takes by its cover and how far it moved; a first touch takes a whole dot.
+- **Oil brush**: the filbert's bristles (`oilContact()`), biting first on the tops of the tooth at a light touch.
+- **Sponge**: its face, holes and outline (`spongeContact()`).
+
+![Before and after: bands of graphite, dried ink, marker ink, dried paint and wet paint (left); then, left to right, the inverted pencil, ink brush, marker, oil brush and sponge drawn down across all of them (right)](harness/inverted.png)
+
+Wet paint is thick and soft, so it comes away faster than the rest (the share to the fourth power). Strokes made inverted are recorded with flag 16 of the tool (file version 18), so redraws and undo reproduce them. Strokes recorded with the older erasers (flag 2 alone) still redraw as they were made:
+
+- **Old pencil eraser** (`pencilErase()`, in `k_pencil`): the same size and the same contact as laying graphite (`pencilDab()`), so it erases in the lead's own grain. It takes from the tops of the tooth first and reaches less into the hollows, so heavy shading leaves a grey ghost in the paper's texture; pressing harder takes more, and burnished marks resist. Only graphite and colored lead are taken; the dents stay.
+- **Old brush eraser** (`inkEraseKeep()`, in `k_inkDeposit`): a brush of the current size with the ink brush's pressure law, a fine point at a light touch and its full belly pressed down, that takes dried and wet ink under it. Its hairs mark the edge of what it clears (with the presence setting). Wet ink around a cleared path flows back into it as the wash runs.
+- **Old solvent on the oil brush** (`solventWork()` and `solventLift()`, in `k_solvent`): the brush trades nothing; it softens and lifts paint, but not cleanly. It bites on the tops of the tooth and along the bristles (`oilContact()`), the solvent pools in blotches (half of them fixed in the paint, so a second pass leaves some of the same patches), wet paint comes away fast (`SOLVENT_WET`) leaving a thin glaze of its color (`SOLVENT_GLAZE`), and dried paint gives way more slowly (`SOLVENT_DRY`), with its relief.
 
 ![Before and after: the pencil eraser across shading (left), the brush eraser across dried ink with its pressure rising and across wet ink, then 2 s later (middle), solvent across dried blue and wet red paint (right)](harness/erasers.png)
 
@@ -261,7 +273,7 @@ Runs the same physics on the CPU on Linux or macOS with clang. `StrokeEngine.swi
 ```sh
 cd harness
 make check                         # mock-compile Kernels.metal
-make test                          # a placed piece's style read back, stroke scheduling, physical swatches, conservation, the erasers, cutting and placing
+make test                          # a placed piece's style read back, stroke scheduling, physical swatches, conservation, the erasers (the inverted brushes on every kind of mark too), cutting and placing
 make run SWIFTC=/path/to/swiftc    # render all scenarios × surfaces → build/out/*.png
 SWIFTC=/path/to/swiftc swiftstubs/typecheck.sh
 make stamp                         # stamp prints on each paper → build/out/stamp_s*.png

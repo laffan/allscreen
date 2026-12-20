@@ -41,9 +41,13 @@ struct ToolState {
     /// Pencil: its grade (0 = 8B ... 1 = 6H); nil draws as the pencil did
     /// before grades (strokes older versions recorded).
     var hardness: Float? = PencilGrade.defaultHardness
-    /// The other end of the tool (a double tap on the Pencil's barrel): the
-    /// pencil and ink brush erase, the oil brush carries solvent.
+    /// The other end of the tool (a double tap on the Pencil's barrel). With
+    /// `invert` (every stroke made now), the tool as it is set takes away
+    /// every kind of mark (k_invert); without (strokes older versions
+    /// recorded), the pencil and ink brush erase their own marks and the
+    /// oil brush carries solvent.
     var erase = false
+    var invert = false
     /// Sponge: a pattern to keep (the seed of the stroke it came from);
     /// nil gives every press a new one.
     var keptSeed: Float?
@@ -81,12 +85,17 @@ struct ToolState {
     /// Liquid the brush holds (ink: stock ink or clear water), which sets
     /// how fast a stroke runs dry.
     var strokeLoad: Float {
-        if erases { return 1 }
+        // (Inverted, the tool runs down as it does drawing.)
+        if erases && !invert { return 1 }
         return kind == .ink ? max(load, water) : load
     }
 
-    /// Erasing (pencil, ink) or lifting with solvent (oil).
-    var erases: Bool { erase && kind != .sponge }
+    /// Erasing (pencil, ink) or lifting with solvent (oil); or, inverted,
+    /// any tool taking away.
+    var erases: Bool { erase && (invert || kind != .sponge) }
+
+    /// The inverted tool: its own footprint takes every kind of mark.
+    var inverts: Bool { erase && invert }
 
     /// A graded pencil's hardness for its dabs' reach (CanvasTiles.contact);
     /// nil for the pencil before grades and the eraser end.
@@ -101,13 +110,13 @@ struct ToolState {
         RecordedTool(kind: kind, radius: radius, load: load, water: water, presence: presence,
                      paintDensity: paintDensity, color: color, seed: seed, shape: shape,
                      soluble: kind == .pencil && soluble, erase: erases,
-                     hardness: kind == .pencil ? hardness : nil, chisel: kind == .marker && chisel)
+                     hardness: kind == .pencil ? hardness : nil, chisel: kind == .marker && chisel, invert: inverts)
     }
 
     init(kind: ToolKind, radius: Float, load: Float, water: Float = 0, presence: Float = 0.5,
          paintDensity: Float = 0.5, color: SIMD3<Float>, resScale: Float = 1, density: Float = 1,
          seed: Float = 0.5, shape: Float = 0, soluble: Bool = false, erase: Bool = false,
-         hardness: Float? = PencilGrade.defaultHardness, chisel: Bool = false) {
+         hardness: Float? = PencilGrade.defaultHardness, chisel: Bool = false, invert: Bool = false) {
         self.kind = kind
         self.radius = radius
         self.load = load
@@ -121,6 +130,7 @@ struct ToolState {
         self.shape = shape
         self.soluble = soluble
         self.erase = erase
+        self.invert = invert
         self.hardness = hardness
         self.chisel = chisel
     }
@@ -128,7 +138,8 @@ struct ToolState {
     init(_ r: RecordedTool, for doc: StrokeDocument) {
         self.init(kind: r.kind, radius: r.radius, load: r.load, water: r.water, presence: r.presence,
                   paintDensity: r.paintDensity, color: r.color, resScale: doc.scale, density: doc.density, seed: r.seed,
-                  shape: r.shape, soluble: r.soluble, erase: r.erase, hardness: r.hardness, chisel: r.chisel)
+                  shape: r.shape, soluble: r.soluble, erase: r.erase, hardness: r.hardness, chisel: r.chisel,
+                  invert: r.invert)
     }
 }
 
@@ -713,7 +724,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                      "k_inkFine", "k_inkCopy", "k_inkCoarse", "k_coarseCopy", "k_oilBrushLoad",
                      "k_oilBrush", "k_oilCanvas", "k_solvent", "k_dryAll", "k_composite", "k_shiftLayer",
                      "k_liftPiece", "k_pieceFromImage", "k_placePiece", "k_tear", "k_pieceRaster", "k_stamp",
-                     "k_marker", "k_inkTake"]
+                     "k_marker", "k_invert", "k_inkTake"]
         for n in names {
             guard let f = lib.makeFunction(name: n) else {
                 throw NSError(domain: "Allscreen", code: 2,
@@ -4356,9 +4367,14 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         guard !seg.dabs.isEmpty else { return }
 
+        if t.inverts {
+            // The inverted tool takes every kind of mark in place.
+            encodeDabTiles(seg, enc: enc, now: now)
+            return
+        }
         if t.erases {
-            // The eraser ends trade nothing with a brush: the pencil and ink
-            // kernels take away in place, the solvent lifts paint.
+            // The old eraser ends trade nothing with a brush: the pencil and
+            // ink kernels take away in place, the solvent lifts paint.
             if t.kind == .oil {
                 encodeSolvent(seg.dabs, tool: t, enc: enc)
             } else {
@@ -4496,12 +4512,20 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     private func encodeDabTiles(_ seg: Segment, enc: MTLComputeCommandEncoder, now: Double) {
         let t = seg.tool
-        // The sponge works on the ink layer through the same kernel.
-        let isInk = t.kind == .ink || t.kind == .sponge
-        let isMarker = t.kind == .marker
+        // The sponge works on the ink layer through the same kernel; the
+        // inverted tool on every layer of marks (and wet ink may run back).
+        let inverts = t.inverts
+        let isInk = t.kind == .ink || t.kind == .sponge || inverts
+        let isMarker = t.kind == .marker && !inverts
         setUniforms(enc, uniforms(tool: t))
         enc.setTexture(paper, index: Int(TEX_PAPER))
-        if isMarker {
+        if inverts {
+            enc.setTexture(base, index: Int(TEX_BASE))
+            enc.setTexture(surf, index: Int(TEX_SURF))
+            enc.setTexture(oil, index: Int(TEX_OIL))
+            enc.setTexture(stain, index: Int(TEX_STAIN))
+            enc.setTexture(ink, index: Int(TEX_INK))
+        } else if isMarker {
             enc.setTexture(stain, index: Int(TEX_STAIN))
         } else if isInk {
             enc.setTexture(ink, index: Int(TEX_INK))
@@ -4540,7 +4564,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             guard !bins.isEmpty else { continue }
             upload(dabs, to: enc, index: Int(BUF_DABS))
             upload(bins, to: enc, index: Int(BUF_TILES))
-            dispatchTiles(enc, isMarker ? "k_marker" : isInk ? "k_inkDeposit" : "k_pencil", count: bins.count)
+            dispatchTiles(enc, inverts ? "k_invert" : isMarker ? "k_marker" : isInk ? "k_inkDeposit" : "k_pencil",
+                          count: bins.count)
         }
     }
 

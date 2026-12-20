@@ -2657,6 +2657,109 @@ SPL_INLINE float paintCoverAt(float4 surf, float4 oil)
     return saturate((oil.w + surf.z) * 4.0f);
 }
 
+// ---------------------------------------------------------------------------
+// The inverted tool (a double tap on the Pencil's barrel): the tool as it
+// is set, its size, pressure, grain, hairs, bristles, nib or sponge face,
+// takes away instead of laying down. Where it bears it takes every kind of
+// mark alike: graphite and coloured lead, wet and dried ink and marker ink,
+// wet paint and dried paint (with what was baked under it). The paper and
+// the dents pressed into it stay. Each dab gives the share of what is
+// there that it leaves (`keep`, 0..1); the shares multiply, so the result
+// does not depend on how the dabs are batched.
+// ---------------------------------------------------------------------------
+
+SPL_CONSTANT float INVERT_MARKER = 6.0f;   // marks taken per nib's breadth of travel at full cover
+SPL_CONSTANT float INVERT_OIL    = 3.0f;   // per unit of bristle contact and travel
+SPL_CONSTANT float INVERT_SPONGE = 3.5f;   // per unit of face contact and travel
+
+// Share left at canvas point x by one dab of the inverted tool. `paperH`
+// is the paper's height there, `burnish` the pencil's dents, `cover` how
+// much paint fills the tooth (paintCoverAt) and `paint` its volume (wet
+// plus dried).
+SPL_INLINE float invertKeep(float2 x, CarnetDab d, CarnetToolParams T, CarnetSurfaceParams S,
+                            float paperH, float burnish, float cover, float paint)
+{
+    float p = saturate(d.pressure);
+    if (T.kind == CARNET_TOOL_PENCIL) {
+        // The lead's own contact, as the pencil eraser (pencilErase).
+        PencilOut o = pencilDab(x, d, T, paperH, burnish, cover, S);
+        if (o.k <= 0.0f) return 1.0f;
+        float reach = 0.30f + 0.70f * smoothstep(0.30f, 0.62f, paperH);
+        return exp(-PENCIL_ERASE * o.k * reach * (1.0f - 0.5f * saturate(burnish)));
+    }
+    if (T.kind == CARNET_TOOL_INK) {
+        // The ink brush's nib and hairs, as the brush eraser.
+        return inkEraseKeep(x, d, T, S);
+    }
+    if (T.kind == CARNET_TOOL_MARKER) {
+        // The felt's print, streaks and frayed ends: each sweep of the nib
+        // takes by its cover and how far it moved, a first touch as a
+        // whole sweep (a dot), a nib held still a little more each moment.
+        float c = markerCover(x, d, T, S.resScale);
+        if (c <= 0.0f) return 1.0f;
+        float2 h = markerHalf(T.radius, d.pressure);
+        float travel = d.ds > 0.0f ? min(d.ds / (2.0f * h.y), 1.0f) : (d.travel <= 0.0f ? 1.0f : 0.0f);
+        float dwell = 4.0f * max(d.dt, 0.0f);
+        return exp(-INVERT_MARKER * c * (travel + dwell));
+    }
+    if (T.kind == CARNET_TOOL_OIL) {
+        // The filbert's bristles, biting first on the tops of the tooth at
+        // a light touch, as the brush paints (oilContact, a brush half full).
+        float R = max(T.radius, 1.0f);
+        float2 uv = oilLocal(x, d, R);
+        if (abs(uv.x) >= 1.0f || abs(uv.y) >= 1.0f) return 1.0f;
+        float k = oilContact(uv, d, T, paperH, paint, 0.5f, S);
+        if (k <= 0.0f) return 1.0f;
+        float travel = min(d.ds / (R * oilFootprint(p)), 1.0f);
+        float dwell = 1.5f * max(d.dt, 0.0f);
+        return exp(-INVERT_OIL * k * (0.35f + 0.65f * p) * (travel + dwell));
+    }
+    // The sponge: its face, holes and outline, as it bears.
+    float k = spongeContact(x, d, T, S);
+    if (k <= 0.0f) return 1.0f;
+    float travel = min(d.ds / max(inkSpongeRadius(p, T), 1.0f), 1.0f);
+    float dwell = 2.0f * max(d.dt, 0.0f);
+    return exp(-INVERT_SPONGE * k * (travel + dwell));
+}
+
+struct InvertOut {
+    float4 base;
+    float4 surf;
+    float4 oil;
+    float4 stain;
+    float4 ink;
+};
+
+// Every mark at a pixel, `keep` of it left: graphite (surf.x), dried paint
+// (its height, surf.z, and what the base holds over the paper), wet paint
+// (oil.w), the stain (dried and marker ink) and wet ink with its water.
+// Wet paint is soft and thick (its cover hardly changes until little is
+// left), so it comes away faster: keep to the fourth power, as the solvent
+// lifts wet paint several times faster than dried. The dents (surf.y), the
+// paint's relief setting (surf.w) and the lead's and wet paint's colours
+// stay, so what is left looks as it did, thinner.
+SPL_CONSTANT float INVERT_WET_PAINT = 4.0f;
+
+SPL_INLINE InvertOut invertTake(float keep, float4 base, float4 surf, float4 oil, float4 stain, float4 ink)
+{
+    InvertOut o;
+    float k = saturate(keep);
+    float take = 1.0f - k;
+    o.base = f4(lerp(base.xyz, float3(1.0f), take), base.w + (1.0f - base.w) * take);
+    o.surf = f4(max(surf.x, 0.0f) * k, surf.y, max(surf.z, 0.0f) * k, surf.w);
+    o.oil = f4(oil.xyz, max(oil.w, 0.0f) * pow(k, INVERT_WET_PAINT));
+    o.stain = stain * k;
+    o.ink = ink * k;
+    return o;
+}
+
+// Whether a pixel holds anything the inverted tool could take.
+SPL_INLINE bool invertHasMarks(float4 base, float4 surf, float4 oil, float4 stain, float4 ink)
+{
+    return surf.x > 0.0f || surf.z > 0.0f || oil.w > 0.0f || base.w < 1.0f
+        || stain.x + stain.y + stain.z + stain.w > 0.0f || ink.w > 0.0f || ink.x + ink.y + ink.z > 0.0f;
+}
+
 // Initial paint on a freshly loaded brush texel (uv in -1..1 brush space).
 SPL_INLINE float4 oilBrushLoadTexel(float2 uv, CarnetToolParams T, float seed)
 {

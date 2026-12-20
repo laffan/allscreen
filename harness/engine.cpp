@@ -697,6 +697,52 @@ static float4 sampleBrushInk(const Tex4& brush, float2 uv)
 }
 
 // k_oilBrush followed by k_oilCanvas, then swap brush buffers.
+// k_invert
+void Engine::invert(const std::vector<CarnetDab>& dabs)
+{
+    if (dabs.empty()) return;
+    // As CanvasTiles.contact for each kind's reach.
+    float R = U.tool.radius, reach;
+    switch (U.tool.kind) {
+    case CARNET_TOOL_PENCIL: reach = R * 5.05f + 2.0f; break;
+    case CARNET_TOOL_INK: reach = R * 1.5f + 2.0f; break;
+    case CARNET_TOOL_OIL: reach = R * 1.42f + 3.0f; break;
+    case CARNET_TOOL_MARKER: {
+        float maxDs = 0.0f, maxHeld = 0.0f;
+        for (const CarnetDab& d : dabs) { maxDs = std::max(maxDs, d.ds); maxHeld = std::max(maxHeld, d.pad1); }
+        reach = std::max(R, 0.6f) * (1.25f + 0.35f * std::sqrt(std::min(maxHeld, MARKER_BLEED_TIME))) * 1.15f + maxDs + 3.0f;
+        break;
+    }
+    default: reach = R + 2.0f; break;
+    }
+    Rect r = dabRect(dabs, reach);
+    #pragma omp parallel for schedule(dynamic, 4)
+    for (int y = r.y0; y < r.y1; ++y) {
+        for (int xx = r.x0; xx < r.x1; ++xx) {
+            float4 bs = base.read(xx, y), sf = surf.read(xx, y), ol = oil.read(xx, y);
+            float4 st = stain.read(xx, y), w4 = ink.read(xx, y);
+            if (!invertHasMarks(bs, sf, ol, st, w4)) continue;
+            float2 x = f2(float(xx) + 0.5f, float(y) + 0.5f);
+            float paperH = paper.read(xx, y).x;
+            float cover = paintCoverAt(sf, ol);
+            float paint = std::max(ol.w, 0.0f) + std::max(sf.z, 0.0f);
+            float keep = 1.0f;
+            for (const CarnetDab& d : dabs) {
+                float2 rel = x - d.pos;
+                if (dot(rel, rel) > reach * reach) continue;
+                keep *= invertKeep(x, d, U.tool, U.surface, paperH, sf.y, cover, paint);
+            }
+            if (keep >= 1.0f) continue;
+            InvertOut o = invertTake(keep, bs, sf, ol, st, w4);
+            base.write(toHalf(o.base), xx, y);
+            surf.write(toHalf(o.surf), xx, y);
+            oil.write(o.oil, xx, y);
+            if (st.x + st.y + st.z + st.w > 0.0f) stain.write(store16(o.stain, xx, y, 7), xx, y);
+            if (w4.w > 0.0f || w4.x + w4.y + w4.z > 0.0f) ink.write(store16(o.ink, xx, y, 0), xx, y);
+        }
+    }
+}
+
 // k_solvent
 void Engine::solventDab(const CarnetDab& dab)
 {
