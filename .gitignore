@@ -10,3 +10,7 @@ harness/build/
 # macOS
 .DS_Store
 __pycache__/
+
+# Procreate library images (not ours to redistribute; see docs/imported-brushes.md)
+ProcreateLibrary/
+Procreate_Library/
