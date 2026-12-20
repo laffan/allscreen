@@ -258,6 +258,53 @@ static void flat_only(void) {
     free(d.composite);
 }
 
+/// Reading with options: the progress rises to 1, and the merged image is
+/// skipped only when asked and when the file has layers.
+typedef struct { int calls; double last; int rising; } Progress;
+static void on_progress(void *context, double share) {
+    Progress *p = (Progress *)context;
+    if (share + 1e-9 < p->last || share < 0 || share > 1) p->rising = 0;
+    p->last = share;
+    p->calls++;
+}
+
+static void read_options(void) {
+    PSDDocument d = make_doc();
+    size_t n = 0;
+    uint8_t *bytes = psd_write(&d, &n);
+    PSDDocument r;
+    char err[256] = {0};
+    Progress pr = {0, 0, 1};
+    PSDReadOptions o = {on_progress, &pr, 1};
+    int ok = psd_read_with(bytes, n, &o, &r, err, sizeof err);
+    CHECK(ok);
+    if (ok) {
+        CHECK(r.layerCount == d.layerCount);
+        CHECK(r.composite == NULL);
+        CHECK(pr.calls >= 2 && pr.rising && pr.last == 1.0);
+        psd_free(&r);
+    }
+    o.skipMergedWithLayers = 0;
+    ok = psd_read_with(bytes, n, &o, &r, err, sizeof err);
+    CHECK(ok && r.composite != NULL);
+    if (ok) psd_free(&r);
+    psd_free_bytes(bytes);
+    free_doc(&d);
+
+    // No layers: the merged image is read whatever is asked.
+    PSDDocument f;
+    memset(&f, 0, sizeof f);
+    f.width = 9; f.height = 7;
+    f.composite = fill(9, 7, 3, 0);
+    bytes = psd_write(&f, &n);
+    o.skipMergedWithLayers = 1;
+    ok = psd_read_with(bytes, n, &o, &r, err, sizeof err);
+    CHECK(ok && r.layerCount == 0 && r.composite != NULL);
+    if (ok) psd_free(&r);
+    psd_free_bytes(bytes);
+    free(f.composite);
+}
+
 static void dump(const char *path) {
     size_t n = 0;
     uint8_t *b = read_file(path, &n);
@@ -315,6 +362,7 @@ int main(int argc, char **argv) {
     round_trip();
     clipped_layer();
     flat_only();
+    read_options();
     if (failures) { fprintf(stderr, "psd_test: %d failures\n", failures); return 1; }
     printf("psd_test: OK\n");
     return 0;

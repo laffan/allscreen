@@ -144,6 +144,8 @@ Every export is at the project's pixel size and says its resolution, so it opens
 * Each layer's pixels are in its group's color, with alpha as the ink.
 * Group and layer names, visibility, opacity, folder open/closed state and clipping are kept.
 
+A `.psd` can also be sent to Allscreen from another app (Files or a share sheet: pick **Allscreen**). The copy iPadOS leaves in the app's Inbox is moved into a private file at once; a file handed over any other way is copied in the background, 8 MB at a time. From the moment the file arrives until the project is open, a card over everything shows the file's name, the step (*Copying the file*, *Waiting to import* while another project opens, *Reading its layers*, *Making the layers*, *Opening*) and one bar for the whole import (`ImportProgressView` in `CanvasViewController.swift`); **Import PSD** shows the same card from *Reading its layers* on. To be quicker, the reader skips the merged picture of a file that has layers, frees each layer's decoded pixels once they are copied, the layers' pictures are made several at once (one per core, as far as the memory left allows), a layer that covers the whole page is encoded as PNG once rather than twice, and the grid's thumbnail is made from small copies in memory rather than by reading every layer's PNG back.
+
 **Imported PSDs** are read like this:
 * Top-level folders become color groups. Folders inside them are flattened into their layers.
 * Each run of top-level layers between folders becomes a group.

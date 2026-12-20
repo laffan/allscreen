@@ -231,6 +231,14 @@ final class CanvasViewController: UIViewController {
     private var opening = false
     /// A Photoshop file is being read and turned into a project.
     private var importing = false
+    /// The card over everything while a Photoshop file comes in (nil when
+    /// none is), from the moment it arrives until it is open.
+    private var importProgress: ImportProgressView?
+    /// The project made of a Photoshop file is opening (its progress goes
+    /// on the card).
+    private var importOpening = false
+    /// A look for the next file sent from another app is waiting to run.
+    private var incomingRetry = false
     /// The project being opened was picked in the grid, which stays up
     /// (with the progress) until the canvas is ready.
     private var revealOnOpen = false
@@ -548,6 +556,7 @@ final class CanvasViewController: UIViewController {
         // Photoshop files sent from other apps, including one that
         // launched Allscreen.
         center.addObserver(self, selector: #selector(incomingFileArrived), name: IncomingFiles.arrived, object: nil)
+        center.addObserver(self, selector: #selector(incomingFileCopying), name: IncomingFiles.copying, object: nil)
         DispatchQueue.main.async { [weak self] in self?.incomingFileArrived() }
     }
 
@@ -3712,6 +3721,14 @@ final class CanvasViewController: UIViewController {
         groupChips.isEnabled = !busy
         versionsButton.isEnabled = !busy
         if revealOnOpen, let p = p { browser?.setLoadingProgress(p) }
+        if importOpening {
+            if let p = p {
+                importProgress?.show(.opening, p)
+            } else {
+                importOpening = false
+                hideImportProgress()
+            }
+        }
     }
 
     // MARK: - Projects
@@ -3750,6 +3767,7 @@ final class CanvasViewController: UIViewController {
             browser = b
         }
         view.bringSubviewToFront(b.view)
+        if let card = importProgress { view.bringSubviewToFront(card) }
         b.endLoading()
         b.refresh()
         b.view.isHidden = false
@@ -5195,12 +5213,24 @@ final class CanvasViewController: UIViewController {
     }
 
     /// Imports the files other apps have sent, one at a time, once
-    /// nothing else is opening or importing.
+    /// nothing else is opening or importing. The card with the progress
+    /// shows from the moment one arrives, while it is still copied in.
     @objc private func incomingFileArrived() {
-        guard IncomingFiles.pending.first != nil else { return }
+        guard let first = IncomingFiles.pending.first else { return }
+        guard first.ready else {
+            // Its copy tells when it is in (`IncomingFiles.arrived` again).
+            if !importing { showImportProgress(first.name, .copying, first.copied) }
+            return
+        }
         // (Nor while a message is up: the next file waits for it to be read.)
         guard renderer != nil, !opening, !importing, !(presentedViewController is UIAlertController) else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.incomingFileArrived() }
+            if !importing { showImportProgress(first.name, .waiting, 0) }
+            guard !incomingRetry else { return }
+            incomingRetry = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                self?.incomingRetry = false
+                self?.incomingFileArrived()
+            }
             return
         }
         guard let item = IncomingFiles.take() else { return }
@@ -5210,6 +5240,7 @@ final class CanvasViewController: UIViewController {
         // of opening it.
         if presentedViewController != nil { dismiss(animated: false) }
         guard let copy = item.copy else {
+            hideImportProgress()
             showMessage("Could not import", "Allscreen could not read “\(shown)”."
                         + (item.failure.map { " \($0)" } ?? ""))
             incomingFileArrived()
@@ -5218,11 +5249,47 @@ final class CanvasViewController: UIViewController {
         // Known by its first bytes, not its name.
         guard IncomingFiles.isPhotoshop(copy) else {
             try? FileManager.default.removeItem(at: copy)
+            hideImportProgress()
             showMessage("Could not import", "“\(shown)” is not a Photoshop file. Allscreen opens Photoshop files (.psd) from other apps.")
             incomingFileArrived()
             return
         }
         importPhotoshop(at: copy, name: item.name, removeAfter: true)
+    }
+
+    /// A file from another app is being copied in: its share on the card.
+    @objc private func incomingFileCopying() {
+        guard !importing, let first = IncomingFiles.pending.first, !first.ready else { return }
+        showImportProgress(first.name, .copying, first.copied)
+    }
+
+    /// Shows the import card (made for `name` if it is not up, or is up
+    /// for another file) at `step`, `share` of the way through it.
+    private func showImportProgress(_ name: String, _ step: ImportProgressView.Step, _ share: Double) {
+        if let card = importProgress, card.name != name {
+            card.removeFromSuperview()
+            importProgress = nil
+        }
+        let card: ImportProgressView
+        if let existing = importProgress {
+            card = existing
+        } else {
+            card = ImportProgressView(name: name)
+            card.frame = view.bounds
+            card.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            card.alpha = 0
+            view.addSubview(card)
+            UIView.animate(withDuration: 0.15) { card.alpha = 1 }
+            importProgress = card
+        }
+        view.bringSubviewToFront(card)
+        card.show(step, share)
+    }
+
+    private func hideImportProgress() {
+        guard let card = importProgress else { return }
+        importProgress = nil
+        UIView.animate(withDuration: 0.2, animations: { card.alpha = 0 }) { _ in card.removeFromSuperview() }
     }
 
     /// iPadOS hands Allscreen a copy of a shared file in Documents/Inbox;
@@ -5330,10 +5397,14 @@ final class CanvasViewController: UIViewController {
         }
         importing = true
         let name = name ?? url.deletingPathExtension().lastPathComponent
-        browser?.setBusy("Reading \(name)")
+        showImportProgress(name, .reading, 0)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let access = url.startAccessingSecurityScopedResource()
-            let result = Result { try PSDFile.read(try Data(contentsOf: url, options: .mappedIfSafe)) }
+            let result = Result {
+                try PSDFile.read(try Data(contentsOf: url, options: .mappedIfSafe)) { share in
+                    DispatchQueue.main.async { self?.importProgress?.show(.reading, share) }
+                }
+            }
             if access { url.stopAccessingSecurityScopedResource() }
             if removeAfter { try? FileManager.default.removeItem(at: url) }
             Self.removeInboxCopy(url)
@@ -5348,7 +5419,7 @@ final class CanvasViewController: UIViewController {
             picture = p
         case .failure(let error):
             importing = false
-            browser?.setBusy(nil)
+            hideImportProgress()
             var reason = "The file could not be read."
             if case PSDFile.Failure.unreadable(let why)? = error as? PSDFile.Failure, !why.isEmpty { reason = why }
             if case PSDFile.Failure.tooLarge? = error as? PSDFile.Failure {
@@ -5369,24 +5440,33 @@ final class CanvasViewController: UIViewController {
             if canvasFits(width: c.width, height: c.height) { break }
             scale *= 0.8
         }
+        let hadBlendModes = picture.hadBlendModes
+        importProgress?.show(.layers, 0)
         library.importPicture(picture, name: name.isEmpty ? library.nextName() : name, reference: reference,
-                              scale: scale, surface: Self.paperSurface, dpi: dpi, progress: { [weak self] p in
-            self?.browser?.setBusy(String(format: "Importing %.0f%%", p * 100))
+                              scale: scale, surface: Self.paperSurface, dpi: dpi, memory: availableMemory,
+                              progress: { [weak self] p in
+            self?.importProgress?.show(.layers, p)
         }, completion: { [weak self] id, merged in
             guard let self = self else { return }
             self.importing = false
-            self.browser?.setBusy(nil)
             self.browser?.refresh()
             guard let id = id else {
+                self.hideImportProgress()
                 self.showMessage("Could not import", "The file holds no layers Allscreen can read.")
                 return
             }
+            // Its opening goes on the card too, which goes once it is open.
+            self.importOpening = true
             self.browserOpen(id)
+            if !self.opening {
+                self.importOpening = false
+                self.hideImportProgress()
+            }
             var notes: [String] = []
             if merged > 0 {
                 notes.append("The file has more than \(ColorGroups.limit) groups; the last \(merged + 1) were merged into one color group.")
             }
-            if picture.hadBlendModes {
+            if hadBlendModes {
                 notes.append("Some layers use a blend mode other than Normal. Allscreen shows and exports them as Normal.")
             }
             if !notes.isEmpty { self.showMessage("Imported", notes.joined(separator: "\n\n")) }
@@ -5611,5 +5691,101 @@ extension CanvasViewController: UIDocumentPickerDelegate {
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
         if controller === imagePicker { imagePicker = nil }
+    }
+}
+
+/// A card over everything while a Photoshop file comes in: its name, the
+/// step it is at and one bar for the whole import (copying the file in,
+/// reading it, making its layers, opening it). The bar never goes back.
+/// It takes the touches under it meanwhile.
+final class ImportProgressView: UIView {
+    enum Step {
+        case copying, waiting, reading, layers, opening
+
+        /// The part of the bar the step fills.
+        var range: ClosedRange<Double> {
+            switch self {
+            case .copying: return 0...0.1
+            case .waiting: return 0.1...0.1
+            case .reading: return 0.1...0.4
+            case .layers: return 0.4...0.9
+            case .opening: return 0.9...1
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .copying: return "Copying the file"
+            case .waiting: return "Waiting to import"
+            case .reading: return "Reading its layers"
+            case .layers: return "Making the layers"
+            case .opening: return "Opening"
+            }
+        }
+    }
+
+    private(set) var step: Step = .copying
+    /// The file's name, as shown.
+    let name: String
+    private let card = UIView()
+    private let nameLabel = UILabel()
+    private let stepLabel = UILabel()
+    private let percentLabel = UILabel()
+    private let bar = UIProgressView(progressViewStyle: .default)
+    private var shown: Double = 0
+
+    init(name: String) {
+        self.name = name
+        super.init(frame: .zero)
+        backgroundColor = UIColor(white: 0, alpha: 0.45)
+        card.backgroundColor = UIColor(white: 0.13, alpha: 0.96)
+        card.layer.cornerRadius = 14
+        card.layer.cornerCurve = .continuous
+        card.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(card)
+        nameLabel.text = "Importing “\(name)”"
+        nameLabel.font = .systemFont(ofSize: 17, weight: .semibold)
+        nameLabel.textColor = .white
+        nameLabel.lineBreakMode = .byTruncatingMiddle
+        stepLabel.font = .systemFont(ofSize: 15)
+        stepLabel.textColor = UIColor(white: 0.75, alpha: 1)
+        percentLabel.font = .monospacedDigitSystemFont(ofSize: 15, weight: .regular)
+        percentLabel.textColor = UIColor(white: 0.75, alpha: 1)
+        percentLabel.textAlignment = .right
+        bar.progressTintColor = .white
+        bar.trackTintColor = UIColor(white: 1, alpha: 0.2)
+        let line = UIStackView(arrangedSubviews: [stepLabel, percentLabel])
+        line.spacing = 12
+        let stack = UIStackView(arrangedSubviews: [nameLabel, line, bar])
+        stack.axis = .vertical
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(stack)
+        NSLayoutConstraint.activate([
+            card.centerXAnchor.constraint(equalTo: centerXAnchor),
+            card.centerYAnchor.constraint(equalTo: centerYAnchor),
+            card.widthAnchor.constraint(equalToConstant: 360),
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -20),
+            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 18),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -20),
+        ])
+        isAccessibilityElement = true
+        accessibilityTraits = .updatesFrequently
+        show(.copying, 0)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// At `step`, `share` (0...1) of the way through it.
+    func show(_ step: Step, _ share: Double) {
+        self.step = step
+        let r = step.range
+        shown = max(shown, r.lowerBound + (r.upperBound - r.lowerBound) * min(max(share, 0), 1))
+        stepLabel.text = step.title
+        percentLabel.text = String(format: "%.0f%%", shown * 100)
+        bar.setProgress(Float(shown), animated: false)
+        accessibilityLabel = "\(nameLabel.text ?? ""), \(step.title)"
+        accessibilityValue = percentLabel.text
     }
 }

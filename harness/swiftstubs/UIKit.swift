@@ -52,7 +52,9 @@ extension NSString {
   public func draw(at p: CGPoint, withAttributes a: [NSAttributedString.Key: Any]? = nil) {}
   public func draw(in r: CGRect, withAttributes a: [NSAttributedString.Key: Any]? = nil) {}
   public func boundingRect(with size: CGSize, options: NSStringDrawingOptions = [], attributes: [NSAttributedString.Key: Any]? = nil, context: NSStringDrawingContext?) -> CGRect { .zero } }
-extension AttributeContainer { public var font: UIFont? { get { nil } set {} }; public var foregroundColor: UIColor? { get { nil } set {} } }
+extension AttributeContainer { public var font: UIFont? { get { nil } set {} }; public var foregroundColor: UIColor? { get { nil } set {} }
+  public init(_ d: [NSAttributedString.Key: Any]) { self.init() } }
+extension AttributedString { public var font: UIFont? { get { nil } set {} }; public var foregroundColor: UIColor? { get { nil } set {} } }
 public class NSTextContainer: NSObject { public var lineFragmentPadding: CGFloat = 5; public var size: CGSize = .zero; public var widthTracksTextView = true
   public var heightTracksTextView = false; public var maximumNumberOfLines = 0; public var lineBreakMode: NSLineBreakMode = .byWordWrapping }
 public class NSTextStorage: NSMutableAttributedString {}
@@ -146,6 +148,8 @@ open class UIImage: NSObject {
   public func withRenderingMode(_ m: RenderingMode) -> UIImage { self }; public func withAlignmentRectInsets(_ i: UIEdgeInsets) -> UIImage { self }
   public func withBaselineOffset(fromBottom o: CGFloat) -> UIImage { self }; public func imageFlippedForRightToLeftLayoutDirection() -> UIImage { self }
   public func resizableImage(withCapInsets i: UIEdgeInsets) -> UIImage { self }
+  public enum ResizingMode: Int { case tile, stretch }; public func resizableImage(withCapInsets i: UIEdgeInsets, resizingMode: ResizingMode) -> UIImage { self }
+  public func preparingForDisplay() -> UIImage? { self }
   public func pngData() -> Data? { nil }; public func jpegData(compressionQuality q: CGFloat) -> Data? { nil }
   public func draw(at p: CGPoint) {}; public func draw(in r: CGRect) {}; public func draw(in r: CGRect, blendMode: CGBlendMode, alpha: CGFloat) {}
   public func draw(at p: CGPoint, blendMode: CGBlendMode, alpha: CGFloat) {}
@@ -722,7 +726,13 @@ public class NSItemProvider: NSObject {
 public class UIDragItem: NSObject { public convenience init(itemProvider: NSItemProvider) { self.init() }
   public var itemProvider: NSItemProvider { NSItemProvider() }; public var localObject: Any?; public var previewProvider: (() -> UIDragPreview?)? }
 public class UIDragPreview: NSObject { public convenience init(view: UIView) { self.init() } }
-public class UITargetedDragPreview: NSObject { public convenience init(view: UIView) { self.init() } }
+public class UIPreviewParameters: NSObject { public var backgroundColor: UIColor?; public var visiblePath: UIBezierPath?; public var shadowPath: UIBezierPath? }
+public class UIDragPreviewParameters: UIPreviewParameters {}
+public class UIPreviewTarget: NSObject { public init(container: UIView, center: CGPoint, transform: CGAffineTransform = .identity) {}; public init(container: UIView, center: CGPoint) {} }
+public class UIDragPreviewTarget: UIPreviewTarget {}
+public class UITargetedPreview: NSObject { public init(view: UIView) {}; public init(view: UIView, parameters: UIPreviewParameters) {}
+  public init(view: UIView, parameters: UIPreviewParameters, target: UIPreviewTarget) {}; public var view: UIView { UIView() } }
+public class UITargetedDragPreview: UITargetedPreview { public func retargetedPreview(with t: UIDragPreviewTarget) -> UITargetedDragPreview { self } }
 public protocol UIDragDropSession: AnyObject { var items: [UIDragItem] { get }; func location(in view: UIView) -> CGPoint
   func hasItemsConforming(toTypeIdentifiers t: [String]) -> Bool; func canLoadObjects(ofClass c: Any.Type) -> Bool; var allowsMoveOperation: Bool { get } }
 public protocol UIDragSession: UIDragDropSession { var localContext: Any? { get set } }
@@ -891,7 +901,8 @@ public protocol UITableViewDragDelegate: AnyObject {}
 public protocol UITableViewDropDelegate: AnyObject {}
 public protocol UITableViewDropItem: AnyObject { var dragItem: UIDragItem { get }; var sourceIndexPath: IndexPath? { get }; var previewSize: CGSize { get } }
 public protocol UITableViewDropPlaceholderContext: AnyObject {}
-public protocol UIDragAnimating: AnyObject {}
+public enum UIViewAnimatingPosition: Int { case end, start, current }
+public protocol UIDragAnimating: AnyObject { func addAnimations(_ a: @escaping () -> Void); func addCompletion(_ c: @escaping (UIViewAnimatingPosition) -> Void) }
 public class UITableViewDropProposal: UIDropProposal {
   public enum Intent: Int { case unspecified, insertAtDestinationIndexPath, insertIntoDestinationIndexPath, automatic }
   public convenience init(operation: UIDropOperation, intent: Intent) { self.init(operation: operation) }; public var intent: Intent { .unspecified } }
