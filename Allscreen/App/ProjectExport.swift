@@ -6,8 +6,11 @@
 //   JPEG      the print: the canvas color and every shown group's ink
 //   PNG       the same with no canvas: the inks alone, transparent
 //   Photoshop the canvas color as the bottom layer ("Canvas"), then each
-//             color group as a folder of its layers, every layer's pixels
-//             in its group's color (so Allscreen reads the colors back)
+//             color group as a folder of its layers named with its color
+//             in hex ("#D8382E", then the group's own name if it has one),
+//             every layer's pixels in its group's color (so Allscreen
+//             reads the groups and colors back); anything unassigned
+//             after them, hidden, in black, under its own name
 //   Colors    for the print shop: a film per shown color group, black
 //             where it prints and white elsewhere, one PNG per group,
 //             numbered as printed (bottom first), separated subtractive
@@ -82,10 +85,20 @@ enum ProjectExport {
         }
         var out = s.rows.map { r -> PSDFile.OutRow in
             let color = LayerStack.color(of: r.isFolder ? r : nil)
-            return PSDFile.OutRow(name: r.name, hidden: r.hidden, opacity: r.opacity, expanded: r.expanded,
+            return PSDFile.OutRow(name: r.isFolder ? ColorGroups.exportName(r.name, color: color) : r.name,
+                                  hidden: r.hidden, opacity: r.opacity, expanded: r.expanded,
                                   picture: r.isFolder ? nil : tinted(r.id, color),
                                   rows: r.isFolder ? rows(r.children, color: color) : nil,
                                   clipped: clips[r.id] != nil, maskOnly: masks.contains(r.id))
+        }
+        // Unassigned: not printed, so hidden, and in black; read back as
+        // unassigned (their names are not hex colors).
+        out += (s.unassigned ?? []).map { r in
+            let black = SIMD3<Float>(0, 0, 0)
+            return PSDFile.OutRow(name: ColorGroups.parseHex(r.name) == nil ? r.name : "Unassigned " + r.name,
+                                  hidden: true, opacity: r.opacity, expanded: false,
+                                  picture: r.isFolder ? nil : tinted(r.id, black),
+                                  rows: r.isFolder ? rows(r.children, color: black) : nil)
         }
         // The canvas: one opaque color under everything.
         let c = s.paper

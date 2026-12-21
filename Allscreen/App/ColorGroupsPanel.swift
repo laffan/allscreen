@@ -824,7 +824,8 @@ final class GroupChipBar: UIView {
         var icon: String? = nil
     }
 
-    /// A group's name tapped: its chip, to point a popover at.
+    /// A group's name tapped: its chip, to point a popover at (the open
+    /// group's opens its list; another group's opens the layer it shows).
     var onTap: ((UUID, UIView) -> Void)?
     /// A swatch tapped: the group's (nil: the canvas's), and the swatch.
     var onColor: ((UUID?, UIView) -> Void)?
@@ -832,6 +833,9 @@ final class GroupChipBar: UIView {
     /// were) it goes into, 0 before the first.
     var onMove: ((UUID, Int) -> Void)?
     var onAdd: (() -> Void)?
+    /// The menu of Unassigned (beside +), made as it opens: the layers
+    /// and folders of a Photoshop file that are in no group.
+    var unassignedMenu: (() -> [UIMenuElement])?
     /// A layer dragged out of a group's panel onto a group's chip: whether
     /// the group takes it (not its own), and the drop.
     var acceptsLayer: ((UUID, UUID) -> Bool)?
@@ -852,6 +856,9 @@ final class GroupChipBar: UIView {
     private var views: [GroupChipView] = []
     private let canvasChip = GroupChipView(canvas: true)
     private let add = UIButton(configuration: .gray())
+    private let unassigned = UIButton(configuration: .gray())
+    private var unassignedCount = 0
+    static let unassignedWidth: CGFloat = 132
     private var drag: (id: UUID, from: Int, to: Int, ghost: UIView, grab: CGFloat)?
     private var pending: (chips: [Chip], canvas: UIColor)?
 
@@ -865,12 +872,43 @@ final class GroupChipBar: UIView {
         add.configuration = config
         add.accessibilityLabel = "New color group"
         add.addAction(UIAction { [weak self] _ in self?.onAdd?() }, for: .touchUpInside)
+        var u = UIButton.Configuration.gray()
+        u.image = UIImage(systemName: "tray")
+        u.imagePadding = 5
+        u.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+        u.baseBackgroundColor = UIColor(white: 0.3, alpha: 1)
+        u.baseForegroundColor = .white
+        u.titleLineBreakMode = .byTruncatingTail
+        unassigned.configuration = u
+        unassigned.isHidden = true
+        unassigned.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] done in
+            done(self?.unassignedMenu?() ?? [])
+        }])
+        unassigned.showsMenuAsPrimaryAction = true
         canvasChip.onColor = { [weak self] in
             guard let self = self else { return }
             self.onColor?(nil, self.canvasChip.swatchView)
         }
         addSubview(canvasChip)
         addSubview(add)
+        addSubview(unassigned)
+    }
+
+    /// How many unassigned layers and folders there are (0: the button
+    /// is hidden).
+    func setUnassigned(_ count: Int) {
+        guard count != unassignedCount else { return }
+        unassignedCount = count
+        unassigned.isHidden = count == 0
+        var c = unassigned.configuration
+        c?.attributedTitle = AttributedString("Unassigned \(count)", attributes: AttributeContainer([
+            .font: UIFont.systemFont(ofSize: 13, weight: .semibold),
+        ]))
+        unassigned.configuration = c
+        unassigned.accessibilityLabel = "Unassigned"
+        unassigned.accessibilityValue = count == 1 ? "1 item" : "\(count) items"
+        unassigned.accessibilityHint = "Layers and folders from a Photoshop file that are in no color group"
+        setNeedsLayout()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
@@ -930,7 +968,8 @@ final class GroupChipBar: UIView {
 
     private var chipWidth: CGFloat {
         let n = CGFloat(max(chips.count, 1))
-        let room = bounds.width - Self.height - Self.canvasChipWidth - Self.spacing * (n + 1)
+        let extra = unassignedCount > 0 ? Self.unassignedWidth + Self.spacing : 0
+        let room = bounds.width - Self.height - Self.canvasChipWidth - Self.spacing * (n + 1) - extra
         return max(56, min(Self.maxChipWidth, floor(room / n)))
     }
 
@@ -952,6 +991,8 @@ final class GroupChipBar: UIView {
         canvasChip.frame = CGRect(x: x, y: y, width: Self.canvasChipWidth, height: Self.height)
         x += Self.canvasChipWidth + Self.spacing
         add.frame = CGRect(x: x, y: y, width: Self.height, height: Self.height)
+        x += Self.height + Self.spacing
+        unassigned.frame = CGRect(x: x, y: y, width: Self.unassignedWidth, height: Self.height)
     }
 
     /// Held, then dragged: a picture of the chip follows the finger and the
@@ -1144,6 +1185,8 @@ private final class GroupChipView: UIView, UIDropInteractionDelegate {
             }
             accessibilityLabel = "Color group, \(c.title)" + (what.map { ", \($0)" } ?? "")
             accessibilityValue = c.open ? "Open" : nil
+            accessibilityHint = (c.open ? "Shows the group's layers" : "Opens this layer, the one edited last in the group")
+                + ". Hold and drag to put the groups in another order"
         }
     }
 
@@ -1516,4 +1559,234 @@ private final class ColorVersionCell: UITableViewCell {
         updateShade()
         onHover?(on)
     }
+}
+
+// MARK: - Assigning a Photoshop file's layers to groups
+
+/// Shown the first time a project from a Photoshop file with hex-named
+/// groups opens, and from Unassigned: each of the file's layers and
+/// folders that is in no group, with a picture of its ink and a choice
+/// of group (one of the project's, a new group of its own, or none: kept
+/// under Unassigned, not shown or printed). Done applies the choices;
+/// Later leaves everything unassigned.
+final class AssignLayersViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
+    struct Item {
+        var id: UUID
+        var name: String
+        var detail: String
+        var folder: Bool
+    }
+
+    struct Group {
+        var id: UUID
+        var name: String
+        var color: UIColor
+    }
+
+    enum Choice: Equatable {
+        case none
+        case group(UUID)
+        case newGroup
+    }
+
+    /// The choices made (only those that put something in a group).
+    var onDone: (([UUID: Choice]) -> Void)?
+
+    private let items: [Item]
+    private let groups: [Group]
+    /// How many new groups may still be made.
+    private let room: Int
+    private var choices: [UUID: Choice] = [:]
+    private var pictures: [UUID: UIImage] = [:]
+    private let table = UITableView(frame: .zero, style: .insetGrouped)
+
+    init(items: [Item], groups: [Group], room: Int) {
+        self.items = items
+        self.groups = groups
+        self.room = max(room, 0)
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        overrideUserInterfaceStyle = .dark
+        title = "Assign to Color Groups"
+        view.backgroundColor = BarView.fill.withAlphaComponent(1)
+        navigationItem.leftBarButtonItem = UIBarButtonItem(title: "Later", style: .plain, target: self,
+                                                           action: #selector(later))
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Done", style: .done, target: self,
+                                                            action: #selector(done))
+        table.backgroundColor = .clear
+        table.dataSource = self
+        table.delegate = self
+        table.rowHeight = 76
+        table.allowsSelection = false
+        table.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(table)
+        NSLayoutConstraint.activate([
+            table.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            table.topAnchor.constraint(equalTo: view.topAnchor),
+            table.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+        preferredContentSize = CGSize(width: 540, height: min(220 + CGFloat(items.count) * 76, 640))
+    }
+
+    /// Pictures of the items' ink, as they are read.
+    func setPictures(_ images: [UUID: UIImage]) {
+        pictures.merge(images) { $1 }
+        guard isViewLoaded else { return }
+        for cell in table.visibleCells {
+            if let c = cell as? AssignCell, let id = c.itemID { c.picture.image = pictures[id] }
+        }
+    }
+
+    @objc private func later() { dismiss(animated: true) }
+
+    @objc private func done() {
+        let chosen = choices.filter { $0.value != .none }
+        dismiss(animated: true)
+        if !chosen.isEmpty { onDone?(chosen) }
+    }
+
+    // MARK: Table
+
+    func numberOfSections(in tableView: UITableView) -> Int { 1 }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { items.count }
+
+    func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        "This file's groups are named with hex colors. These layers and folders are in none of them: "
+            + "choose a group for each, or leave it unassigned (kept under Unassigned, beside +, "
+            + "but not shown or printed)."
+    }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = (tableView.dequeueReusableCell(withIdentifier: "assign") as? AssignCell) ?? AssignCell()
+        let item = items[indexPath.row]
+        cell.itemID = item.id
+        cell.name.text = item.name
+        cell.detail.text = item.detail
+        cell.picture.image = pictures[item.id]
+        cell.kind.image = UIImage(systemName: item.folder ? "folder" : "square")
+        show(choices[item.id] ?? .none, on: cell.choice)
+        cell.choice.menu = menu(for: item.id)
+        return cell
+    }
+
+    private var newGroupsChosen: Int { choices.values.filter { $0 == .newGroup }.count }
+
+    /// The choices for one item, the one made checked.
+    private func menu(for id: UUID) -> UIMenu {
+        let now = choices[id] ?? .none
+        func pick(_ c: Choice) -> UIActionHandler {
+            { [weak self] _ in
+                guard let self = self else { return }
+                self.choices[id] = c
+                self.table.reloadData()
+            }
+        }
+        var actions: [UIMenuElement] = [
+            UIAction(title: "Unassigned", image: UIImage(systemName: "tray"), state: now == .none ? .on : .off,
+                     handler: pick(.none)),
+        ]
+        actions += groups.map { g in
+            UIAction(title: g.name, image: Self.swatch(g.color), state: now == .group(g.id) ? .on : .off,
+                     handler: pick(.group(g.id)))
+        }
+        let canMake = now == .newGroup || newGroupsChosen < room
+        actions.append(UIAction(title: "New Color Group", image: UIImage(systemName: "plus.square.on.square"),
+                                attributes: canMake ? [] : .disabled, state: now == .newGroup ? .on : .off,
+                                handler: pick(.newGroup)))
+        return UIMenu(children: actions)
+    }
+
+    private func show(_ c: Choice, on button: UIButton) {
+        var config = button.configuration ?? UIButton.Configuration.gray()
+        switch c {
+        case .none:
+            config.title = "Unassigned"
+            config.image = UIImage(systemName: "tray")
+        case .group(let g):
+            let group = groups.first { $0.id == g }
+            config.title = group?.name ?? "Group"
+            config.image = group.map { Self.swatch($0.color) }
+        case .newGroup:
+            config.title = "New Group"
+            config.image = UIImage(systemName: "plus.square.on.square")
+        }
+        button.configuration = config
+        button.accessibilityValue = config.title
+    }
+
+    private static func swatch(_ color: UIColor) -> UIImage {
+        UIGraphicsImageRenderer(size: CGSize(width: 18, height: 18)).image { _ in
+            let ring = UIBezierPath(ovalIn: CGRect(x: 1, y: 1, width: 16, height: 16))
+            color.setFill()
+            ring.fill()
+            UIColor(white: 0.5, alpha: 0.6).setStroke()
+            ring.lineWidth = 1
+            ring.stroke()
+        }.withRenderingMode(.alwaysOriginal)
+    }
+}
+
+/// A row of the assigning step: the ink's picture on white, the name and
+/// kind, and the group chosen (a pull-down).
+private final class AssignCell: UITableViewCell {
+    var itemID: UUID?
+    let picture = UIImageView()
+    let kind = UIImageView()
+    let name = UILabel()
+    let detail = UILabel()
+    let choice = UIButton(configuration: .gray())
+
+    init() {
+        super.init(style: .default, reuseIdentifier: "assign")
+        backgroundColor = UIColor(white: 1, alpha: 0.06)
+        picture.backgroundColor = .white
+        picture.contentMode = .scaleAspectFit
+        picture.layer.cornerRadius = 4
+        picture.clipsToBounds = true
+        kind.tintColor = .secondaryLabel
+        kind.contentMode = .scaleAspectFit
+        name.font = .systemFont(ofSize: 16, weight: .medium)
+        name.lineBreakMode = .byTruncatingMiddle
+        detail.font = .systemFont(ofSize: 13)
+        detail.textColor = .secondaryLabel
+        var c = UIButton.Configuration.gray()
+        c.imagePadding = 6
+        c.titleLineBreakMode = .byTruncatingTail
+        choice.configuration = c
+        choice.showsMenuAsPrimaryAction = true
+        choice.accessibilityLabel = "Group"
+        let text = UIStackView(arrangedSubviews: [name, detail])
+        text.axis = .vertical
+        text.spacing = 2
+        let title = UIStackView(arrangedSubviews: [kind, text])
+        title.spacing = 6
+        title.alignment = .center
+        for v in [picture, title, choice] as [UIView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            contentView.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            picture.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 12),
+            picture.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            picture.widthAnchor.constraint(equalToConstant: 60),
+            picture.heightAnchor.constraint(equalToConstant: 60),
+            kind.widthAnchor.constraint(equalToConstant: 18),
+            title.leadingAnchor.constraint(equalTo: picture.trailingAnchor, constant: 12),
+            title.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            choice.leadingAnchor.constraint(greaterThanOrEqualTo: title.trailingAnchor, constant: 10),
+            choice.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -12),
+            choice.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            choice.widthAnchor.constraint(lessThanOrEqualToConstant: 190),
+        ])
+        choice.setContentCompressionResistancePriority(.required, for: .horizontal)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 }

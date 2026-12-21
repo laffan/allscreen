@@ -84,6 +84,42 @@ let inkPlan = PSDImportPlan(ink)
 check(inkPlan.groups.count == 1 && inkPlan.groups[0].layers[0].pixels?.rgba == [0, 235], "opaque scan by darkness")
 check(inkPlan.groups[0].color.x < 0.1, "scan ink is dark")
 
+// Hex-named groups: names written and read back.
+check(ColorGroups.hex(SIMD3(216 / 255, 56 / 255, 46 / 255)) == "#D8382E", ColorGroups.hex(SIMD3(216 / 255, 56 / 255, 46 / 255)))
+check(ColorGroups.exportName("Color 2", color: SIMD3(1, 0, 0)) == "#FF0000", "a default name: the hex alone")
+check(ColorGroups.exportName("Shadows", color: SIMD3(0, 0, 1)) == "#0000FF Shadows", "an own name follows the hex")
+check(ColorGroups.exportName("#00FF00", color: SIMD3(0, 0, 1)) == "#0000FF", "an old hex name is replaced")
+if let h = ColorGroups.parseHex(" #d8382e Shadows ") {
+    check(abs(h.color.x - 216 / 255) < 0.001 && abs(h.color.z - 46 / 255) < 0.001 && h.rest == "Shadows", "hex parsed")
+} else { check(false, "hex with a name parses") }
+check(ColorGroups.parseHex("#D8382E")?.rest == "", "hex alone parses")
+for bad in ["D8382E", "#D8382", "#D8382EX", "#GG0000", "Red", "# D8382E", ""] {
+    check(ColorGroups.parseHex(bad) == nil, "not a hex name: \(bad)")
+}
+// A file with hex-named folders: those are the groups, in their colors;
+// other folders and loose layers are unassigned; past five, the rest too.
+let hexPic = PSDPicture(width: 2, height: 2, rows: [
+    layer("sketch", redSome),
+    folder("#FF0000", [layer("a", redSome), folder("inner", [layer("b", redSome)], opacity: 0.5)]),
+    folder("Notes", [layer("n", redSome)]),
+    folder("#0000FF Sky", [layer("c", nil)]),
+    folder("#000001", []), folder("#000002", []), folder("#000003", []), folder("#000004", [layer("x", nil)]),
+    layer("Canvas", cream),
+], hadBlendModes: false)
+let hexPlan = PSDImportPlan(hexPic)
+check(hexPlan.hexNamed && hexPlan.merged == 0, "hex mode, nothing merged")
+check(hexPlan.groups.map(\.name) == ["Color 1", "Sky", "Color 3", "Color 4", "Color 5"], "hex groups: \(hexPlan.groups.map(\.name))")
+check(hexPlan.groups[0].color == SIMD3(1, 0, 0) && hexPlan.groups[1].color == SIMD3(0, 0, 1), "exact hex colors")
+check(hexPlan.groups[0].layers.map(\.name) == ["a", "b"] && hexPlan.groups[0].layers[1].opacity == 0.5, "flattened")
+check(hexPlan.groups[0].layers[0].pixels?.rgba == [200], "hex group pixels become coverage")
+check(hexPlan.unassigned.map(\.name) == ["sketch", "Notes", "#000004"], "unassigned: \(hexPlan.unassigned.map(\.name))")
+check(hexPlan.unassigned.map(\.isFolder) == [false, true, true], "loose layer vs folders")
+check(hexPlan.unassigned[0].layers.first?.pixels?.rgba == [200], "unassigned pixels become coverage")
+check(hexPlan.canvas != nil, "canvas still found")
+check(hexPlan.allLayers.map(\.name) == ["a", "b", "c", "sketch", "n", "x"], "all layers: \(hexPlan.allLayers.map(\.name))")
+// A plain file is never hex-named, and has nothing unassigned.
+check(!plan.hexNamed && plan.unassigned.isEmpty, "legacy plan unchanged")
+
 // Placing a layer's coverage in the whole picture.
 check(Coverage.placed(PSDPicture.Pixels(left: 1, top: 0, width: 2, height: 1, rgba: [9, 8]), coverage: [9, 8],
                       width: 2, height: 1) == [0, 9], "placed and cut off")

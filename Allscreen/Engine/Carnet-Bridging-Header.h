@@ -4,3 +4,5 @@
 #include "PSDCodec.h"
 // A layer's ink cropped to where it has any (LayerInk.swift).
 #include "LayerInk.h"
+// Procreate brush files read in C (ImportedBrushes.swift).
+#include "BrushCodec.h"

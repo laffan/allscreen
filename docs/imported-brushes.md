@@ -1,0 +1,339 @@
+# Imported brushes (Procreate `.brush`, `.brushset`)
+
+How Allscreen reads and draws brushes made for Procreate, what was measured to
+get there, and what is left out. The README says how to use them.
+
+## Procreate's images
+
+Never commit Procreate's images, or bundle them with the app. They are Savage
+Interactive's. A brush of the user's own carries its `Shape.png` and
+`Grain.png`; one built into Procreate (Platypus, say) only names them:
+
+```
+bundledShapePath = "Procreate_Library/Platypus_Shape.png"
+bundledGrainPath = "Procreate_Library/Sandpiper_Grain.png"
+```
+
+**Add Texture Library…** copies a folder of those images that the user has
+into `Application Support/ProcreateLibrary/`, left out of backups. Brushes
+imported before it find their images then. `.gitignore` ignores
+`ProcreateLibrary/` and `Procreate_Library/`; for the harness, give a path
+outside the repository (`LIBRARY=`).
+
+How a name finds its file (`ImportedBrushes.resolve`):
+- 862 of the 863 names in 630 brush files are exact paths in the library:
+  `Procreate_Library/X.png`, `Classic_Library/X.png`, or a bare name at its
+  top (`Brush-Preset-Hard.png`).
+- One, `Dry-Acrylic-Wash`, has no extension; its file is a `.jpg`.
+- Three names (`Wilsonia_*`) are in two folders with different pictures, so
+  the folder decides first, then the name alone.
+
+## Where things are
+
+| Piece | File |
+|---|---|
+| Zip and bplist reader | `Allscreen/Engine/BrushCodec.c` |
+| Settings to the engine's terms | `Allscreen/Engine/BrushTip.swift` |
+| The library of brushes and images | `Allscreen/App/ImportedBrushes.swift` |
+| The sidebar's menu | `Allscreen/App/ImportedPanel.swift` |
+| How a dab is drawn (`tipFrame` .. `tipLay`) | `Allscreen/Shaders/CarnetCore.h` |
+| `k_tip`; `k_invert` for the inverted brush | `Allscreen/Shaders/Kernels.metal` |
+| The stroke's amount (`TEX_TIP_AMOUNT`), its serial | `Allscreen/Engine/Renderer.swift` |
+| The brush in stroke files (version 19) | `Allscreen/Engine/StrokeDocument.swift` |
+
+A brush is a folder in `Application Support/Brushes/`: `brush.json` (the tip
+and every setting the file held), `thumbnail.png`, and the images. The tip is
+worked out again from the settings at each launch, so a better reading of them
+reaches brushes already imported. A drawing keeps the tip's numbers with each
+stroke and refers to the images by the brush's id.
+
+## What the settings mean
+
+Procreate does not publish its format. These were measured on 630 brush files
+against the images and each file's own preview (`QuickLook/Thumbnail.png`,
+1060 x 324 at 264 ppi).
+
+- **Polarity.** White is the paint, in shape and grain; `shapeInverted` and
+  `textureInverted` turn it. The images' alpha hardly matters.
+- **Spacing** is `plotSpacing`^(2/3) of the tip's width (at least 0.3%):
+  Meander's dashes in its preview (0.44 -> 0.58 of its tip) and the faint
+  ripple in Platypus's (0.0017 -> about 1.5%) both fit it. The square root
+  fitted Meander only, and put Platypus's dabs 4% apart, which drew bands
+  across its strokes.
+- **Size** comes from a slider as Procreate's: 1% to 100% runs from `minSize`
+  to `maxSize`, 530 pixels across at a size of 1 (Platypus at its `paintSize`
+  draws a bar about 348 px wide, as on an iPad in Procreate). Each brush
+  keeps its own slider, starting at `paintSize`.
+- **Azimuth** (`shapeAzimuth`) turns the shape with the Pencil's lean, a
+  quarter turn on from the stroke's frame: the same hand gives Platypus's
+  bar across both down and sideways strokes in Procreate, which the turn
+  without it did not.
+- **Grain movement.** Texturized grain stays on the page. For Moving
+  grain, the current estimate of how far it moves with the tip is
+  `mix(1 − movement, movement, 1 − textureZoom)`. This keeps fully
+  rolling cropped grain fixed on the paper. Pipeline's 98% movement
+  leaves specks rather than dragging them into long lines. In a Normal
+  dual brush with wet paint, part of the texture travels with the
+  bristles for half the nominal radius before its origin is updated.
+- **Grain size.** Texturized: a grain pixel is `textureScale` / √2 pixels.
+  Moving: the whole image is 256√2 · `textureScale` across, whatever its
+  pixels, times (tip diameter / 264)^(1 − `textureZoom`). The second fits to
+  about 5%, and does not explain brushes with movement 0.
+- **Laying the stroke.** Procreate mixes a stroke into the canvas in the
+  display's values (sRGB), not in light (its brushes' `blendGammaCorrect` is
+  off). Carnet mixed in light and its strokes looked faded until it changed;
+  here a stroke's cover already prints as sRGB darkness (`tipPrint`), so
+  nothing changed.
+- **Grain sampling.** A Moving grain is sampled at full size: averaged down
+  to a small tip, a fine grain went flat grey, and Linear Burn and the like
+  took nearly all of it (Inveresk drew thin lines). A Texturized grain is
+  still averaged down.
+- **Rendering modes.** The six combinations of `renderingMaxTransfer`,
+  `renderingModulatedTransfer` and `renderingRecursiveMixing` in the library
+  are Procreate's six rendering modes. The commonest (351 of 630: off, off,
+  on) is its default, Light Glaze, and builds up under close dabs; reading
+  it as a glaze that holds at each dab's level fitted the previews worse.
+- **Opacity** starts at `paintOpacity` and uses the range from
+  `minOpacity` to `maxOpacity`. With recursive mixing and no maximum
+  transfer, we apply the maximum to each dab and cap the accumulated
+  stroke at the normalized slider value. In the supplied 5.4.15 presets,
+  51 of 60 such brushes with a maximum below 99% had peak preview alpha
+  at least four 8-bit levels above their maximum. Inveresk is one. In
+  other modes we apply the maximum to the whole stroke.
+- **Bleed** (`dynamicsPressureBleed`): light pressure lets through only what is
+  dense enough, past a floor of bleed × (1 − pressure), with an edge
+  1 − bleed wide (at least 0.05). A full-bleed brush lays crisp, solid stamps,
+  as its preview does. Fitted on the 131 bleed brushes: it took their darkness
+  error from 0.32 to 0.14.
+- **`Reset/`** in a file is its author's reset point, not another brush.
+- No grain named, or `Brush-Preset-Blank.png`, is no grain.
+
+## How Procreate draws a stroke
+
+Procreate's shaders are in the app as an unencrypted Metal library
+(`ValkyrieMetal.metallib`); `xcrun metal-objdump -d` gives their LLVM IR,
+with argument names. These parts of the drawing come from it, written afresh
+here (`CarnetCore.h`); nothing of Procreate's is copied or shipped.
+
+- **A dab** (`ValkyrieFragmentParticles`): the shape image's value s (turned
+  if inverted); a Moving grain blended in (below); then
+  `saturate(bleed · s + bleedOffset) × opacity` (`tipDab`).
+- **The grain's blend** (`blendGrain`): first
+  `G = saturate((contrast + 1)(g − 0.5) + brightness + 0.5)`, then
+  `mix(s, blend(s, G), depth)` by `grainBlendMode` (Procreate's layer blend
+  modes by number: 1 Multiply, 7 Subtract, 8 Linear Burn and so on;
+  `tipBlendChannel`). The extended modes 27 Height and 28 Linear Height push
+  the grain up through the shape: `saturate(12 · s · depth − G)`.
+- **The stroke's amount** A at each pixel, raised by each dab a with flow t
+  (`tipAmount`). By default `d = a·t`, A' = d + (1 − d) A: close dabs run up
+  to full. Modulated (`renderingModulatedTransfer`) `d = a (1 − A) t`. A glaze
+  (`renderingMaxTransfer`) raises A to `a·t` (modulated: `mix(A, t, a)`) and no
+  further.
+- **What shows** (`ValkyrieFragmentStrokeSynthesize`, `tipShown`): wet edges,
+  `mix(A, 1 − |sin(4.5A) / 4.5A|, wetEdgesAmount)`; a Texturized grain blended
+  into that, the same way, adding paint only where the stroke has some
+  (`A + min(1, 63.75 A) · (more)`); with `alphaThreshold`, solid past
+  `alphaThresholdAmount` and nothing short of it. The stroke's opacity goes on
+  once, at the end: a stroke never passes it, however it goes back over
+  itself, and the next stroke builds afresh.
+
+The primary texture stores the coverage and stroke serial as two 16-bit
+values. The serial guards both tips. A second texture holds the other
+tip's coverage and the primary pigment strength. A new stroke ignores
+any pixel that still carries an earlier serial.
+
+A dual brush can cover a pixel completely before its second pass removes
+some of that coverage. The original colour cannot be recovered from
+an opaque pixel. Version 2 dual strokes save the pre-stroke stain on the
+first hit from either tip, then composite against it as the amounts change.
+The RGBA16Float texture is allocated on demand and adds 8 bytes per
+canvas pixel, about 43 MiB at 2732 × 2048. If allocation fails the shader
+uses the incremental path, which can lose detail under opaque passes.
+Allscreen composites in print coverage and retains denser ink already on the page.
+
+**Pattern layers.** A pattern's copies of a dab turn and mirror its tip with
+them (`Dab.turn`), so strokes meet across the tile's edges. The grain does
+not turn: it stays the canvas's, as the paper's tooth does for the pencil.
+
+The 5.4.15 IPA exposes the Metal operations. The main executable is
+encrypted. The shader inputs alone do not establish Procreate's rules for
+placing and sizing dabs or converting raw Pencil samples to parameters.
+The mappings below are estimates.
+
+**Historical preview measurements.** Before the pressure and stamp changes,
+one comparison of 615 preview strokes found a mean darkness error of 0.19
+and correlation of 0.79. Those figures describe the earlier engine.
+
+![Tip sheet](harness/imported.png)
+
+The sheet (from `tip_test`, with shapes and grains it makes itself): a round
+tip; a bar shape following the stroke; grain lying on the paper; grain dragged
+with the tip; the stand-in grain; size and opacity from pressure, in a glaze.
+(Not glazed, dabs that crowd run up to full, as in Procreate.)
+
+## Pressure and stamp dynamics
+
+Reimport a brush once if it was added before pressure curves were supported.
+The previous reader discarded nested points. When the rest of the settings
+and images match, the library adds the curves to the same entry. It keeps
+the brush ID, name and sliders. Old strokes without the dynamics block
+keep their previous response.
+
+- `BrushCodec.c` follows the archive's `points` and `NS.objects` references.
+  The endpoints come first. `TipCurve` sorts up to six knots by input,
+  interpolates linearly and uses the identity for missing or invalid data.
+  The overall curve feeds separate size, opacity, flow, bleed and grain
+  depth curves on each brush. A negative opacity response lowers opacity
+  as pressure rises. Inveresk has a response of −0.29.
+- For size, the mapped input raised to the size sensitivity scales the
+  diameter. Zero sensitivity keeps the diameter constant. Both placement
+  and the GPU use the same size response. The two tips have separate paths.
+- `TipDynamics.stamps` estimates the count as `1 + round(15 × shapeCount)`.
+  Count, size, sideways and longitudinal jitter use a stable seed and
+  distance along the stroke. We bin the resulting centres and radii. Flip
+  and depth jitter vary per stamp. Moving grain offset jitter chooses a
+  phase once per stroke. Splitting the path into batches preserves the
+  random choices.
+- Speed affects size, spacing and opacity. With `v` in reference pixels
+  per second, size and spacing use `v / (v + 2400)`. Full pressure can
+  still reach the selected diameter. Opacity uses `v / (v + 460)`.
+  Pressure also changes the tip's transverse scale up to full roundness.
+- The 36-number tip prefix precedes the optional second tip and its own
+  dynamics. Version 2 groups four flags into one number to fit the speed
+  and roundness parameters. Two complete tips still fit in 252 numbers.
+  Earlier recordings retain their stored pressure, spacing and grain
+  responses. The library rebuilds new tips from saved brush settings.
+
+Burnt edges, tapers, smoothing, colour dynamics, grain rotation, spacing
+jitter, tilt dynamics and barrel roll still need work.
+
+Procreate's previews lean the Pencil (`previewTiltEnabled`) by
+`previewTiltAngleOffset`; with `shapeAzimuth` that turns the tip. Platypus's
+bristle bar lies about 33° off across its preview stroke.
+
+**Dual brushes.** A brush with a `Sub01/` folder draws a second brush:
+`Sub01/Brush.archive` holds its settings, and `Sub01/Shape.png` and
+`Grain.png` its images. Gagebrook, Inveresk and Platypus are dual brushes.
+The second brush lays its own dabs at its own spacing, size and jitter,
+along the same stroke, into an amount of its own (`TEX_TIP_AMOUNT2`).
+`carnet::tipShownDual` combines the two as Procreate's `synthesizeStroke`
+does:
+
+- The first brush's wet edges and Texturized grain are applied first.
+- The second brush is blended in by the first's `dualBlendMode`
+  (`dualBlendModeExtended` when there), with the same per-channel blend
+  modes as the grain (`blendSecondaryBrush`). Gagebrook uses Difference,
+  which carves the second brush's terrazzo grain into the first. Inveresk
+  uses Color Dodge, which darkens the first where the second has paint and
+  leaves its gaps. Platypus uses Normal, the two together.
+- Except in Normal, the result may not rise past the first brush's own
+  amount wherever that is near nothing (Procreate's 63.75 rule), so the
+  second brush only shows inside the first.
+
+The second brush's size follows the same Size slider through its own
+`minSize` and `maxSize` (a guess: Procreate's second-brush size rule is on
+its CPU). Its opacity goes into each of its dabs; the stroke's opacity is
+the first's. A brush imported before dual brushes were read must be
+imported again to get its second brush; the library adds it to the entry
+it has.
+
+**Wet mix on white paper.** In the supplied Metal library,
+`ValkyrieFragmentParticles` can modulate a deposit by sampled wetness.
+With recursive mixing, pigment and accumulated coverage are separate.
+`ValkyrieKernelSmudge` updates a reservoir of colour under the moving
+brush, including pickup from the canvas.
+
+For a wet primary with a secondary mask, coverage builds independently
+of pigment strength. The estimated strength is
+`1 − mix × (1 − p)^(1 + 5 × wetPressure)` with overall mapped pressure
+`p`. Each primary deposit updates the strength by its share of the
+coverage. Apply it after blending the two amounts. This keeps the mask
+from overtaking a very diluted primary at low pressure. A maximum-transfer
+Difference mask gets stronger with pressure to bring out Gagebrook's
+terrazzo at the firm end.
+
+Other wet brushes still dilute flow. For Normal dual brushes we carry
+grain in short sections and add a second fixed sample to keep detail.
+The result approximates streaks on white paper. Colour pickup, smearing
+and a full reservoir simulation remain open.
+
+Pipeline combines its two tips with Divide. When both amounts are small,
+their pressure responses can cancel. For modulated Divide masks, use a
+flow floor that fades with pressure and increase the primary flow at
+higher pressures. Both grain samples are magnified by 1.65. These and
+the wet mask response are fitted estimates for the rendering modes.
+No lookups by brush name are involved.
+
+## Opening files from other apps
+
+`Info.plist` declares types of our own for the two extensions. Procreate's own
+type identifiers are not published. If it exports them, the share sheet may
+not offer Allscreen for its files until they are added to `LSItemContentTypes`
+(read them on an iPad, from a shared file's `typeIdentifier`). **Import
+Brush…** goes by extension and needs neither.
+
+## Checks
+
+From `harness/`:
+- `make brush BRUSHES=a.brush`: the reader; prints every setting.
+- `make library LIBRARY=... BRUSHES=...`: the brush library, and that every
+  image the brushes name is found.
+- `make tips LIBRARY=... BRUSHES=...` (a Mac): strokes by the iPad's renderer
+  under Procreate's previews. Don't commit the pictures. `TIP_STROKE=` a JSON
+  list of the preview stroke's points (`{x, y, t, p}`, from your own copy of
+  Procreate's `ValkyrieBrushThumbnailStroke.plist`) draws along the preview's
+  own path; the Pencil leans as in the preview.
+- `build/tip_test`: the CPU mirror of the kernel, and Procreate's arithmetic.
+- `metal_check/check.sh` (a Mac): imported strokes building up, undone and
+  redrawn, through the iPad's renderer.
+
+### Crosses and pressure demos
+
+On a Mac with a tier-2 Metal device, run these from `harness/` with the
+local test files beside the repository.
+
+```sh
+TIP_COMPARE=crosses make tips LIBRARY=../../SourceLibrary \
+  BRUSHES='"../../test-brushes/Platypus 2.brush" ../../test-brushes/Inveresk.brush ../../test-brushes/Gagebrook.brush'
+TIP_COMPARE=pressure make tips LIBRARY=../../SourceLibrary \
+  BRUSHES='"../../test-brushes/Platypus 2.brush"'
+```
+
+The outputs are `build/tips/crosses.png` and `build/tips/pressure.png`.
+The scripted strokes use a fixed seed, black ink and full opacity on a
+2732 × 2048 canvas. They approximate the supplied JPEGs, which contain no
+recorded pressure, azimuth or timing samples.
+
+| Brush | Size | Nominal force | Horizontal speed in px/s |
+|---|---:|---:|---:|
+| Platypus | 29% | 0.28 | 3500 |
+| Inveresk | 20% | 0.48 | 4200 |
+| Gagebrook | 19.6% | 0.36 | 3500 |
+
+The pressure demo uses Platypus at 29% with nominal forces of 0.03,
+0.12, 0.18 and 0.50 and speeds of 1200, 2000, 3500 and 4800 px/s.
+The script overrides exported slider values for these comparisons only.
+For example, the Inveresk file stores about 3.5% size while the reference
+says 20%. Gagebrook stores about 57% opacity.
+
+### Four brush pressure and speed comparison
+
+Use the following command from `harness/` for the matched Metal runs.
+
+```sh
+TIP_COMPARE=series TIP_SIZES=0.196,0.34555,0.20,0.29 \
+  make tips LIBRARY=../../SourceLibrary \
+  BRUSHES='../../test-brushes/Gagebrook.brush ../../test-brushes/Pipeline.brush ../../test-brushes/Inveresk.brush "../../test-brushes/Platypus 2.brush"'
+```
+
+Each file produces its own PNG. Without `TIP_SIZES` the series uses each
+brush's saved slider. The nominal forces are 0.03, 0.095, 0.215 and 0.55.
+Speeds are 900, 1800, 3000 and 4800 reference pixels per second. Each
+stroke ramps up and varies slightly. The renderer processes the samples
+in bursts of eight. Only compare revisions with identical inputs.
+The original JPEGs were drawn by hand and have no timing or force data.
+
+The offscreen test in `harness/metal_check/main.swift` also exercises
+a Difference stroke over existing marks, undo, pressure-dependent wet
+dilution and a full redraw. iPad performance and Pencil feel still need
+device verification.

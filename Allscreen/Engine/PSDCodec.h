@@ -74,6 +74,21 @@ typedef struct PSDDocument {
 /// or returns 0 and writes a short reason (English) into `error`.
 int psd_read(const uint8_t *data, size_t length, PSDDocument *out, char *error, size_t errorLength);
 
+typedef struct PSDReadOptions {
+    /// Called on the reading thread after each layer's pixels, and once at
+    /// the end, with the share of the file read so far (0...1). May be NULL.
+    void (*progress)(void *context, double share);
+    void *context;
+    /// 1: when the file has layers, its merged image is skipped (not
+    /// decoded; `composite` stays NULL). It is still read for a file
+    /// without layers.
+    int skipMergedWithLayers;
+} PSDReadOptions;
+
+/// psd_read with options (NULL: as psd_read).
+int psd_read_with(const uint8_t *data, size_t length, const PSDReadOptions *options, PSDDocument *out,
+                  char *error, size_t errorLength);
+
 /// Frees what psd_read (or a caller, with malloc) put in a document.
 void psd_free(PSDDocument *doc);
 

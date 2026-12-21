@@ -438,6 +438,13 @@ do {
             }
         }
     }
+    // A copy's dab carries its turn, for an imported brush's tip.
+    var d = Dab(pos: .zero, dir: SIMD2(1, 0), azimuth: .zero, pressure: 1, altitude: 1, dt: 0, ds: 1, speed: 0,
+                reservoir: 1, seed: 0, strokeTime: 0)
+    require(PatternImage(linear: .identity, offset: SIMD2(5, 0)).apply(to: d).turn == 0, "a moved dab is not turned")
+    require(abs(PatternImage(linear: .turn(1), offset: .zero).apply(to: d).turn - 1) < 1e-5, "a turned dab keeps its turn")
+    d = PatternImage(linear: PatternLinear(a: -1, b: 0, c: 0, d: 1), offset: .zero).apply(to: d)
+    require(d.turn > Dab.mirrored * 0.5, "and a mirrored one says so")
     // Radial: copies turned about the middle.
     let radial = PatternTiling(PatternRepeat(mode: .radial, tile: SIMD4(600, 100, 200, 160), count: 6), scale: 1,
                                shift: SIMD2(0, 0), canvas: canvas)
@@ -459,6 +466,16 @@ do {
     require(back.pattern?.tile == SIMD4(110, 76, 64, 48), "Clear keeps the tile where it was moved")
     let plain = StrokeDocument(name: "q", size: SIMD2(700, 450), scale: 1, surface: 0)
     require(try! StrokeDocument.decode(plain.encoded()).pattern == nil, "other layers have no pattern")
+}
+
+// Clear keeps the paper and the dry time last set: the marks drawn next are
+// redrawn on them.
+do {
+    let doc = StrokeDocument(name: "Cleared", size: SIMD2(400, 300), scale: 1, surface: 0)
+    doc.recordSurface(2, time: 1)
+    doc.recordDryTime(9, time: 2)
+    doc.clear()
+    require(doc.surface == 2 && doc.dryTime == 9, "Clear forgot the paper or the dry time")
 }
 
 print("Stroke and tile checks passed")

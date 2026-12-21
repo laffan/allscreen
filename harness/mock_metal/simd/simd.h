@@ -6,3 +6,4 @@ typedef float simd_float4 __attribute__((ext_vector_type(4)));
 typedef int   simd_int2   __attribute__((ext_vector_type(2)));
 typedef int   simd_int4   __attribute__((ext_vector_type(4)));
 typedef unsigned int simd_uint2 __attribute__((ext_vector_type(2)));
+typedef unsigned int simd_uint4 __attribute__((ext_vector_type(4)));

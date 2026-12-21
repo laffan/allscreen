@@ -58,6 +58,50 @@ enum ColorGroups {
 
     static func defaultName(_ index: Int) -> String { "Color \(index + 1)" }
 
+    /// A color as a Photoshop group's name: "#RRGGBB" (sRGB, uppercase).
+    static func hex(_ c: SIMD3<Float>) -> String {
+        func two(_ v: Float) -> String {
+            let b = Int(max(0, min(255, (v * 255).rounded())))
+            let d = Array("0123456789ABCDEF")
+            return String([d[b / 16], d[b % 16]])
+        }
+        return "#" + two(c.x) + two(c.y) + two(c.z)
+    }
+
+    /// A group's folder name in an export: its color in hex, then its own
+    /// name when it has one of its own ("#D8382E Shadows"), so both come
+    /// back on import.
+    static func exportName(_ name: String, color: SIMD3<Float>) -> String {
+        let own = name.trimmingCharacters(in: .whitespaces)
+        let plain = own.isEmpty || isDefaultName(own) || parseHex(own)?.rest.isEmpty == true
+        return plain ? hex(color) : hex(color) + " " + own
+    }
+
+    /// "Color 3" and the like.
+    static func isDefaultName(_ name: String) -> Bool {
+        guard name.hasPrefix("Color ") else { return false }
+        let n = name.dropFirst(6)
+        return !n.isEmpty && n.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
+    /// A folder name that starts with a hex color ("#RRGGBB", then nothing
+    /// or a space and the rest of the name): the color (sRGB 0...1) and the
+    /// rest, trimmed. Nil for any other name.
+    static func parseHex(_ name: String) -> (color: SIMD3<Float>, rest: String)? {
+        let t = name.trimmingCharacters(in: .whitespaces)
+        guard t.hasPrefix("#") else { return nil }
+        let digits = Array(t.dropFirst().prefix(6))
+        guard digits.count == 6 else { return nil }
+        var v: [Float] = []
+        for i in stride(from: 0, to: 6, by: 2) {
+            guard let b = UInt8(String(digits[i...(i + 1)]), radix: 16) else { return nil }
+            v.append(Float(b) / 255)
+        }
+        let after = t.dropFirst(7)
+        if let first = after.first, !first.isWhitespace { return nil }
+        return (SIMD3<Float>(v[0], v[1], v[2]), after.trimmingCharacters(in: .whitespaces))
+    }
+
     /// A color for a new group: the first starting color no group has.
     static func nextColor(after used: [[Float]]) -> [Float] {
         func near(_ a: [Float], _ b: [Float]) -> Bool {
@@ -315,15 +359,22 @@ enum Coverage {
     static func byte(_ v: Float) -> UInt8 { UInt8(max(0, min(255, (v * 255).rounded()))) }
 }
 
-/// A Photoshop file mapped onto color groups. The folders at the top
-/// level become groups (folders inside them are flattened into their
-/// layers, in order); layers at the top level are gathered, each run of
-/// them between folders, into a group of their own; past five groups,
-/// the lowest are merged into the fifth. A group takes the color of its
-/// marks (an Allscreen export's layers are in their group's color); a
-/// plain opaque bottom layer ("Canvas", or any one color) is the
-/// canvas color. Each layer's pixels become coverage: see
-/// Coverage.coverage.
+/// A Photoshop file mapped onto color groups. A plain opaque bottom
+/// layer ("Canvas", or any one color) is the canvas color. Each layer's
+/// pixels become coverage: see Coverage.coverage.
+///
+/// A file whose folders at the top level are named with hex colors
+/// ("#D8382E", or "#D8382E Shadows", as Allscreen exports them) has those
+/// folders as its groups, in exactly those colors (the first five; the
+/// rest, and every other folder and every layer outside a folder, are
+/// left unassigned, to be put in a group when the project first opens or
+/// later from the Unassigned button).
+///
+/// Any other file: the folders at the top level become groups (folders
+/// inside them are flattened into their layers, in order); layers at the
+/// top level are gathered, each run of them between folders, into a
+/// group of their own; past five groups, the lowest are merged into the
+/// fifth. A group takes the color of its marks.
 struct PSDImportPlan {
     struct Layer {
         var name: String
@@ -342,10 +393,28 @@ struct PSDImportPlan {
         var layers: [Layer]
     }
 
+    /// In no group: a folder (its layers, flattened) or a layer alone.
+    struct Unassigned {
+        var name: String
+        var isFolder: Bool
+        var hidden: Bool
+        var opacity: Float
+        /// A folder's layers; a layer alone: itself.
+        var layers: [Layer]
+    }
+
     var groups: [Group]
+    /// Top first; only a file with hex-named groups has any.
+    var unassigned: [Unassigned] = []
     var canvas: SIMD3<Float>?
     /// How many groups past the limit were merged into the last one.
     var merged: Int
+    /// The file names its groups with hex colors.
+    var hexNamed = false
+
+    /// Every layer, the groups' then the unassigned, in the order each
+    /// is listed.
+    var allLayers: [Layer] { groups.flatMap { $0.layers } + unassigned.flatMap { $0.layers } }
 
     init(_ picture: PSDPicture) {
         var rows = picture.rows
@@ -372,6 +441,28 @@ struct PSDImportPlan {
                 }
                 return [(r.name, hidden || r.hidden, opacity * r.opacity, r.pixels)]
             }
+        }
+        // Hex-named groups: those folders, in their colors; the rest unassigned.
+        if rows.contains(where: { $0.folder != nil && ColorGroups.parseHex($0.name) != nil }) {
+            hexNamed = true
+            self.merged = 0
+            var groups: [Group] = []
+            for r in rows {
+                if let f = r.folder, let hex = ColorGroups.parseHex(r.name), groups.count < ColorGroups.limit {
+                    let name = hex.rest.isEmpty ? ColorGroups.defaultName(groups.count) : hex.rest
+                    groups.append(Group(name: name, hidden: r.hidden, opacity: r.opacity, expanded: f.expanded,
+                                        color: hex.color,
+                                        layers: flatten(f.rows, hidden: false, opacity: 1).map(Self.layer)))
+                } else if let f = r.folder {
+                    unassigned.append(Unassigned(name: r.name, isFolder: true, hidden: r.hidden, opacity: r.opacity,
+                                                 layers: flatten(f.rows, hidden: false, opacity: 1).map(Self.layer)))
+                } else {
+                    unassigned.append(Unassigned(name: r.name, isFolder: false, hidden: r.hidden, opacity: r.opacity,
+                                                 layers: [Self.layer((r.name, false, 1, r.pixels))]))
+                }
+            }
+            self.groups = groups
+            return
         }
         for r in rows {
             if let f = r.folder {
@@ -426,6 +517,13 @@ struct PSDImportPlan {
             return Group(name: name, hidden: g.hidden, opacity: g.opacity, expanded: g.expanded, color: color,
                          layers: layers)
         }
+    }
+
+    /// A layer of a file with hex-named groups: its pixels as coverage.
+    private static func layer(_ l: (name: String, hidden: Bool, opacity: Float, pixels: PSDPicture.Pixels?)) -> Layer {
+        guard var px = l.pixels else { return Layer(name: l.name, hidden: l.hidden, opacity: l.opacity, pixels: nil) }
+        px.rgba = Coverage.coverage(straight: px.rgba, opaque: Coverage.isOpaque(px.rgba))
+        return Layer(name: l.name, hidden: l.hidden, opacity: l.opacity, pixels: px)
     }
 
     /// A layer's straight RGBA inside the whole picture.

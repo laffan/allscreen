@@ -30,7 +30,15 @@ public struct CGAffineTransform: Equatable {
 extension CGPoint { public func applying(_ t: CGAffineTransform) -> CGPoint { self } }
 extension CGSize { public func applying(_ t: CGAffineTransform) -> CGSize { self } }
 extension CGRect { public func applying(_ t: CGAffineTransform) -> CGRect { self } }
+/// (Foundation's on Apple platforms; Linux has none.)
+public class NSFileCoordinator {
+  public struct ReadingOptions: OptionSet { public let rawValue: UInt; public init(rawValue: UInt) { self.rawValue = rawValue }
+    public static let withoutChanges = ReadingOptions(rawValue: 1) }
+  public init() {}
+  public func coordinate(readingItemAt url: URL, options: ReadingOptions = [], error: inout NSError?, byAccessor reader: (URL) -> Void) { reader(url) } }
+public enum CGColorSpaceModel { case unknown, monochrome, rgb, cmyk, lab, deviceN, indexed, pattern, XYZ }
 public class CGColorSpace {
+  public var model: CGColorSpaceModel { .rgb }
   public static let sRGB = "kCGColorSpaceSRGB" as CFString; public static let linearSRGB = "kCGColorSpaceLinearSRGB" as CFString
   public static let genericGrayGamma2_2 = "kCGColorSpaceGenericGrayGamma2_2" as CFString; public static let displayP3 = "kCGColorSpaceDisplayP3" as CFString
   public static let linearGray = "kCGColorSpaceLinearGray" as CFString

@@ -20,6 +20,7 @@ typedef simd_float4 float4;
 typedef simd_int2 int2;
 typedef simd_int4 int4;
 typedef simd_uint2 uint2;
+typedef simd_uint4 uint4;
 typedef unsigned int uint3 __attribute__((ext_vector_type(3)));
 typedef _Float16 half;
 typedef half half4 __attribute__((ext_vector_type(4)));
@@ -38,13 +39,23 @@ namespace metal {
 enum class access { read, write, read_write, sample };
 enum class filter { nearest, linear };
 enum class address { clamp_to_edge, clamp_to_zero, repeat };
-struct sampler { constexpr sampler(filter, address) {} };
+enum class mip_filter { none, nearest, linear };
+struct sampler { constexpr sampler(filter, address) {} constexpr sampler(filter, mip_filter, address) {} };
+struct level { explicit level(float) {} };
 
 template <typename T, access A = access::sample> struct texture2d;
 template <access A> struct texture2d<float, A> {
     float4 read(uint2 coord, uint lod = 0) const;
     void write(float4 v, uint2 coord, uint lod = 0) const;
     float4 sample(sampler s, float2 coord) const;
+    float4 sample(sampler s, float2 coord, level lod) const;
+    uint get_width() const;
+    uint get_height() const;
+};
+
+template <access A> struct texture2d<uint, A> {
+    uint4 read(uint2 coord, uint lod = 0) const;
+    void write(uint4 v, uint2 coord, uint lod = 0) const;
     uint get_width() const;
     uint get_height() const;
 };

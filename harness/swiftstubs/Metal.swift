@@ -47,6 +47,8 @@ public protocol MTLBlitCommandEncoder: MTLCommandEncoder {
   func copy(from sourceBuffer: MTLBuffer, sourceOffset: Int, sourceBytesPerRow: Int, sourceBytesPerImage: Int, sourceSize: MTLSize, to destinationTexture: MTLTexture, destinationSlice: Int, destinationLevel: Int, destinationOrigin: MTLOrigin)
   func copy(from sourceTexture: MTLTexture, sourceSlice: Int, sourceLevel: Int, sourceOrigin: MTLOrigin, sourceSize: MTLSize, to destinationBuffer: MTLBuffer, destinationOffset: Int, destinationBytesPerRow: Int, destinationBytesPerImage: Int)
   func copy(from sourceTexture: MTLTexture, to destinationTexture: MTLTexture)
+  func generateMipmaps(for texture: MTLTexture)
+  func fill(buffer: MTLBuffer, range: Range<Int>, value: UInt8)
   func copy(from sourceTexture: MTLTexture, sourceSlice: Int, sourceLevel: Int, sourceOrigin: MTLOrigin, sourceSize: MTLSize, to destinationTexture: MTLTexture, destinationSlice: Int, destinationLevel: Int, destinationOrigin: MTLOrigin) }
 public struct MTLScissorRect { public init(x: Int, y: Int, width: Int, height: Int) {} }
 public protocol MTLRenderCommandEncoder: MTLCommandEncoder {

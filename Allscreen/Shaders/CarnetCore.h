@@ -2657,6 +2657,500 @@ SPL_INLINE float paintCoverAt(float4 surf, float4 oil)
     return saturate((oil.w + surf.z) * 4.0f);
 }
 
+// ---------------------------------------------------------------------------
+// An imported brush (a Procreate brush file, CarnetTipParams), drawn as
+// Procreate draws it. Each dab stamps the brush's shape image, sized by
+// pressure and turned with the stroke, the Pencil's lean or at random as
+// the brush is set. A Moving grain goes into each dab (tipBlendGrain); the
+// dab then raises how far the stroke has built up at each pixel, its
+// amount (tipAmount): by default a share of what is left, so close dabs
+// run up to full, or, for the glazes, to the dab's own level and no
+// further. What shows is the stroke's opacity times its amount, after
+// wet edges and a Texturized grain, which goes into the whole stroke
+// (tipShown). The amount is kept per stroke (TEX_TIP_AMOUNT); what was on
+// the paper before the stroke is worked back out from it (tipLay, below,
+// with the print), so the ink can be laid as the dabs come. Its ink goes
+// into the stain dry, as the marker's does, and denser ink already there
+// stays.
+//
+// The blends, the grain's contrast and brightness, bleed, the amount and
+// wet edges are Procreate's own (its dab and stroke shaders); where each
+// dab goes, its size, opacity and flow are worked out on its CPU, and are
+// fitted to its previews (docs/imported-brushes.md). Wet mixing and burnt
+// edges are not drawn.
+//
+// A dual brush is two brushes drawn along the same stroke, each with its
+// own dabs, shape, grain and amount (TEX_TIP_AMOUNT2 the second's); what
+// shows is the first's with the second's amount blended in by the brush's
+// combine mode (tipShownDual), as Procreate's stroke shader does.
+//
+// A brush whose shape or grain is one of Procreate's own (the file only
+// names it) has no image: the shape is drawn as a round tip and the grain
+// as a stand-in, noise of about the paper's scale.
+// ---------------------------------------------------------------------------
+
+struct TipFrame {
+    float2 c;          // canvas px: the dab's centre, strewn across the stroke
+    float2 ax;         // unit: the shape image's x across the canvas
+    float2 ay;         // unit: its y
+    float r;           // canvas px: half the tip's size
+    float2 grainCentre; // moving grain origin, in canvas pixels
+    float depth;       // per-stamp grain depth
+    float roundness;   // transverse scale, including pressure
+    float alpha;       // the dab's opacity
+    float transfer;    // its flow
+    float bleed;       // its shape and grain go through saturate(bleed * v + bleedOffset)
+    float bleedOffset;
+};
+
+SPL_INLINE uint tipHash(CarnetDab d)
+{
+    return hashU(uint(d.seed * 65535.0f) ^ hashU(uint(max(d.travel, 0.0f) * 16.0f) + 0x71U));
+}
+
+// The tip's half size at full (canvas px): the tool's, or for a dual
+// brush's second, its own share of it.
+SPL_INLINE float tipRadius(CarnetToolParams T, CarnetTipParams P)
+{
+    return T.radius * (P.sizeScale > 0.0f ? P.sizeScale : 1.0f);
+}
+
+// How far from a dab's centre (canvas px) its tip can reach: its square at
+// full size, turned any way and strewn across the stroke (BrushTip.reach,
+// less its margin). Past it there is nothing to work out.
+SPL_INLINE float tipReach(CarnetToolParams T, CarnetTipParams P)
+{
+    return max(tipRadius(T, P), 0.5f) * (1.4143f + 2.0f * max(P.jitter, 0.0f));
+}
+
+SPL_INLINE TipFrame tipFrame(CarnetDab d, CarnetToolParams T, CarnetTipParams P)
+{
+    TipFrame f;
+    float p = saturate(d.pressure);
+    float size = mix(1.0f, mix(saturate(P.minSize), 1.0f, p), saturate(P.sizePressure));
+    uint h = tipHash(d);
+    size *= 1.0f - saturate(P.sizeJitter) * h01(hashU(h + 0x91U));
+    f.r = max(tipRadius(T, P) * size, 0.5f);
+    // A pattern layer's copy of a dab: its frame is worked out as the dab
+    // was made, then turned (and mirrored) whole, so the copies meet.
+    bool mirrored = d.pad1 > 0.5f * CARNET_TIP_MIRRORED;
+    float turn = mirrored ? d.pad1 - CARNET_TIP_MIRRORED : d.pad1;
+    float2 tx = f2(cos(turn), sin(turn));
+    float2 ty = mirrored ? f2(tx.y, -tx.x) : f2(-tx.y, tx.x);
+    float2 dir = f2(dot(d.dir, tx), dot(d.dir, ty));
+    float2 azimuth = f2(dot(d.azimuth, tx), dot(d.azimuth, ty));
+    float heading = atan2(dir.y, dir.x);
+    // Azimuth: the shape turns with the Pencil's lean a quarter turn on
+    // from the stroke's frame, as Procreate lays it (the same hand gives a
+    // flat tip across both down and sideways strokes there, as the user's
+    // strokes in both apps showed; a tip that follows the stroke lies along
+    // it, as Meander's dashes do in its preview).
+    float lean = length(azimuth) > 1e-3f ? atan2(azimuth.y, azimuth.x) + 1.5707963f : heading;
+    float a = P.angle + (P.azimuth > 0.5f ? lean : clamp(P.rotation, -1.0f, 1.0f) * heading)
+            + saturate(P.scatter) * 3.14159265f * (2.0f * h01(h) - 1.0f);
+    f.ax = tx * cos(a) + ty * sin(a);
+    f.ay = ty * cos(a) - tx * sin(a);
+    float jit = P.jitter * 2.0f * f.r * (2.0f * h01(hashU(h + 0x5bU)) - 1.0f);
+    f.c = d.pos + (ty * dir.x - tx * dir.y) * jit;
+    f.grainCentre = f.c * saturate(P.grainMovement);
+    // Carry grain with the bristles for a short part of the stroke.
+    // Refresh by distance, independent of sample rate and tile batches.
+    if (P.dynamics >= 2.0f && P.dualMode == CARNET_TIP_NORMAL && P.wetMix > 0.0f) {
+        float interval = max(1.0f, 0.5f * tipRadius(T, P));
+        float previous = floor(d.travel / interval) * interval;
+        f.grainCentre = f.c - d.dir * (previous * (1.0f - 0.75f * P.wetMix));
+    }
+    bool dynamicTip = P.dynamics > 0.5f;
+    if (P.flipJitterX > 0.5f && (h & 1U)) f.ax = -f.ax;
+    if (P.flipJitterY > 0.5f && (h & 2U)) f.ay = -f.ay;
+    f.depth = P.grainDepth;
+    if (dynamicTip) {
+        float minimum = min(P.grainDepth, P.depthMinimum);
+        float depth = saturate(d.altitude) * (1.0f - P.depthJitter * h01(hashU(h + 0x64U)));
+        f.depth = mix(minimum, P.grainDepth, depth);
+    }
+    float opacity = dynamicTip ? saturate(d.reservoir) : p;
+    f.roundness = clamp(P.roundness, 0.05f, 1.0f);
+    if (P.dynamics >= 2.0f)
+        f.roundness *= max(0.05f, mix(P.roundnessMinimum, 1.0f, opacity));
+    float flow = dynamicTip ? saturate(d.dt) : mix(1.0f, p, saturate(P.flowPressure));
+    float bleed = dynamicTip ? saturate(d.strokeTime) : p;
+    f.alpha = mix(1.0f, P.opacityPressure < 0.0f ? 1.0f - opacity : opacity, saturate(abs(P.opacityPressure)))
+            * (1.0f - saturate(P.opacityJitter) * h01(hashU(h + 0x2dU)));
+    // A dual brush's second brush: its opacity goes into each dab (the
+    // stroke's, the first's, into what shows).
+    if (P.secondPass > 0.5f) f.alpha *= saturate(P.opacity);
+    else if (dynamicTip) f.alpha *= saturate(P.dabOpacity);
+    // Speed > Opacity: faster, fainter.
+    if (P.speedOpacity != 0.0f && P.speedFull > 0.0f) {
+        float v = max(d.speed, 0.0f) / P.speedFull;
+        // A soft knee avoids pinning all fast strokes to minimum opacity.
+        f.alpha *= saturate(1.0f - P.speedOpacity * (dynamicTip ? v / (1.0f + v) : saturate(v)));
+    }
+    if (P.dynamics >= 2.0f) {
+        // The modulated Divide pair needs an established mask at first
+        // contact. If both tips start empty their pressure terms cancel.
+        if (P.dualMode == CARNET_TIP_DIVIDE && P.modulated > 0.5f) {
+            if (P.secondPass > 0.5f) {
+                float light = (1.0f - opacity) * (1.0f - opacity);
+                flow = max(flow, P.flow * (1.0f - saturate(P.opacityPressure)) * light * light);
+            } else {
+                flow *= 1.0f + opacity;
+            }
+        }
+        // Only the strongest stamp survives maximum transfer. Bring out
+        // the subtractive grain at firm pressure without cutting the wash.
+        if (P.dualMode == CARNET_TIP_DIFFERENCE && P.secondPass > 0.5f && P.maxTransfer > 0.5f)
+            f.alpha = saturate(f.alpha * (0.4f + 4.0f * opacity * opacity));
+    }
+    f.transfer = saturate(saturate(P.flow) * flow);
+    // Bleed: light pressure lets only what is dense enough through, past
+    // a floor that rises as the pressure falls; the more bleed, the harder
+    // the edge, so a full-bleed brush lays crisp, solid stamps. (Procreate
+    // works out bleed and bleedOffset on its CPU; this rule was fitted to
+    // the previews of 131 bleed brushes.)
+    float bleedAmount = saturate(P.bleedPressure);
+    float edge = max(1.0f - bleedAmount, 0.05f), above = bleedAmount * (1.0f - bleed);
+    f.bleed = 1.0f / edge;
+    f.bleedOffset = -above / edge;
+    return f;
+}
+
+// Where canvas point x falls on the shape image (xy, 0..1 each way), and
+// z 1 inside the tip's square, 0 outside it.
+SPL_INLINE float3 tipLocal(float2 x, TipFrame f, CarnetTipParams P)
+{
+    float2 rel = x - f.c;
+    float u = dot(rel, f.ax) / f.r;
+    float v = dot(rel, f.ay) / (f.r * f.roundness);
+    if (abs(u) > 1.0f || abs(v) > 1.0f) return float3(0.0f);
+    if (P.flipX > 0.5f) u = -u;
+    if (P.flipY > 0.5f) v = -v;
+    float3 o;
+    o.x = 0.5f + 0.5f * u;
+    o.y = 0.5f + 0.5f * v;
+    o.z = 1.0f;
+    return o;
+}
+
+// Texturized grain stays on the page. Moving grain uses the origin
+// computed for this stamp in tipFrame, including any wet carry.
+SPL_INLINE float2 tipGrainUV(float2 x, TipFrame f, CarnetTipParams P)
+{
+    float2 g = P.texturized > 0.5f ? x : x - f.grainCentre;
+    float2 tile = max(P.grainSize, f2(1.0f, 1.0f)) * max(P.grainScale, 0.01f);
+    return f2(g.x / tile.x, g.y / tile.y) + P.grainOffset;
+}
+
+// Approximate wet pickup on unpainted paper: some grain follows the
+// tip and some remains in the sheet. The stationary tap keeps pigment
+// variation across the length of fast strokes.
+SPL_INLINE float2 tipPaperUV(float2 x, CarnetTipParams P)
+{
+    float2 tile = max(P.grainSize, f2(1.0f, 1.0f)) * max(P.grainScale, 0.01f);
+    return f2(x.x / tile.x, x.y / tile.y) + P.grainOffset;
+}
+
+SPL_INLINE float tipWetGrain(float moving, float paper, CarnetTipParams P)
+{
+    if (P.dynamics >= 2.0f)
+        return mix(moving, saturate(0.5f + 2.5f * (paper - 0.5f)), 0.18f * P.wetMix);
+    return mix(moving, paper, 0.75f * P.wetMix);
+}
+
+// The mip levels to sample the images at, so that an image much larger
+// than it is drawn (they run to 2048 px, stamped a few dozen across) is
+// averaged down rather than picked at: a canvas pixel to a texel.
+SPL_INLINE float tipShapeLevel(TipFrame f, CarnetTipParams P)
+{
+    float across = max(max(P.shapeSize.x, P.shapeSize.y), 1.0f);
+    return max(log2(across / max(2.0f * f.r, 1.0f)), 0.0f);
+}
+
+// A Moving grain is sampled at full size, as Procreate does: averaged
+// down, a fine grain turns flat grey, and blends such as Linear Burn,
+// which only let its light through, then take nearly all of it (the
+// close dabs smooth what it picks at). A Texturized grain, sampled once
+// where each pixel lies, is averaged down.
+SPL_INLINE float tipGrainLevel(CarnetTipParams P)
+{
+    return P.texturized > 0.5f ? max(-log2(max(P.grainScale, 0.01f)), 0.0f) : 0.0f;
+}
+
+// The stand-in grain (no image): paper-scale specks, about half light and
+// half dark, with soft edges between, 0..1.
+SPL_INLINE float tipStandInGrain(float2 x, TipFrame f, CarnetTipParams P, float res)
+{
+    float move = P.texturized > 0.5f ? 0.0f : saturate(P.grainMovement);
+    float2 g = x - move * f.c;
+    float k = 1.0f / max(3.0f * res, 0.5f);
+    return smoothstep(-0.18f, 0.18f, fbm(g * k, 3, 0x6a1U));
+}
+
+// Procreate's blend of b into a, one channel (its blend modes by the
+// brush file's numbers: 0 Normal, 1 Multiply, 2 Screen, 3 Add, 4 Lighten,
+// 5 Exclusion, 6 Difference, 7 Subtract, 8 Linear Burn, 9 Colour Dodge,
+// 10 Colour Burn, 11 Overlay, 12 Hard Light, 17 Soft Light, 19 Darken,
+// 20 Hard Mix, 21 Vivid Light, 22 Linear Light, 23 Pin Light, 26 Divide).
+// The colour-only modes leave a as it is.
+SPL_INLINE float tipVivid(float a, float b)
+{
+    float burn = 1.0f - saturate((1.0f - a) / max(2.0f * b, 6.1e-5f));
+    float dodge = saturate(a / max(1.0f - 2.0f * (b - 0.5f), 6.1e-5f));
+    return saturate(b < 0.5f ? burn : dodge);
+}
+
+SPL_INLINE float tipBlendChannel(int mode, float a, float b)
+{
+    switch (mode) {
+    case 0:  return (1.0f - b) * a + b;
+    case 1:  return saturate(a * b);
+    case 2:  return saturate(1.0f - (1.0f - a) * (1.0f - b));
+    case 3:  return saturate(a + b);
+    case 4:  return saturate(max(a, b));
+    case 5:  return saturate(a + b - 2.0f * a * b);
+    case 6:  return saturate(abs(b - a));
+    case 7:  return saturate(a - b);
+    case 8:  return saturate(a + b - 1.0f);
+    case 9:  return saturate(a / max(1.0f - b, 6.1e-5f));
+    case 10: return 1.0f - saturate((1.0f - a) / max(b, 6.1e-5f));
+    case 11: return saturate(a < 0.5f ? 2.0f * a * b : 1.0f - 2.0f * (1.0f - a) * (1.0f - b));
+    case 12: return saturate(b < 0.5f ? 2.0f * a * b : 1.0f - 2.0f * (1.0f - a) * (1.0f - b));
+    case 17: {
+        float c = 0.5f * a + 0.25f;
+        return saturate(b < 0.5f ? 2.0f * b * c : 1.0f - 2.0f * (1.0f - b) * (1.0f - c));
+    }
+    case 19: case 34: return saturate(min(a, b));
+    case 20: return tipVivid(a, b) >= 0.5f ? 1.0f : 0.0f;
+    case 21: return tipVivid(a, b);
+    case 22: return saturate(b < 0.5f ? a - 1.0f + 2.0f * b : a + 2.0f * (b - 0.5f));
+    case 23: return saturate(b < 0.5f ? min(a, 2.0f * b) : max(a, 2.0f * (b - 0.5f)));
+    case 26: return saturate(a / max(b, 6.1e-5f));
+    default: return saturate(a);
+    }
+}
+
+// The grain g (0..1, white letting paint through) into a value s, as
+// Procreate does it: the grain's contrast and brightness first, then the
+// blend, by depth. 27 Height and 28 Linear Height, grain-only modes, push
+// the grain up through s (depth the height) instead.
+SPL_INLINE float tipBlendGrain(int mode, float s, float g, float depth, float contrast, float brightness)
+{
+    float G = saturate((contrast + 1.0f) * (g - 0.5f) + brightness + 0.5f);
+    if (mode == 27) return saturate(s * 12.0f * depth - G);
+    if (mode == 28) {
+        float t = s * 12.0f * depth;
+        return saturate(max(t * (1.0f - G), saturate(t - G)));
+    }
+    return mix(s, tipBlendChannel(mode, s, G), saturate(depth));
+}
+
+// One dab at a pixel, 0..1: the shape there (`shape`, the image sampled
+// at tipLocal; ignored for a round tip), with a Moving grain (`grain`, the
+// image sampled at tipGrainUV; ignored without one) blended in, through
+// the dab's bleed, at its opacity.
+SPL_INLINE float tipDab(float2 x, TipFrame f, CarnetTipParams P, float shape, float grain, float res)
+{
+    float s;
+    if (P.hasShape > 0.5f) {
+        s = P.shapeInvert > 0.5f ? 1.0f - shape : shape;
+    } else {
+        float2 rel = x - f.c;
+        float u = dot(rel, f.ax);
+        float v = dot(rel, f.ay) / clamp(P.roundness, 0.05f, 1.0f);
+        float rho = sqrt(u * u + v * v);
+        float edge = max(mix(0.5f, 0.02f, saturate(P.hardness)) * f.r, max(res, 0.75f));
+        s = saturate((f.r - rho) / edge);
+    }
+    if (s <= 0.0f) return 0.0f;
+    if (P.texturized < 0.5f && P.grainDepth > 0.0f) {
+        float g = P.hasGrain > 0.5f ? grain : tipStandInGrain(x, f, P, res);
+        if (P.grainInvert > 0.5f && P.hasGrain > 0.5f) g = 1.0f - g;
+        s = tipBlendGrain(int(P.grainBlend), s, g, f.depth, P.grainContrast, P.grainBrightness);
+    }
+    return saturate(f.bleed * s + f.bleedOffset) * f.alpha;
+}
+
+// The stroke's amount at a pixel after one more dab (`a`, tipDab, with
+// flow `t`). By default each dab covers its share of what is left, so the
+// amount runs up to full under close dabs; modulated, the share also goes
+// by what is left. A glaze (maxTransfer) raises it to the dab's own level
+// and no further: a * t, or modulated, that share of the way to t.
+SPL_INLINE float tipAmount(float A, float a, float t, CarnetTipParams P)
+{
+    if (P.maxTransfer > 0.5f) {
+        float v = P.modulated > 0.5f ? mix(A, t, a) : a * t;
+        return max(A, v);
+    }
+    float d = (P.modulated > 0.5f ? a * (1.0f - A) : a) * t;
+    return max(A, d + (1.0f - d) * A);
+}
+
+// How much of the stroke shows where its amount is A (and, for a dual
+// brush, its second brush's is B), before its opacity: wet edges hold the
+// middle back from the edges, a Texturized grain (`grain`, sampled where
+// the pixel lies on the paper) goes in, and then the second brush, by the
+// combine mode (P.dualMode - 1, a blend as the grain's, the first's value
+// under the second's amount). Neither the grain nor the second brush adds
+// paint where the first has none, except in Normal, where the second
+// brush is laid over the first as a stroke of its own. A brush with an
+// alpha threshold shows solid wherever that passes it, and nowhere else.
+SPL_INLINE float tipShownDual(float A, float B, float grain, CarnetTipParams P)
+{
+    bool dual = P.dualMode > 0.5f;
+    if (A <= 0.0f && (!dual || B <= 0.0f)) return 0.0f;
+    float shown = 0.0f;
+    if (A > 0.0f) {
+        float k = 4.5f * A;
+        shown = mix(A, 1.0f - abs(sin(k) / k), saturate(P.wetEdges));
+    }
+    if (P.texturized > 0.5f && P.grainDepth > 0.0f && shown > 0.0f) {
+        float g = P.grainInvert > 0.5f && P.hasGrain > 0.5f ? 1.0f - grain : grain;
+        shown = tipBlendGrain(int(P.grainBlend), shown, g, P.grainDepth, P.grainContrast, P.grainBrightness);
+    }
+    int mode = int(P.dualMode + 0.5f) - 1;
+    if (dual) shown = tipBlendChannel(mode, shown, saturate(B));
+    if (!dual || mode != 0) {
+        float more = saturate(shown - A);
+        shown = more > 0.0f ? A + min(1.0f, 63.75f * A) * more : shown;
+    }
+    // Alpha threshold: past it the stroke is solid, short of it nothing.
+    if (P.alphaThreshold >= 0.0f) shown = shown > P.alphaThreshold ? 1.0f : 0.0f;
+    return shown;
+}
+
+SPL_INLINE float tipShown(float A, float grain, CarnetTipParams P)
+{
+    return tipShownDual(A, 0.0f, grain, P);
+}
+
+// The packed amount (TEX_TIP_AMOUNT): this stroke's, or none.
+SPL_INLINE float tipAmountOf(uint packed, CarnetTipParams P)
+{
+    return (packed >> 16) == uint(P.serial) ? float(packed & 0xffffU) / 65535.0f : 0.0f;
+}
+
+SPL_INLINE uint tipPackAmount(float A, CarnetTipParams P)
+{
+    return (uint(P.serial) << 16) | uint(round(saturate(A) * 65535.0f));
+}
+
+// The inverted imported brush: its tip takes the marks it covers (`cover`,
+// a dab, tipDab, at the stroke's opacity), by how far it moved (a first
+// touch as a whole tip's breadth), as the marker's nib does.
+SPL_CONSTANT float INVERT_TIP = 5.0f;
+
+SPL_INLINE float tipEraseKeep(float cover, CarnetDab d, TipFrame f)
+{
+    if (cover <= 0.0f) return 1.0f;
+    float travel = d.ds > 0.0f ? min(d.ds / (2.0f * f.r), 1.0f) : (d.travel <= 0.0f ? 1.0f : 0.0f);
+    float dwell = 3.0f * max(d.dt, 0.0f);
+    return exp(-INVERT_TIP * cover * (travel + dwell));
+}
+
+// ---------------------------------------------------------------------------
+// The inverted tool (a double tap on the Pencil's barrel): the tool as it
+// is set, its size, pressure, grain, hairs, bristles, nib or sponge face,
+// takes away instead of laying down. Where it bears it takes every kind of
+// mark alike: graphite and coloured lead, wet and dried ink and marker ink,
+// wet paint and dried paint (with what was baked under it). The paper and
+// the dents pressed into it stay. Each dab gives the share of what is
+// there that it leaves (`keep`, 0..1); the shares multiply, so the result
+// does not depend on how the dabs are batched.
+// ---------------------------------------------------------------------------
+
+SPL_CONSTANT float INVERT_MARKER = 6.0f;   // marks taken per nib's breadth of travel at full cover
+SPL_CONSTANT float INVERT_OIL    = 3.0f;   // per unit of bristle contact and travel
+SPL_CONSTANT float INVERT_SPONGE = 3.5f;   // per unit of face contact and travel
+
+// Share left at canvas point x by one dab of the inverted tool. `paperH`
+// is the paper's height there, `burnish` the pencil's dents, `cover` how
+// much paint fills the tooth (paintCoverAt) and `paint` its volume (wet
+// plus dried).
+SPL_INLINE float invertKeep(float2 x, CarnetDab d, CarnetToolParams T, CarnetSurfaceParams S,
+                            float paperH, float burnish, float cover, float paint)
+{
+    float p = saturate(d.pressure);
+    if (T.kind == CARNET_TOOL_PENCIL) {
+        // The lead's own contact, as the pencil eraser (pencilErase).
+        PencilOut o = pencilDab(x, d, T, paperH, burnish, cover, S);
+        if (o.k <= 0.0f) return 1.0f;
+        float reach = 0.30f + 0.70f * smoothstep(0.30f, 0.62f, paperH);
+        return exp(-PENCIL_ERASE * o.k * reach * (1.0f - 0.5f * saturate(burnish)));
+    }
+    if (T.kind == CARNET_TOOL_INK) {
+        // The ink brush's nib and hairs, as the brush eraser.
+        return inkEraseKeep(x, d, T, S);
+    }
+    if (T.kind == CARNET_TOOL_MARKER) {
+        // The felt's print, streaks and frayed ends: each sweep of the nib
+        // takes by its cover and how far it moved, a first touch as a
+        // whole sweep (a dot), a nib held still a little more each moment.
+        float c = markerCover(x, d, T, S.resScale);
+        if (c <= 0.0f) return 1.0f;
+        float2 h = markerHalf(T.radius, d.pressure);
+        float travel = d.ds > 0.0f ? min(d.ds / (2.0f * h.y), 1.0f) : (d.travel <= 0.0f ? 1.0f : 0.0f);
+        float dwell = 4.0f * max(d.dt, 0.0f);
+        return exp(-INVERT_MARKER * c * (travel + dwell));
+    }
+    if (T.kind == CARNET_TOOL_OIL) {
+        // The filbert's bristles, biting first on the tops of the tooth at
+        // a light touch, as the brush paints (oilContact, a brush half full).
+        float R = max(T.radius, 1.0f);
+        float2 uv = oilLocal(x, d, R);
+        if (abs(uv.x) >= 1.0f || abs(uv.y) >= 1.0f) return 1.0f;
+        float k = oilContact(uv, d, T, paperH, paint, 0.5f, S);
+        if (k <= 0.0f) return 1.0f;
+        float travel = min(d.ds / (R * oilFootprint(p)), 1.0f);
+        float dwell = 1.5f * max(d.dt, 0.0f);
+        return exp(-INVERT_OIL * k * (0.35f + 0.65f * p) * (travel + dwell));
+    }
+    // The sponge: its face, holes and outline, as it bears.
+    float k = spongeContact(x, d, T, S);
+    if (k <= 0.0f) return 1.0f;
+    float travel = min(d.ds / max(inkSpongeRadius(p, T), 1.0f), 1.0f);
+    float dwell = 2.0f * max(d.dt, 0.0f);
+    return exp(-INVERT_SPONGE * k * (travel + dwell));
+}
+
+struct InvertOut {
+    float4 base;
+    float4 surf;
+    float4 oil;
+    float4 stain;
+    float4 ink;
+};
+
+// Every mark at a pixel, `keep` of it left: graphite (surf.x), dried paint
+// (its height, surf.z, and what the base holds over the paper), wet paint
+// (oil.w), the stain (dried and marker ink) and wet ink with its water.
+// Wet paint is soft and thick (its cover hardly changes until little is
+// left), so it comes away faster: keep to the fourth power, as the solvent
+// lifts wet paint several times faster than dried. The dents (surf.y), the
+// paint's relief setting (surf.w) and the lead's and wet paint's colours
+// stay, so what is left looks as it did, thinner.
+SPL_CONSTANT float INVERT_WET_PAINT = 4.0f;
+
+SPL_INLINE InvertOut invertTake(float keep, float4 base, float4 surf, float4 oil, float4 stain, float4 ink)
+{
+    InvertOut o;
+    float k = saturate(keep);
+    float take = 1.0f - k;
+    o.base = f4(lerp(base.xyz, float3(1.0f), take), base.w + (1.0f - base.w) * take);
+    o.surf = f4(max(surf.x, 0.0f) * k, surf.y, max(surf.z, 0.0f) * k, surf.w);
+    o.oil = f4(oil.xyz, max(oil.w, 0.0f) * pow(k, INVERT_WET_PAINT));
+    o.stain = stain * k;
+    o.ink = ink * k;
+    return o;
+}
+
+// Whether a pixel holds anything the inverted tool could take.
+SPL_INLINE bool invertHasMarks(float4 base, float4 surf, float4 oil, float4 stain, float4 ink)
+{
+    return surf.x > 0.0f || surf.z > 0.0f || oil.w > 0.0f || base.w < 1.0f
+        || stain.x + stain.y + stain.z + stain.w > 0.0f || ink.w > 0.0f || ink.x + ink.y + ink.z > 0.0f;
+}
+
 // Initial paint on a freshly loaded brush texel (uv in -1..1 brush space).
 SPL_INLINE float4 oilBrushLoadTexel(float2 uv, CarnetToolParams T, float seed)
 {
@@ -2782,6 +3276,31 @@ SPL_INLINE float3 markerPrintDensity(float3 full, float m)
     float d = -log(max(srgbToLinear(1.0f - dark), 1e-4f));
     float top = max(full.x, max(full.y, full.z));
     return full * min(d / max(top, 1e-4f), 1.0f);
+}
+
+// An imported brush's stroke over a pixel inked to `m` (printInk) as it
+// shows more (or, as wet edges hold its middle back, less): from covering
+// `was` (the stroke's opacity times tipShown, before these dabs) to `now`.
+// What was printed before the stroke is worked back out, so the result is
+// the same however the dabs come. The ink is the marker's
+// (markerPrintDensity), so it prints as it covers (tipPrint).
+SPL_INLINE float tipLay(float m, float was, float now)
+{
+    if (now == was) return m;
+    float ratio = (1.0f - saturate(now)) / (1.0f - min(was, 0.999f));
+    return saturate(1.0f - (1.0f - saturate(m)) * ratio);
+}
+
+// The stain after tipLay took the print from `m` to `laid`, of colour
+// density `colour` (markerDensity): where the stroke's own ink is what
+// shows, it goes to the new print, lighter too; where denser ink was there
+// before, that stays.
+SPL_INLINE float3 tipPrint(float3 stain, float3 colour, float m, float laid)
+{
+    float3 before = markerPrintDensity(colour, m), after = markerPrintDensity(colour, laid);
+    return f3(stain.x <= before.x + 1e-3f ? after.x : max(stain.x, after.x),
+              stain.y <= before.y + 1e-3f ? after.y : max(stain.y, after.y),
+              stain.z <= before.z + 1e-3f ? after.z : max(stain.z, after.z));
 }
 
 // ---------------------------------------------------------------------------

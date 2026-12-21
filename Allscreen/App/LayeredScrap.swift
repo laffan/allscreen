@@ -118,6 +118,15 @@ struct LayerStack: Codable {
     /// (1: a landscape page shown upright as portrait), nil: none. The
     /// pixels are not turned; the page opens turned so.
     var quarterTurns: Int? = nil
+    /// From a Photoshop file with hex-named groups: its folders not named
+    /// with a hex color (each a folder of its layers) and its layers
+    /// outside every folder, top first. Kept, but neither shown nor
+    /// printed, until put in a group (Unassigned, beside + in the groups
+    /// bar). Nil: none.
+    var unassigned: [LayerNode]? = nil
+    /// The step that puts the unassigned in groups is still to show (the
+    /// first time the project opens after its import).
+    var assignPending: Bool? = nil
 
     // MARK: Clipping
 
@@ -177,6 +186,19 @@ struct LayerStack: Codable {
             }
         }
         walk(rows)
+        return out
+    }
+
+    /// Every layer kept, the unassigned's too (top first, those last):
+    /// the files that are the project's.
+    var allLayerIDs: [UUID] {
+        var out = layerIDs
+        func walk(_ rows: [LayerNode]) {
+            for r in rows {
+                if r.isFolder { walk(r.children) } else { out.append(r.id) }
+            }
+        }
+        walk(unassigned ?? [])
         return out
     }
 
@@ -351,6 +373,57 @@ struct LayerStack: Codable {
         guard id != folder, !isInside(folder, id), node(folder)?.isFolder == true, let n = remove(id) else { return }
         insert(n, at: LayerSlot(folder: folder, index: 0))
     }
+
+    // MARK: Unassigned
+
+    /// An unassigned item, by its id.
+    func unassignedItem(_ id: UUID) -> LayerNode? { unassigned?.first { $0.id == id } }
+
+    /// Takes an unassigned item out of the list.
+    @discardableResult
+    mutating func takeUnassigned(_ id: UUID) -> LayerNode? {
+        guard let i = unassigned?.firstIndex(where: { $0.id == id }) else { return nil }
+        let n = unassigned?.remove(at: i)
+        if unassigned?.isEmpty == true { unassigned = nil }
+        return n
+    }
+
+    /// An item's layers, ready to go in a group: a folder's in order, each
+    /// hidden with it and at its opacity times the folder's.
+    static func layers(of n: LayerNode) -> [LayerNode] {
+        guard n.isFolder else { return [n] }
+        return n.children.flatMap { c -> [LayerNode] in
+            layers(of: c).map { l in
+                var l = l
+                l.hidden = l.hidden || n.hidden
+                l.opacity *= n.opacity
+                l.clipped = nil
+                l.clipping = nil
+                return l
+            }
+        }
+    }
+
+    /// Puts an unassigned item's layers at the top of a color group.
+    /// False (nothing changed) when either is gone.
+    @discardableResult
+    mutating func assign(_ id: UUID, toGroup group: UUID) -> Bool {
+        guard groups.contains(where: { $0.id == group }), let n = takeUnassigned(id) else { return false }
+        update(group) { g in g.children.insert(contentsOf: Self.layers(of: n), at: 0) }
+        return true
+    }
+
+    /// Makes an unassigned item a color group of its own, at the top, in
+    /// `color`: a folder keeps its name, a layer gets a group named as
+    /// groups are. False when there are already as many groups as can be.
+    @discardableResult
+    mutating func makeGroup(of id: UUID, color: [Float]) -> Bool {
+        guard groups.count < ColorGroups.limit, let n = takeUnassigned(id) else { return false }
+        let name = n.isFolder && !n.name.isEmpty ? n.name : ColorGroups.defaultName(groups.count)
+        rows.insert(LayerNode(id: UUID(), name: name, isFolder: true, children: Self.layers(of: n), color: color),
+                    at: 0)
+        return true
+    }
 }
 
 // MARK: - Pictures
@@ -433,6 +506,23 @@ enum LayerPictures {
         flatten([(image, 1)], width: width, height: height)
     }
 
+    /// `image`, lying at (`x`, `y`) (from the top left) in a whole of
+    /// `width` x `height`, drawn into a whole of `outWidth` x `outHeight`
+    /// (transparent elsewhere), to stretch over the whole as the layers'
+    /// pictures do.
+    static func placed(_ image: CGImage, x: Int, y: Int, inWidth width: Int, height: Int,
+                       scaledTo outWidth: Int, _ outHeight: Int) -> CGImage? {
+        guard width > 0, height > 0, outWidth > 0, outHeight > 0, let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(data: nil, width: outWidth, height: outHeight, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        let kx = Double(outWidth) / Double(width), ky = Double(outHeight) / Double(height)
+        ctx.interpolationQuality = .high
+        // The context's y runs up from the bottom.
+        ctx.draw(image, in: CGRect(x: Double(x) * kx, y: Double(height - y - image.height) * ky,
+                                   width: Double(image.width) * kx, height: Double(image.height) * ky))
+        return ctx.makeImage()
+    }
+
     /// A PNG of a picture.
     static func png(_ image: CGImage) -> Data? {
         let out = NSMutableData()
@@ -492,14 +582,33 @@ enum PSDFile {
         case tooLarge
     }
 
+    /// Told the share of a file read so far, on the reading thread.
+    private final class ReadProgress {
+        let report: (Double) -> Void
+        init(_ report: @escaping (Double) -> Void) { self.report = report }
+    }
+
     /// Reads a .psd or .psb. A file without layers comes in as one layer
-    /// of its merged picture.
-    static func read(_ data: Data) throws -> PSDPicture {
+    /// of its merged picture (the merged picture of a file with layers is
+    /// not decoded). `progress` is told the share of the file read so
+    /// far (0...1), on the reading thread, after each layer.
+    static func read(_ data: Data, progress: ((Double) -> Void)? = nil) throws -> PSDPicture {
         var doc = PSDDocument()
         var error = [CChar](repeating: 0, count: 256)
+        let box = progress.map { Unmanaged.passRetained(ReadProgress($0)) }
+        defer { box?.release() }
+        var options = PSDReadOptions()
+        options.skipMergedWithLayers = 1
+        if let box = box {
+            options.context = box.toOpaque()
+            options.progress = { context, share in
+                guard let context = context else { return }
+                Unmanaged<ReadProgress>.fromOpaque(context).takeUnretainedValue().report(share)
+            }
+        }
         let ok: Int32 = data.withUnsafeBytes { raw in
             guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
-            return psd_read(base, raw.count, &doc, &error, error.count)
+            return psd_read_with(base, raw.count, &options, &doc, &error, error.count)
         }
         guard ok != 0 else { throw Failure.unreadable(String(cString: error)) }
         defer { psd_free(&doc) }
@@ -537,6 +646,10 @@ enum PSDFile {
                     let n = Int(l.width) * Int(l.height) * 4
                     pixels = PSDPicture.Pixels(left: Int(l.left), top: Int(l.top), width: Int(l.width),
                                                height: Int(l.height), rgba: Array(UnsafeBufferPointer(start: rgba, count: n)))
+                    // Copied: the reader's own pixels go now, so a large file
+                    // isn't held twice.
+                    free(rgba)
+                    doc.layers[i].rgba = nil
                 }
                 add(PSDPicture.Row(name: name, hidden: l.hidden != 0, opacity: opacity, folder: nil, pixels: pixels))
             }

@@ -26,7 +26,14 @@ typedef struct {
     size_t at;
     int ok;
     int big;   // a .psb: some lengths are 8 bytes
+    // Told the share of the file read so far, now and then (may be NULL).
+    void (*progress)(void *context, double share);
+    void *context;
 } Reader;
+
+static void report(const Reader *r) {
+    if (r->progress && r->n > 0) r->progress(r->context, r->at >= r->n ? 1.0 : (double)r->at / (double)r->n);
+}
 
 static int need(Reader *r, size_t k) {
     if (!r->ok || k > r->n || r->at > r->n - k) { r->ok = 0; return 0; }
@@ -537,7 +544,10 @@ static int read_layer_info(Reader *r, size_t end, int depth, int mode, PSDDocume
     if (!recs) return 0;
     int ok = 1;
     for (int i = 0; i < n && ok; ++i) ok = read_record(r, &recs[i]);
-    for (int i = 0; i < n && ok; ++i) ok = read_layer_pixels(r, &recs[i], depth, mode);
+    for (int i = 0; i < n && ok; ++i) {
+        ok = read_layer_pixels(r, &recs[i], depth, mode);
+        report(r);
+    }
     if (ok && r->at > end) ok = 0;
     if (ok) {
         apply_clipping(recs, n);
@@ -558,8 +568,13 @@ static int read_layer_info(Reader *r, size_t end, int depth, int mode, PSDDocume
 // MARK: - Reading
 
 int psd_read(const uint8_t *data, size_t length, PSDDocument *out, char *error, size_t errorLength) {
+    return psd_read_with(data, length, NULL, out, error, errorLength);
+}
+
+int psd_read_with(const uint8_t *data, size_t length, const PSDReadOptions *options, PSDDocument *out,
+                  char *error, size_t errorLength) {
     memset(out, 0, sizeof *out);
-    Reader r = {data, length, 0, 1, 0};
+    Reader r = {data, length, 0, 1, 0, options ? options->progress : NULL, options ? options->context : NULL};
     if (u32(&r) != fourcc("8BPS")) { fail(error, errorLength, "This is not a Photoshop file."); return 0; }
     int version = u16(&r);
     if (version != 1 && version != 2) { fail(error, errorLength, "This Photoshop version (%d) can't be read.", version); return 0; }
@@ -650,8 +665,11 @@ int psd_read(const uint8_t *data, size_t length, PSDDocument *out, char *error, 
         seek(&r, sectionEnd);
     }
 
-    // The merged image.
-    if (r.ok && r.at + 2 <= r.n) {
+    // The merged image (left alone, when asked, if there are layers).
+    int pixelLayers = 0;
+    for (int i = 0; i < out->layerCount; ++i) pixelLayers += out->layers[i].kind == PSD_LAYER_PIXELS;
+    int wantMerged = !(options && options->skipMergedWithLayers && pixelLayers > 0);
+    if (wantMerged && r.ok && r.at + 2 <= r.n) {
         int compression = u16(&r);
         int colors = color_channels(mode);
         int count = channels < colors ? channels : colors + (channels > colors ? 1 : 0);
@@ -706,6 +724,7 @@ int psd_read(const uint8_t *data, size_t length, PSDDocument *out, char *error, 
         psd_free(out);
         return 0;
     }
+    if (r.progress) r.progress(r.context, 1.0);
     return 1;
 }
 

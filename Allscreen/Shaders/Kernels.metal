@@ -221,6 +221,191 @@ kernel void k_marker(constant CarnetUniforms& U                [[buffer(BUF_UNIF
 }
 
 // ---------------------------------------------------------------------------
+// An imported brush: one threadgroup per touched tile, as k_marker. Each
+// dab raises the stroke's amount at the pixel (carnet::tipDab,
+// carnet::tipAmount, kept in TEX_TIP_AMOUNT across batches), and the stain
+// prints the stroke as it now shows (carnet::tipShownDual, carnet::tipLay,
+// carnet::tipPrint), its ink dry. A dual brush's second brush's dabs come
+// in a pass of their own (secondPass), raising its amount (TEX_TIP_AMOUNT2)
+// with its own settings and images (BUF_TIP2, TEX_TIP_SHAPE2,
+// TEX_TIP_GRAIN2); both passes show the two amounts combined.
+// ---------------------------------------------------------------------------
+constexpr sampler tipInside(filter::linear, mip_filter::linear, address::clamp_to_edge);
+constexpr sampler tipTiled(filter::linear, mip_filter::linear, address::repeat);
+
+// One dab at x (carnet::tipDab), the brush's images sampled (no image: the
+// round tip or the stand-in grain).
+static float tipDabValue(float2 x, CarnetDab d, constant CarnetUniforms& U, constant CarnetTipParams& P,
+                         texture2d<float, access::sample> shape, texture2d<float, access::sample> grain,
+                         thread carnet::TipFrame& f)
+{
+    // Clamped to its edge, not to zero: an inverted shape's zero is paint.
+    CarnetTipParams tp = P;
+    // Most of a tile is past any one dab: left before the tip's turn is
+    // worked out.
+    float2 rel = x - d.pos;
+    float reach = carnet::tipReach(U.tool, tp);
+    if (dot(rel, rel) > reach * reach) return 0.0f;
+    f = carnet::tipFrame(d, U.tool, tp);
+    float3 l = carnet::tipLocal(x, f, tp);
+    if (l.z <= 0.0f) return 0.0f;
+    float s = tp.hasShape > 0.5f ? shape.sample(tipInside, l.xy, level(carnet::tipShapeLevel(f, tp))).x : 1.0f;
+    float g = tp.hasGrain > 0.5f && tp.texturized < 0.5f
+        ? grain.sample(tipTiled, carnet::tipGrainUV(x, f, tp), level(carnet::tipGrainLevel(tp))).x : 0.5f;
+    if ((tp.dynamics < 2.0f || tp.dualMode == CARNET_TIP_NORMAL) && tp.wetMix > 0.0f && tp.hasGrain > 0.5f && tp.texturized < 0.5f && tp.grainMovement > 0.0f) {
+        float paper = grain.sample(tipTiled, carnet::tipPaperUV(x, tp), level(0.0f)).x;
+        g = carnet::tipWetGrain(g, paper, tp);
+    }
+    return carnet::tipDab(x, f, tp, s, g, U.surface.resScale);
+}
+
+kernel void k_tip(constant CarnetUniforms& U                [[buffer(BUF_UNIFORMS)]],
+                  device const CarnetDab* dabs               [[buffer(BUF_DABS)]],
+                  device const uint2* bins                  [[buffer(BUF_TILES)]],
+                  constant CarnetTipParams& P               [[buffer(BUF_TIP)]],
+                  constant CarnetTipParams& P2              [[buffer(BUF_TIP2)]],
+                  texture2d<float, access::read_write> stain [[texture(TEX_STAIN)]],
+                  texture2d<float, access::sample> shape    [[texture(TEX_TIP_SHAPE)]],
+                  texture2d<float, access::sample> grain    [[texture(TEX_TIP_GRAIN)]],
+                  texture2d<uint, access::read_write> amount [[texture(TEX_TIP_AMOUNT)]],
+                  texture2d<float, access::sample> shape2   [[texture(TEX_TIP_SHAPE2)]],
+                  texture2d<float, access::sample> grain2   [[texture(TEX_TIP_GRAIN2)]],
+                  texture2d<uint, access::read_write> amount2 [[texture(TEX_TIP_AMOUNT2)]],
+                  texture2d<float, access::read_write> original [[texture(TEX_TIP_BASE)]],
+                  uint2 tg [[threadgroup_position_in_grid]],
+                  uint2 tid [[thread_position_in_threadgroup]])
+{
+    uint2 bin = bins[tg.x];
+    int2 p = tilePixel(bin.x, tid);
+    if (!insideCanvas(p, U)) return;
+    float2 x = carnet::toF2(p) + 0.5f;
+    uint2 c = carnet::toU2(p);
+    CarnetTipParams tp = P;
+    bool dual = tp.dualMode > 0.5f, second = dual && tp.secondPass > 0.5f;
+    // One serial guards both amounts. In a dual stroke the upper
+    // half of the second texture holds pigment separately from coverage.
+    uint packed = amount.read(c).x;
+    uint packed2 = dual ? amount2.read(c).x : 0u;
+    float first = carnet::tipAmountOf(packed, tp);
+    bool fresh = (packed >> 16) != uint(tp.serial);
+    float other = dual && !fresh ? float(packed2 & 65535u) / 65535.0f : 0.0f;
+    bool wetMask = tp.dynamics >= 2.0f && tp.dualMode > CARNET_TIP_NORMAL && tp.wetMix > 0.0f;
+    float strength = wetMask && !fresh ? float(packed2 >> 16) / 65535.0f : 1.0f;
+    float oldStrength = strength;
+    float was = second ? other : first, now = was;
+    carnet::TipFrame f;
+    if (second) {
+        CarnetTipParams tp2 = P2;
+        for (uint mask = bin.y; mask != 0; mask &= mask - 1u) {
+            float a = tipDabValue(x, dabs[ctz(mask)], U, P2, shape2, grain2, f);
+            if (a > 0.0f) now = carnet::tipAmount(now, a, f.transfer, tp2);
+        }
+    } else {
+        for (uint mask = bin.y; mask != 0; mask &= mask - 1u) {
+            float a = tipDabValue(x, dabs[ctz(mask)], U, P, shape, grain, f);
+            if (a > 0.0f) {
+                float next = carnet::tipAmount(now, a, f.transfer, tp);
+                if (wetMask && next > 0.0f) {
+                    float pigment = saturate(dabs[ctz(mask)].ds);
+                    float share = saturate(a * f.transfer / next);
+                    strength = mix(strength, pigment, share);
+                }
+                now = next;
+            }
+        }
+    }
+    if (now == was && strength == oldStrength) return;
+    // A combined stroke can lose coverage even after an opaque pass
+    // (Divide, Difference). Save the original on either tip's first hit,
+    // including when that hit alone leaves the visible colour unchanged.
+    bool snapshot = dual && tp.dynamics >= 2.0f && original.get_width() > 1u;
+    // Keep a first hit in a register. A texture read in the same
+    // invocation as a write can still return the previous stroke's base.
+    float4 st = snapshot && !fresh ? original.read(c) : stain.read(c);
+    if (snapshot && fresh) original.write(st, c);
+    if (fresh || !second) amount.write(uint4(carnet::tipPackAmount(second ? first : now, tp)), c);
+    if (dual && (fresh || second || wetMask)) {
+        uint both = (uint(round(strength * 65535.0f)) << 16) | uint(round((second ? now : other) * 65535.0f));
+        amount2.write(uint4(both), c);
+    }
+    // A Texturized grain lies still on the paper: sampled where x is (the
+    // first brush's; the dab's frame does not come into it).
+    float g = 0.5f;
+    if (tp.texturized > 0.5f && tp.hasGrain > 0.5f) {
+        g = grain.sample(tipTiled, carnet::tipGrainUV(x, f, tp), level(carnet::tipGrainLevel(tp))).x;
+    } else if (tp.texturized > 0.5f) {
+        g = carnet::tipStandInGrain(x, f, tp, U.surface.resScale);
+    }
+    float opacity = saturate(tp.opacity);
+    float shownWas = opacity * oldStrength * carnet::tipShownDual(second ? first : was, second ? was : other, g, tp);
+    float shownNow = opacity * strength * carnet::tipShownDual(second ? first : now, second ? now : other, g, tp);
+    if (shownNow == shownWas) return;
+    if (snapshot) shownWas = 0.0f;
+    float m = carnet::printInk(st.xyz);
+    float laid = carnet::tipLay(m, shownWas, shownNow);
+    float3 od = carnet::tipPrint(st.xyz, carnet::markerDensity(U.tool.color.xyz), m, laid);
+    stain.write(carnet::roundHalf(carnet::f4(od, st.w)), c);
+}
+
+// ---------------------------------------------------------------------------
+// The inverted tool (a double tap on the Pencil's barrel): one threadgroup
+// per touched tile, as k_pencil. The tool's own footprint over the tile's
+// dabs gives the share of the marks left (carnet::invertKeep), and every
+// kind of mark is thinned by it (carnet::invertTake).
+// ---------------------------------------------------------------------------
+kernel void k_invert(constant CarnetUniforms& U                [[buffer(BUF_UNIFORMS)]],
+                     device const CarnetDab* dabs               [[buffer(BUF_DABS)]],
+                     device const uint2* bins                  [[buffer(BUF_TILES)]],
+                     texture2d<float, access::read> paper      [[texture(TEX_PAPER)]],
+                     texture2d<float, access::read_write> base  [[texture(TEX_BASE)]],
+                     texture2d<float, access::read_write> surf  [[texture(TEX_SURF)]],
+                     texture2d<float, access::read_write> oil   [[texture(TEX_OIL)]],
+                     texture2d<float, access::read_write> stain [[texture(TEX_STAIN)]],
+                     texture2d<float, access::read_write> ink   [[texture(TEX_INK)]],
+                     constant CarnetTipParams& P               [[buffer(BUF_TIP)]],
+                     texture2d<float, access::sample> shape    [[texture(TEX_TIP_SHAPE)]],
+                     texture2d<float, access::sample> grain    [[texture(TEX_TIP_GRAIN)]],
+                     uint2 tg [[threadgroup_position_in_grid]],
+                     uint2 tid [[thread_position_in_threadgroup]])
+{
+    uint2 bin = bins[tg.x];
+    int2 p = tilePixel(bin.x, tid);
+    if (!insideCanvas(p, U)) return;
+    uint2 c = carnet::toU2(p);
+    float2 x = carnet::toF2(p) + 0.5f;
+
+    float4 bs = base.read(c);
+    float4 sf = surf.read(c);
+    float4 ol = oil.read(c);
+    float4 st = stain.read(c);
+    float4 wet = ink.read(c);
+    if (!carnet::invertHasMarks(bs, sf, ol, st, wet)) return;
+    float paperH = paper.read(c).x;
+    float cover = carnet::paintCoverAt(sf, ol);
+    float paint = max(ol.w, 0.0f) + max(sf.z, 0.0f);
+    float keep = 1.0f;
+    if (U.tool.kind == CARNET_TOOL_IMPORTED) {
+        // An imported brush: its own tip and grain (TEX_TIP_*, BUF_TIP).
+        carnet::TipFrame f;
+        for (uint mask = bin.y; mask != 0; mask &= mask - 1u) {
+            CarnetDab d = dabs[ctz(mask)];
+            keep *= carnet::tipEraseKeep(tipDabValue(x, d, U, P, shape, grain, f) * saturate(P.opacity), d, f);
+        }
+    } else {
+        for (uint mask = bin.y; mask != 0; mask &= mask - 1u) {
+            keep *= carnet::invertKeep(x, dabs[ctz(mask)], U.tool, U.surface, paperH, sf.y, cover, paint);
+        }
+    }
+    if (keep >= 1.0f) return;
+    carnet::InvertOut o = carnet::invertTake(keep, bs, sf, ol, st, wet);
+    base.write(o.base, c);
+    surf.write(o.surf, c);
+    oil.write(o.oil, c);
+    if (st.x + st.y + st.z + st.w > 0.0f) stain.write(carnet::halfDither(o.stain, ditherSeed(p, U) + 7U), c);
+    if (wet.w > 0.0f || wet.x + wet.y + wet.z > 0.0f) ink.write(carnet::halfDither(o.ink, ditherSeed(p, U)), c);
+}
+
+// ---------------------------------------------------------------------------
 // Ink brush: accumulate each tile's dabs in stroke order into the
 // current wet film, including film laid by previous dabs in this batch.
 // ---------------------------------------------------------------------------

@@ -20,6 +20,11 @@ struct Tex4 {
     void write(float4 v, uint2 c) { write(v, int(c.x), int(c.y)); }
     // Bilinear fetch at normalised coordinates, clamp to edge (Metal sampler).
     float4 sample(float2 uv) const;
+    // The same, repeating past the edge.
+    float4 sampleRepeat(float2 uv) const;
+    // Half the size each way (at least 1), each pixel the mean of what it
+    // covers: the next mip level.
+    Tex4 halved() const;
 };
 
 struct Rect {
@@ -72,6 +77,22 @@ struct Engine {
     void brushDab(const CarnetDab& d, int mode, double now = 0);    // k_oilBrush + k_oilCanvas (oil, ink or sponge)
     void oilDab(const CarnetDab& d, double now = 0) { brushDab(d, CARNET_EXCHANGE_OIL, now); }
     void solventDab(const CarnetDab& d);                             // k_solvent
+    // k_invert: the tool as U.tool has it, inverted, over every kind of mark.
+    void invert(const std::vector<CarnetDab>& dabs);
+    // An imported brush (k_tip): U.tool with kind CARNET_TOOL_IMPORTED,
+    // its tip settings and images (r: how much paint passes).
+    CarnetTipParams tipParams{};
+    Tex4 tipShape, tipGrain;
+    std::vector<Tex4> tipShapeMips, tipGrainMips;   // made from them by each stroke (makeTipMips)
+    // The stroke's amount at each pixel (TEX_TIP_AMOUNT), tagged with
+    // tipParams.serial: set a new serial for each stroke.
+    std::vector<uint32_t> tipAmount;
+    void makeTipMips();
+    void tip(const std::vector<CarnetDab>& dabs);
+    // StrokeEngine.reach for an imported brush.
+    float tipDabReach() const;
+    // One dab at x (as Kernels.metal's tipDabValue).
+    float tipDabValue(float2 x, const CarnetDab& d, carnet::TipFrame& f) const;
     // inkOnly: CARNET_DRY_INK_ONLY (wet paint stays wet).
     void dryAll(bool inkOnly = false);
     void composite(std::vector<uint8_t>& rgb) const;

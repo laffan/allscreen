@@ -316,12 +316,16 @@ public struct PatternTiling: Equatable {
 
 extension PatternImage {
     /// The dab drawn as this image of it: moved, and its direction and the
-    /// pencil's lean turned or mirrored with it.
+    /// pencil's lean turned or mirrored with it. (An imported brush's tip
+    /// may sit at an angle of its own: `turn` takes that along.)
     public func apply(to d: Dab) -> Dab {
         var o = d
         o.pos = apply(d.pos)
         o.dir = linear.apply(d.dir)
         o.azimuth = linear.apply(d.azimuth)
+        if !linear.isIdentity {
+            o.turn = atan2(linear.c, linear.a) + (linear.flips ? Dab.mirrored : 0)
+        }
         return o
     }
 
