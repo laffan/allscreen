@@ -525,6 +525,45 @@ void procreateMath()
         d.speed = 9000;
         check(near(tipFrame(d, T0, Q).alpha, still * 0.2f), "and past full speed, no fainter");
     }
+    // Version 3: opacity by the square of the pressure, and speed.
+    {
+        CarnetToolParams T0{};
+        T0.radius = 10;
+        CarnetDab d{};
+        d.pressure = d.dt = d.altitude = d.strokeTime = 1;
+        auto alpha = [&](CarnetTipParams Q, float pressure, float speed) {
+            d.reservoir = pressure;
+            d.speed = speed;
+            return tipFrame(d, T0, Q).alpha;
+        };
+        CarnetTipParams Q = roundTip();
+        Q.dynamics = 3;
+        Q.dabOpacity = Q.opacityPressure = 1;
+        Q.speedFull = 4500;
+        check(near(alpha(Q, 0.5f, 900), 0.25f) && near(alpha(Q, 0, 0), 0) && near(alpha(Q, 1, 9000), 1),
+              "opacity goes by the square of the pressure");
+        Q.speedOpacity = 0.6f;
+        check(near(alpha(Q, 1, 0), 1) && near(alpha(Q, 1, 4500), 0.7f) && alpha(Q, 1, 1e6f) > 0.39f,
+              "speed opacity: a fast stroke fainter by no more than its share");
+        Q.speedOpacity = -0.6f;
+        check(near(alpha(Q, 1, 0), 0.4f) && near(alpha(Q, 1, 1e6f), 1), "below 0, a slow stroke fainter");
+        Q.speedOpacity = 0.6f;
+        Q.maxTransfer = 1;
+        check(alpha(Q, 0.1f, 500) > 0.7f && alpha(Q, 0.1f, 9000) < 0.05f && alpha(Q, 0, 0) < 1e-3f && near(alpha(Q, 1, 9000), 1),
+              "a slow glaze is nearly full at a light touch, and lifts off to nothing");
+        bool rises = true;
+        for (int i = 0; i < 100; ++i) rises = rises && alpha(Q, i / 100.0f, 2000) <= alpha(Q, (i + 1) / 100.0f, 2000) + 1e-6f;
+        check(rises, "a glaze never fades as pressure rises");
+        Q.opacityPressure = 0;
+        check(near(alpha(Q, 0.1f, 9000), 1), "no pressure opacity, no change with speed in a glaze");
+        Q.opacityPressure = 1;
+        Q.roundnessMinimum = 0.5f;
+        alpha(Q, 0.4f, 500);
+        check(near(tipFrame(d, T0, Q).roundness, clamp(Q.roundness, 0.05f, 1.0f) * 0.7f), "roundness still goes by the pressure alone");
+        Q.dynamics = 2;
+        Q.speedFull = 460;
+        check(near(alpha(Q, 0.5f, 460), 0.35f), "version 2 strokes keep their opacity");
+    }
     // The print: laid over what was there, whatever came between.
     float a = tipLay(0.2f, 0.0f, 0.3f), b = tipLay(a, 0.3f, 0.8f), c = tipLay(0.2f, 0.0f, 0.8f);
     check(near(b, c) && near(c, 1.0f - 0.8f * 0.2f), "laid in steps or at once, the same");

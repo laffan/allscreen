@@ -191,6 +191,45 @@ do {
     let original = TipDynamics(previous[...])!
     check(original.numbers == previous && original.version == 1 && original.offsetJitter && original.recursive
           && original.spacingScale(0.25, 1) == 1, "previous pressure strokes retain their flags and spacing")
+
+    // Speed > Size below 0 thins slow strokes (Classic Watercolor Wash).
+    var wash = custom
+    wash["dynamicsSpeedSize"] = .number(-0.679167)
+    let slowThin = BrushTip(id: "wash", settings: wash, hasShape: true, hasGrain: true)
+    let sd = slowThin.dynamics!
+    check(sd.version == 3 && sd.speedSize == -0.679167 && abs(sd.slowSize - 0.320833) < 1e-5 && fd.slowSize == 1
+          && BrushTip(id: slowThin.id, name: slowThin.name, numbers: slowThin.numbers) == slowThin,
+          "a negative speed size survives import and stroke encoding")
+    let speeds = stride(from: Float(0), through: 60000, by: 250).map { sd.speedInput($0, scale: 1) }
+    let sizes = speeds.map { sd.sizeAtSpeed(0.3, $0) }
+    check(abs(sizes[0] - sd.slowSize) < 1e-6 && zip(sizes, sizes.dropFirst()).allSatisfy { $0 <= $1 }
+          && sizes.allSatisfy { $0 <= 1 } && sizes.last! > 0.99 && sizes[16] < 0.34,
+          "a slow stroke starts at its thinnest, stays near it at drawing speed and never passes the chosen size")
+    check(speeds.allSatisfy { sd.sizeAtSpeed(0.05, $0) == sd.sizeAtSpeed(1, $0) }
+          && sd.sizeAtSpeed(1, sd.speedInput(3000, scale: 1)) == sd.sizeAtSpeed(1, sd.speedInput(6000, scale: 2)),
+          "it depends on neither pressure nor document scale")
+    wash["dynamicsSpeedSize"] = .number(-1)
+    let thinnest = TipDynamics(wash)
+    wash["dynamicsSpeedSize"] = .number(.nan)
+    check(thinnest.sizeAtSpeed(1, 0) == 0.05 && thinnest.slowSize == 0.05 && TipDynamics(wash).speedSize == 0,
+          "the extreme setting still leaves a mark, and a damaged one does nothing")
+    var tap = dabs[0]
+    tap.speed = 0
+    let landing = sd.stamps([tap], tip: slowThin, radius: 100)[0]
+    tap.speed = 4000
+    check(landing.pressure <= sd.stamps([tap], tip: slowThin, radius: 100)[0].pressure,
+          "the first dab is no wider than those after it")
+    // Version 2 recordings, made when a negative speed size was dropped.
+    var recorded = fd.numbers
+    recorded[0] = 2
+    let replay = TipDynamics(recorded[...])!
+    check(replay.numbers == recorded && replay.version == 2 && replay.speedSize == fd.speedSize
+          && replay.sizeAtSpeed(0.25, 0.5) == fd.sizeAtSpeed(0.25, 0.5), "version 2 strokes keep their numbers and size")
+    recorded[11] = -0.5
+    check(TipDynamics(recorded[...])!.speedSize == 0, "version 2 strokes never thin when slow")
+    recorded[0] = 4
+    check(TipDynamics(recorded[...]) == nil, "an unknown version is not guessed at")
+
     let inv = fd.stamps(dabs, tip: fast, radius: 100, inverts: true)
     check(inv[0].ds == dabs[0].ds && inv[0].dt == dabs[0].dt, "inverted tip retains real travel and time")
 

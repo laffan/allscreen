@@ -5584,7 +5584,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             p.sizePressure = 1
             p.sizeJitter = 0
             p.jitter = 0
-            p.speedFull = (dynamics.version >= 2 ? 460 : 600) * t.resScale
+            p.speedFull = (dynamics.version >= 3 ? 4500 : dynamics.version >= 2 ? 460 : 600) * t.resScale
             if dynamics.version >= 2 && !tip.texturized {
                 // Cropped grain rolls over the page at maximum Movement.
                 // Grain following brush size moves with the stamp instead.
@@ -5613,7 +5613,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             p.grainSize = SIMD2<Float>(Float(g.width), Float(g.height))
             // Grain pixels follow the strokes' scale, as the tip's size
             // does; an image made smaller to be kept, its own pixels.
-            p.grainScale = tip.grainPixel(radius: t.radius * tip.sizeScale, width: tex.grainSource) * t.resScale
+            p.grainScale = tip.grainPixel(radius: t.radius * tip.sizeScale * (tip.dynamics?.slowSize ?? 1),
+                                          width: tex.grainSource) * t.resScale
                 * Float(tex.grainSource) / Float(g.width)
         }
         return p

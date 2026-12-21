@@ -2723,6 +2723,33 @@ SPL_INLINE float tipReach(CarnetToolParams T, CarnetTipParams P)
     return max(tipRadius(T, P), 0.5f) * (1.4143f + 2.0f * max(P.jitter, 0.0f));
 }
 
+// A dab's opacity from its pressure channel (after the brush's curves) and
+// its speed. Fitted to Procreate's previews (docs/imported-brushes.md):
+// opacity goes by the square of the pressure. Above 0, Speed > Opacity
+// makes fast strokes fainter; below 0, slow ones.
+SPL_INLINE float tipOpacity(float pressure, float speed, CarnetTipParams P)
+{
+    float amount = saturate(abs(P.opacityPressure));
+    float v = max(speed, 0.0f) / max(P.speedFull, 1.0f);
+    float slow = 1.0f / (1.0f + v * v * v * v);
+    float keep = P.speedOpacity < 0.0f ? 1.0f + P.speedOpacity * slow
+                                       : 1.0f - P.speedOpacity * (1.0f - slow);
+    if (P.opacityPressure < 0.0f) return mix(1.0f, 1.0f - pressure, amount) * keep;
+    // Only the strongest dab at a point shows in a maximum transfer glaze.
+    // There speed adds to the pressure itself: a slow wash is nearly full
+    // at a light touch. Nothing is added where the Pencil has lifted off.
+    if (P.maxTransfer > 0.5f && P.modulated < 0.5f) {
+        if (P.speedOpacity > 0.0f) {
+            pressure = saturate(pressure + 1.3f * P.speedOpacity * slow * saturate(12.5f * pressure));
+            keep = 1.0f;
+        }
+        return pow(max(pressure, 1e-4f), 2.0f * amount) * keep;
+    }
+    // A single wet brush's dilution already lightens a light touch.
+    bool diluted = P.wetMix > 0.0f && P.dualMode < 0.5f && P.secondPass < 0.5f;
+    return mix(1.0f, diluted ? pressure : pressure * pressure, amount) * keep;
+}
+
 SPL_INLINE TipFrame tipFrame(CarnetDab d, CarnetToolParams T, CarnetTipParams P)
 {
     TipFrame f;
@@ -2775,14 +2802,15 @@ SPL_INLINE TipFrame tipFrame(CarnetDab d, CarnetToolParams T, CarnetTipParams P)
         f.roundness *= max(0.05f, mix(P.roundnessMinimum, 1.0f, opacity));
     float flow = dynamicTip ? saturate(d.dt) : mix(1.0f, p, saturate(P.flowPressure));
     float bleed = dynamicTip ? saturate(d.strokeTime) : p;
-    f.alpha = mix(1.0f, P.opacityPressure < 0.0f ? 1.0f - opacity : opacity, saturate(abs(P.opacityPressure)))
+    f.alpha = (P.dynamics >= 3.0f ? tipOpacity(opacity, d.speed, P)
+               : mix(1.0f, P.opacityPressure < 0.0f ? 1.0f - opacity : opacity, saturate(abs(P.opacityPressure))))
             * (1.0f - saturate(P.opacityJitter) * h01(hashU(h + 0x2dU)));
     // A dual brush's second brush: its opacity goes into each dab (the
     // stroke's, the first's, into what shows).
     if (P.secondPass > 0.5f) f.alpha *= saturate(P.opacity);
     else if (dynamicTip) f.alpha *= saturate(P.dabOpacity);
-    // Speed > Opacity: faster, fainter.
-    if (P.speedOpacity != 0.0f && P.speedFull > 0.0f) {
+    // Speed > Opacity in earlier recordings: faster, fainter.
+    if (P.dynamics < 3.0f && P.speedOpacity != 0.0f && P.speedFull > 0.0f) {
         float v = max(d.speed, 0.0f) / P.speedFull;
         // A soft knee avoids pinning all fast strokes to minimum opacity.
         f.alpha *= saturate(1.0f - P.speedOpacity * (dynamicTip ? v / (1.0f + v) : saturate(v)));

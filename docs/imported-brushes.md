@@ -242,14 +242,46 @@ keep their previous response.
   phase once per stroke. Splitting the path into batches preserves the
   random choices.
 - Speed affects size, spacing and opacity. With `v` in reference pixels
-  per second, size and spacing use `v / (v + 2400)`. Full pressure can
-  still reach the selected diameter. Opacity uses `v / (v + 460)`.
-  Pressure also changes the tip's transverse scale up to full roundness.
+  per second, a positive speed size and the spacing use `v / (v + 2400)`,
+  and full pressure can still reach the selected diameter. A negative
+  speed size `k` thins slow strokes at every pressure, by
+  `1 + k / (1 + (v / 12000)^4)`. Ordinary drawing speeds stay close to
+  `1 + k`, and grain that follows the brush size is scaled by that.
+- Opacity (`tipOpacity` in `CarnetCore.h`) goes by the square of the
+  mapped pressure. With `slow = 1 / (1 + (v / 4500)^4)`, a positive speed
+  opacity `o` multiplies it by `1 − o (1 − slow)` and a negative one by
+  `1 + o · slow`. In an unmodulated maximum transfer glaze a positive one
+  instead adds `1.3 · o · slow` to the pressure before squaring, and is
+  not a cut. A single brush with wet mix keeps linear pressure, as its
+  dilution already responds to pressure.
+- Pressure also changes the tip's transverse scale up to full roundness.
 - The 36-number tip prefix precedes the optional second tip and its own
   dynamics. Version 2 groups four flags into one number to fit the speed
   and roundness parameters. Two complete tips still fit in 252 numbers.
+  Version 3 has the same layout. It marks the opacity rule above and
+  allows a negative speed size. Version 1 and 2 strokes keep the
+  responses they were drawn with.
   Earlier recordings retain their stored pressure, spacing and grain
   responses. The library rebuilds new tips from saved brush settings.
+
+**How the speed and opacity rules were fitted.** Procreate draws every
+preview along one stroke at a constant 5600 px/s, with pressure rising from
+0.11 to 1 and falling again. We drew 520 of the built-in and Rusty Nib
+brushes along it at matched widths and compared the darkness along the
+stroke. The mean error fell from 0.207 to 0.191. 155 brushes improved by
+more than 0.005 and 54 got worse. Single maximum transfer glazes with full
+pressure opacity fell from 0.167 to 0.073. Of 183 brushes with neither
+pressure nor speed opacity on the first tip, 181 moved by less than that.
+
+One preview speed cannot show how a response changes with speed. That
+comes from a single pair of demos of Classic Watercolor Wash at 20%, drawn
+by the same hand in both apps. Carnet ignored negative speed size then, so
+its stroke widths give the pressures (about 0.09, 0.36 and 0.91). At those
+pressures Procreate's strokes are 0.36, 0.30 and 0.34 of the full width,
+close to `1 + k` = 0.32 at all three speeds. The 4500, 12000 and 1.3 are
+estimates from that pair. The dark light stroke rules out a multiplier on
+opacity for this glaze. Brushes with a negative pressure opacity fit their
+previews slightly worse than before.
 
 Burnt edges, tapers, smoothing, colour dynamics, grain rotation, spacing
 jitter, tilt dynamics and barrel roll still need work.
