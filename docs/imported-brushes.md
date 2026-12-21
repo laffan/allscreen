@@ -69,8 +69,13 @@ against the images and each file's own preview (`QuickLook/Thumbnail.png`,
   bar across both down and sideways strokes in Procreate, which the turn
   without it did not.
 - **Grain movement.** `textureApplication` 1 is Texturized: the grain lies
-  still on the paper. 0 is Moving, where `textureMovement` 1 also lies still
-  and 0 is dragged with the tip.
+  still on the paper. 0 is Moving, where `textureMovement` is the share of
+  the way the grain goes along with the tip: 1 stamps it with each dab, 0
+  leaves it on the paper. Close dabs that carry it most of the way draw it
+  out along the stroke, 1 / (1 − movement) times over: Platypus (76%) streaks
+  in Procreate, and Inveresk (14%) is speckled. The Handbook's words have it
+  the other way round; the user's strokes do not, and reading it that way
+  gave lines across Inveresk and none along Platypus.
 - **Grain size.** Texturized: a grain pixel is `textureScale` / √2 pixels.
   Moving: the whole image is 256√2 · `textureScale` across, whatever its
   pixels, times (tip diameter / 264)^(1 − `textureZoom`). The second fits to
@@ -162,22 +167,60 @@ with the tip; the stand-in grain; size and opacity from pressure, in a glaze.
 (Not glazed, dabs that crowd run up to full, as in Procreate.)
 
 Not read: wet mix
-(dilution, charge, attack, pull, grade), burnt edges, dual brushes, tapers,
-smoothing, colour dynamics, grain rotation, `shapeCount`, size and spacing
-jitter, and tilt, roll and speed dynamics. Platypus is a wet-mix brush with
-burnt edges, so its body is more broken up here than in Procreate.
+(dilution, charge, attack, pull, grade), burnt edges, tapers, smoothing,
+color dynamics, grain rotation, `shapeCount`, spacing jitter, tilt and roll
+dynamics, and speed's effect on size and spacing. Platypus is a wet-mix brush
+with burnt edges, so its body is more broken up here than in Procreate.
+
+**Size jitter** (`dynamicsJitterSize`) makes each dab smaller at random, by
+up to that share. **Speed > Opacity** (`dynamicsSpeedOpacity`) makes faster
+strokes lay fainter dabs, by up to that share at full speed. Procreate works
+out speed on its CPU, so full speed here is a guess: 2400 reference pixels a
+second, about 23 cm a second on the iPad. Inveresk (89% on both of its
+brushes) keeps its white flecks only with something like it, because its
+second brush is combined by Color Dodge (below).
 
 Procreate's previews lean the Pencil (`previewTiltEnabled`) by
 `previewTiltAngleOffset`; with `shapeAzimuth` that turns the tip. Platypus's
 bristle bar lies about 33° off across its preview stroke.
 
-Still open: dual brushes. Gagebrook, Inveresk and Platypus each draw a
-second brush (`Sub01/`) with its own shape, grain, spacing and jitter, which
-Procreate keeps in a channel of its own and blends into the first when it
-shows the stroke. Gagebrook's chip-like flecks in Procreate look like its
-second brush's grain. Platypus's streaks along the motion may come from
-there or from its wet mix's pull. Dragging the grain less or more made
-little difference against the previews.
+**Dual brushes.** A brush with a `Sub01/` folder draws a second brush:
+`Sub01/Brush.archive` holds its settings, and `Sub01/Shape.png` and
+`Grain.png` its images. Gagebrook, Inveresk and Platypus are dual brushes.
+The second brush lays its own dabs at its own spacing, size and jitter,
+along the same stroke, into an amount of its own (`TEX_TIP_AMOUNT2`).
+`carnet::tipShownDual` combines the two as Procreate's `synthesizeStroke`
+does:
+
+- The first brush's wet edges and Texturized grain are applied first.
+- The second brush is blended in by the first's `dualBlendMode`
+  (`dualBlendModeExtended` when there), with the same per-channel blend
+  modes as the grain (`blendSecondaryBrush`). Gagebrook uses Difference,
+  which carves the second brush's terrazzo grain into the first. Inveresk
+  uses Color Dodge, which darkens the first where the second has paint and
+  leaves its gaps. Platypus uses Normal, the two together.
+- Except in Normal, the result may not rise past the first brush's own
+  amount wherever that is near nothing (Procreate's 63.75 rule), so the
+  second brush only shows inside the first.
+
+The second brush's size follows the same Size slider through its own
+`minSize` and `maxSize` (a guess: Procreate's second-brush size rule is on
+its CPU). Its opacity goes into each of its dabs; the stroke's opacity is
+the first's. A brush imported before dual brushes were read must be
+imported again to get its second brush; the library adds it to the entry
+it has.
+
+**Wet mix, read but not drawn.** Procreate's particle shader
+(`ValkyrieFragmentParticles`) reads the stroke's amount and color under
+each dab and writes them back. With `renderingRecursiveMixing` on, the
+amount builds up as usual, but the color moves toward the dab's color by
+the dab's share, `mix(C, Cdab, t)`. In `sampled_albedo_mode` the dab's
+color is sampled from a paint reservoir. `ValkyrieKernelSmudge` keeps that
+reservoir, one color per texel of a square laid on the canvas grid under
+the brush: for each dab it mixes in the canvas under it, recharges toward
+the paint color, and writes the result back. That drags color along the
+stroke in blocks lined up with the canvas, which are Platypus's beaded
+streaks. Allscreen does not draw this yet.
 
 ## Opening files from other apps
 

@@ -417,6 +417,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// serial, which tags it.
     private var tipAmount: MTLTexture?
     private var tipSerial: UInt32 = 0
+    /// A dual brush's second brush's amount (TEX_TIP_AMOUNT2), made with
+    /// the first dual brush stroke and tagged by the same serial; and where
+    /// its dabs have got to along the stroke (secondDabs).
+    private var tipAmount2: MTLTexture?
+    private var tipSecond = SecondDabs()
     private var lead: MTLTexture!        // pencil color; a = liftable share of a drying ink edge
     private var soluble: MTLTexture!     // share of the pencil laid that water can dissolve
     private(set) var display: MTLTexture!
@@ -834,6 +839,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         paper = nil; base = nil; surf = nil; oil = nil; ink = nil; inkNext = nil
         stain = nil; lead = nil; soluble = nil; display = nil; exportImage = nil; exportList = nil
         tipAmount = nil
+        tipAmount2 = nil
         fineListBuffers = []; coarseListBuffers = []; tileDtBuffers = []; tileDtWritten = []
         compositeListBuffers = []; wetFlagBuffers = []; coarseFlagBuffers = []
         paper = makeTexture(.rgba16Float, w, h)
@@ -3015,6 +3021,13 @@ final class Renderer: NSObject, MTKViewDelegate {
         return uploadedTexture(.r8Unorm, 1, 1, bytes: &one, bytesPerRow: 1)
     }()
 
+    /// Bound as the second brush's amount when a brush has none (k_tip does
+    /// not touch it then).
+    private lazy var noAmount: MTLTexture? = {
+        var zero: UInt32 = 0
+        return uploadedTexture(.r32Uint, 1, 1, bytes: &zero, bytesPerRow: 4, writable: true)
+    }()
+
     /// The piece an outline (canvas pixels) cuts out: its bounding box, a
     /// pixel more each way, on the canvas, and the outline's coverage of
     /// each of its pixels. The same outline always gives the same piece,
@@ -4455,9 +4468,16 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         case .imported:
             // k_tip stamps the brush's tip into the stain, its ink dry,
-            // each stroke building up afresh (TEX_TIP_AMOUNT).
-            if seg.begins || tipAmount == nil { nextTipStroke() }
+            // each stroke building up afresh (TEX_TIP_AMOUNT). A dual
+            // brush's second brush follows with dabs of its own.
+            let dual = !t.inverts && t.tip?.second != nil
+            if seg.begins || tipAmount == nil || (dual && tipAmount2 == nil) { nextTipStroke(dual: dual) }
             encodeDabTiles(seg, enc: enc, now: now)
+            if dual, let second = t.tip?.second {
+                if seg.begins { tipSecond = SecondDabs() }
+                let dabs = secondDabs(seg.dabs, tool: t, second: second)
+                if !dabs.isEmpty { encodeDabTiles(Segment(touchdown: nil, tool: t, dabs: dabs), enc: enc, now: now, second: true) }
+            }
         }
     }
 
@@ -4544,7 +4564,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
     }
 
-    private func encodeDabTiles(_ seg: Segment, enc: MTLComputeCommandEncoder, now: Double) {
+    /// `second`: the dabs are a dual brush's second brush's (k_tip).
+    private func encodeDabTiles(_ seg: Segment, enc: MTLComputeCommandEncoder, now: Double, second: Bool = false) {
         let t = seg.tool
         // The sponge works on the ink layer through the same kernel; the
         // inverted tool on every layer of marks (and wet ink may run back).
@@ -4557,7 +4578,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         if inverts || isTip {
             // An imported brush's tip and grain (k_invert binds them for
             // every tool; it reads them only for an imported brush).
-            bindTip(t, enc: enc)
+            bindTip(t, enc: enc, secondPass: second)
         }
         if inverts {
             enc.setTexture(base, index: Int(TEX_BASE))
@@ -4567,7 +4588,10 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.setTexture(ink, index: Int(TEX_INK))
         } else if isMarker || isTip {
             enc.setTexture(stain, index: Int(TEX_STAIN))
-            if isTip { enc.setTexture(tipAmount, index: Int(TEX_TIP_AMOUNT)) }
+            if isTip {
+                enc.setTexture(tipAmount, index: Int(TEX_TIP_AMOUNT))
+                enc.setTexture(t.tip?.second != nil ? tipAmount2 ?? noAmount : noAmount, index: Int(TEX_TIP_AMOUNT2))
+            }
         } else if isInk {
             enc.setTexture(ink, index: Int(TEX_INK))
             enc.setTexture(stain, index: Int(TEX_STAIN))
@@ -4590,8 +4614,9 @@ final class Renderer: NSObject, MTKViewDelegate {
             bins.removeAll(keepingCapacity: true)
             for d in seg.dabs[start..<min(start + batchSize, seg.dabs.count)] {
                 let bit = UInt32(1) << dabs.count
-                let r = grid.contact(d, kind: t.kind, radius: t.canvasRadius, pencilHardness: t.pencilReach,
-                                     tipJitter: t.tipJitter)
+                let tip2 = second ? t.tip?.second : nil
+                let r = grid.contact(d, kind: t.kind, radius: t.canvasRadius * (tip2?.sizeScale ?? 1),
+                                     pencilHardness: t.pencilReach, tipJitter: tip2?.jitter ?? t.tipJitter)
                 dabs.append(toCarnet(d, kind: t.kind))
                 grid.forEachTile(r) { dabBins.insert(tile: $0, bit: bit) }
                 grid.forEachTile(r, margin: 1) { dirty.insert($0) }
@@ -5278,10 +5303,16 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var tipTextures: [String: TipTextures] = [:]
 
     /// Forgets a brush's images (it was deleted or imported again).
-    func forgetTip(_ id: String) { tipTextures[id] = nil }
+    func forgetTip(_ id: String) {
+        tipTextures[id] = nil
+        tipTextures[id + BrushTip.secondSuffix] = nil
+    }
 
     /// Reads a brush's images now, so its first stroke does not wait for them.
-    func prepareTip(_ id: String) { _ = textures(forTip: id) }
+    func prepareTip(_ id: String) {
+        _ = textures(forTip: id)
+        _ = textures(forTip: id + BrushTip.secondSuffix)
+    }
 
     private func tipTexture(_ image: TipImage?) -> MTLTexture? {
         guard let im = image, im.width > 0, im.height > 0, im.pixels.count >= im.width * im.height else { return nil }
@@ -5319,31 +5350,132 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     /// A new imported brush stroke: the next serial. The amounts start at
-    /// none, and start again when the serials run out.
-    private func nextTipStroke() {
+    /// none, and start again when the serials run out. A dual brush's
+    /// second brush's amounts are made with its first stroke.
+    private func nextTipStroke(dual: Bool = false) {
         tipSerial = tipSerial >= 65535 ? 0 : tipSerial
-        if tipSerial == 0 || tipAmount == nil {
-            tipAmount = makeTexture(.r32Uint, canvasWidth, canvasHeight)
-            // Cleared before any frame that draws with it (one queue, in order).
-            let rowBytes = canvasWidth * 4
-            if let zeros = device.makeBuffer(length: rowBytes * canvasHeight, options: .storageModePrivate),
-               let cb = queue.makeCommandBuffer(), let blit = cb.makeBlitCommandEncoder(),
-               let tex = tipAmount {
-                blit.fill(buffer: zeros, range: 0..<zeros.length, value: 0)
-                blit.copy(from: zeros, sourceOffset: 0, sourceBytesPerRow: rowBytes,
-                          sourceBytesPerImage: rowBytes * canvasHeight,
-                          sourceSize: MTLSize(width: canvasWidth, height: canvasHeight, depth: 1),
-                          to: tex, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
-                blit.endEncoding()
-                cb.commit()
-            }
+        let fresh = tipSerial == 0 || tipAmount == nil
+        if fresh { tipAmount = makeTipAmount() }
+        if dual && (fresh || tipAmount2 == nil) {
+            tipAmount2 = makeTipAmount()
+        } else if fresh && tipAmount2 != nil {
+            // Its serials start again too.
+            tipAmount2 = nil
         }
         tipSerial += 1
     }
 
+    /// An amount texture (TEX_TIP_AMOUNT, TEX_TIP_AMOUNT2), none anywhere.
+    private func makeTipAmount() -> MTLTexture {
+        let tex = makeTexture(.r32Uint, canvasWidth, canvasHeight)
+        // Cleared before any frame that draws with it (one queue, in order).
+        let rowBytes = canvasWidth * 4
+        if let zeros = device.makeBuffer(length: rowBytes * canvasHeight, options: .storageModePrivate),
+           let cb = queue.makeCommandBuffer(), let blit = cb.makeBlitCommandEncoder() {
+            blit.fill(buffer: zeros, range: 0..<zeros.length, value: 0)
+            blit.copy(from: zeros, sourceOffset: 0, sourceBytesPerRow: rowBytes,
+                      sourceBytesPerImage: rowBytes * canvasHeight,
+                      sourceSize: MTLSize(width: canvasWidth, height: canvasHeight, depth: 1),
+                      to: tex, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
+            blit.endEncoding()
+            cb.commit()
+        }
+        return tex
+    }
+
+    /// Where a dual brush's second brush's dabs have got to in the stroke:
+    /// the last of the first brush's dabs seen, and how far along the
+    /// stroke (canvas px) its next dab goes.
+    private struct SecondDabs {
+        var last: Dab?
+        var next: Float = 0
+        var count: UInt32 = 0
+    }
+
+    /// A dual brush's second brush's dabs along the first's (`dabs`, the
+    /// next of the stroke's): at its own spacing, of its own size as
+    /// pressure makes it, each where the stroke was then (between the
+    /// first's dabs, which follow it closely). It goes on from where the
+    /// last call left it (tipSecond), so they are the same however the
+    /// stroke is cut up.
+    private func secondDabs(_ dabs: [Dab], tool t: ToolState, second: BrushTip) -> [Dab] {
+        var out: [Dab] = []
+        let radius = t.canvasRadius * second.sizeScale
+        func step(_ p: Float) -> Float {
+            let size = 1 + (min(max(p, 0), 1) - 1) * min(max(second.sizePressure, 0), 1)
+            return max(0.5, second.spacing * 2 * max(radius * size, 0.5))
+        }
+        func emit(_ d: Dab) {
+            var e = d
+            // Its own dabs strew and turn apart from the first's.
+            e.seed = (d.seed + 0.5).truncatingRemainder(dividingBy: 1)
+            e.ds = step(d.pressure)
+            out.append(e)
+            tipSecond.count += 1
+        }
+        for d in dabs {
+            guard let a = tipSecond.last else {
+                emit(d)
+                tipSecond.next = d.travel + step(d.pressure)
+                tipSecond.last = d
+                continue
+            }
+            let span = d.travel - a.travel
+            if span > 1e-4 {
+                while tipSecond.next <= d.travel {
+                    let u = min(max((tipSecond.next - a.travel) / span, 0), 1)
+                    var m = d
+                    m.pos = a.pos + (d.pos - a.pos) * u
+                    m.pressure = a.pressure + (d.pressure - a.pressure) * u
+                    m.altitude = a.altitude + (d.altitude - a.altitude) * u
+                    m.speed = a.speed + (d.speed - a.speed) * u
+                    m.strokeTime = a.strokeTime + (d.strokeTime - a.strokeTime) * u
+                    let dir = a.dir + (d.dir - a.dir) * u
+                    m.dir = simd_length(dir) > 1e-6 ? simd_normalize(dir) : d.dir
+                    let az = a.azimuth + (d.azimuth - a.azimuth) * u
+                    m.azimuth = simd_length(az) > 1e-3 ? simd_normalize(az) : d.azimuth
+                    m.travel = tipSecond.next
+                    emit(m)
+                    tipSecond.next += step(m.pressure)
+                }
+            }
+            tipSecond.last = d
+        }
+        return out
+    }
+
     /// k_tip's and k_invert's tip: its settings (BUF_TIP) and images
-    /// (TEX_TIP_SHAPE, TEX_TIP_GRAIN; a blank stands in for any missing).
-    private func bindTip(_ t: ToolState, enc: MTLComputeCommandEncoder) {
+    /// (TEX_TIP_SHAPE, TEX_TIP_GRAIN; a blank stands in for any missing),
+    /// and a dual brush's second brush's (BUF_TIP2, TEX_TIP_SHAPE2,
+    /// TEX_TIP_GRAIN2). `secondPass`: the dabs are the second brush's.
+    private func bindTip(_ t: ToolState, enc: MTLComputeCommandEncoder, secondPass: Bool = false) {
+        let first = t.kind == .imported ? t.tip : nil
+        var p = tipParams(first, tool: t)
+        if let tip = first, tip.second != nil, !t.inverts {
+            p.dualMode = tip.dualMode
+            p.secondPass = secondPass ? 1 : 0
+        }
+        var p2 = tipParams(p.dualMode > 0 ? first?.second : nil, tool: t)
+        // The second brush's own opacity goes into its dabs (secondPass);
+        // the stroke's (the first's, at the Opacity slider) into what shows.
+        p2.opacity = first?.second?.opacity ?? 1
+        p2.secondPass = 1
+        // A Texturized grain lies still on the paper in each of its dabs.
+        if p2.texturized > 0.5 { p2.texturized = 0; p2.grainMovement = 0 }
+        p2.serial = p.serial
+        enc.setBytes(&p, length: MemoryLayout<CarnetTipParams>.stride, index: Int(BUF_TIP))
+        enc.setBytes(&p2, length: MemoryLayout<CarnetTipParams>.stride, index: Int(BUF_TIP2))
+        let tex = first.map { textures(forTip: $0.id) }
+        enc.setTexture(p.hasShape > 0.5 ? tex?.shape ?? untorn : untorn, index: Int(TEX_TIP_SHAPE))
+        enc.setTexture(p.hasGrain > 0.5 ? tex?.grain ?? untorn : untorn, index: Int(TEX_TIP_GRAIN))
+        let tex2 = p.dualMode > 0 ? first?.second.map { textures(forTip: $0.id) } : nil
+        enc.setTexture(p2.hasShape > 0.5 ? tex2?.shape ?? untorn : untorn, index: Int(TEX_TIP_SHAPE2))
+        enc.setTexture(p2.hasGrain > 0.5 ? tex2?.grain ?? untorn : untorn, index: Int(TEX_TIP_GRAIN2))
+    }
+
+    /// One brush's settings for k_tip (none: the defaults, drawing nothing
+    /// odd), its images' sizes and its grain's scale at the tool's size.
+    private func tipParams(_ brush: BrushTip?, tool t: ToolState) -> CarnetTipParams {
         var p = CarnetTipParams()
         p.opacity = 1
         p.roundness = 1
@@ -5353,54 +5485,57 @@ final class Renderer: NSObject, MTKViewDelegate {
         p.grainBlend = 1
         p.flow = 1
         p.alphaThreshold = -1
-        var shape: MTLTexture?, grain: MTLTexture?
-        if t.kind == .imported, let tip = t.tip {
-            let tex = textures(forTip: tip.id)
-            shape = tip.hasShape ? tex.shape : nil
-            grain = tip.hasGrain ? tex.grain : nil
-            p.sizePressure = tip.sizePressure
-            p.minSize = 0
-            // The load is the brush's Opacity control.
-            p.opacity = tip.opacity * min(max(t.load, 0), 1)
-            p.opacityPressure = tip.opacityPressure
-            p.rotation = tip.rotation
-            p.angle = tip.angle
-            p.azimuth = tip.azimuth ? 1 : 0
-            p.scatter = tip.scatter
-            p.jitter = tip.jitter
-            p.shapeInvert = tip.shapeInvert ? 1 : 0
-            p.hasShape = shape != nil ? 1 : 0
-            p.hardness = tip.hardness
-            p.grainDepth = tip.grainDepth
-            p.grainMovement = tip.grainMovement
-            p.grainInvert = tip.grainInvert ? 1 : 0
-            p.hasGrain = grain != nil ? 1 : 0
-            p.roundness = tip.roundness
-            p.grainBlend = tip.grainBlend
-            p.grainContrast = tip.grainContrast
-            p.grainBrightness = tip.grainBrightness
-            p.flow = tip.flow
-            p.flowPressure = tip.flowPressure
-            p.maxTransfer = tip.maxTransfer ? 1 : 0
-            p.modulated = tip.modulated ? 1 : 0
-            p.wetEdges = tip.wetEdges
-            p.texturized = tip.texturized ? 1 : 0
-            p.bleedPressure = tip.bleedPressure
-            p.opacityJitter = tip.opacityJitter
-            p.serial = Float(tipSerial)
-            p.alphaThreshold = tip.alphaThreshold ?? -1
-            if let s = shape { p.shapeSize = SIMD2<Float>(Float(s.width), Float(s.height)) }
-            if let g = grain {
-                p.grainSize = SIMD2<Float>(Float(g.width), Float(g.height))
-                // Grain pixels follow the strokes' scale, as the tip's size
-                // does; an image made smaller to be kept, its own pixels.
-                p.grainScale = tip.grainPixel(radius: t.radius, width: tex.grainSource) * t.resScale
-                    * Float(tex.grainSource) / Float(g.width)
-            }
+        p.sizeScale = 1
+        guard let tip = brush else { return p }
+        let tex = textures(forTip: tip.id)
+        let shape = tip.hasShape ? tex.shape : nil
+        let grain = tip.hasGrain ? tex.grain : nil
+        p.sizePressure = tip.sizePressure
+        p.minSize = 0
+        // The load is the brush's Opacity control.
+        p.opacity = tip.opacity * min(max(t.load, 0), 1)
+        p.opacityPressure = tip.opacityPressure
+        p.rotation = tip.rotation
+        p.angle = tip.angle
+        p.azimuth = tip.azimuth ? 1 : 0
+        p.scatter = tip.scatter
+        p.jitter = tip.jitter
+        p.shapeInvert = tip.shapeInvert ? 1 : 0
+        p.hasShape = shape != nil ? 1 : 0
+        p.hardness = tip.hardness
+        p.grainDepth = tip.grainDepth
+        p.grainMovement = tip.grainMovement
+        p.grainInvert = tip.grainInvert ? 1 : 0
+        p.hasGrain = grain != nil ? 1 : 0
+        p.roundness = tip.roundness
+        p.grainBlend = tip.grainBlend
+        p.grainContrast = tip.grainContrast
+        p.grainBrightness = tip.grainBrightness
+        p.flow = tip.flow
+        p.flowPressure = tip.flowPressure
+        p.maxTransfer = tip.maxTransfer ? 1 : 0
+        p.modulated = tip.modulated ? 1 : 0
+        p.wetEdges = tip.wetEdges
+        p.texturized = tip.texturized ? 1 : 0
+        p.bleedPressure = tip.bleedPressure
+        p.opacityJitter = tip.opacityJitter
+        p.serial = Float(tipSerial)
+        p.alphaThreshold = tip.alphaThreshold ?? -1
+        p.sizeJitter = tip.sizeJitter
+        p.sizeScale = tip.sizeScale
+        p.speedOpacity = tip.speedOpacity
+        // Full speed, a guess: about 23 cm a second on the iPad (2400
+        // reference pixels), Procreate's own rule being on its CPU.
+        p.speedFull = 2400 * t.resScale
+        if let s = shape { p.shapeSize = SIMD2<Float>(Float(s.width), Float(s.height)) }
+        if let g = grain {
+            p.grainSize = SIMD2<Float>(Float(g.width), Float(g.height))
+            // Grain pixels follow the strokes' scale, as the tip's size
+            // does; an image made smaller to be kept, its own pixels.
+            p.grainScale = tip.grainPixel(radius: t.radius * tip.sizeScale, width: tex.grainSource) * t.resScale
+                * Float(tex.grainSource) / Float(g.width)
         }
-        enc.setBytes(&p, length: MemoryLayout<CarnetTipParams>.stride, index: Int(BUF_TIP))
-        enc.setTexture(shape ?? untorn, index: Int(TEX_TIP_SHAPE))
-        enc.setTexture(grain ?? untorn, index: Int(TEX_TIP_GRAIN))
+        return p
     }
 
     /// A stamp's face as the GPU samples it: one channel, 1 where the

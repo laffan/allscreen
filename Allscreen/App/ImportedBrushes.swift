@@ -9,6 +9,7 @@
 //   Brushes/<uuid>/brush.json      the tip, and the settings as read
 //   Brushes/<uuid>/shape.*         the shape image, if there is one
 //   Brushes/<uuid>/grain.*         the grain image, if there is one
+//   Brushes/<uuid>/shape2.*, grain2.*  a dual brush's second brush's
 //   Brushes/<uuid>/thumbnail.png   Procreate's own picture of it
 //   Brushes/order.json             the menu's order
 //   ProcreateLibrary/<folder>/...  Procreate's images, as the user added
@@ -55,8 +56,11 @@ final class ImportedBrushes: @unchecked Sendable {
         var settings: [String: BrushSetting]
         /// The file it came from.
         var source: String
-        /// Procreate draws two brushes at once (only the first is drawn).
+        /// Procreate draws two brushes at once.
         var dual: Bool
+        /// A dual brush's second brush (nil: one brush, or a dual brush
+        /// imported before its second was read: imported again, it has it).
+        var second: Second?
         /// Its images' file names in its folder, nil for none.
         var shape: String?
         var grain: String?
@@ -67,8 +71,35 @@ final class ImportedBrushes: @unchecked Sendable {
         var sizeSlider: Float { size ?? BrushTip.startingSliders(settings).size }
         var opacitySlider: Float { opacity ?? BrushTip.startingSliders(settings).opacity }
         /// It names an image of Procreate's that has not been found.
+        var lacksShape: Bool {
+            (shape == nil && BrushTip.named("bundledShapePath", in: settings) != nil) || second?.lacksShape == true
+        }
+        var lacksGrain: Bool {
+            (grain == nil && BrushTip.named("bundledGrainPath", in: settings) != nil) || second?.lacksGrain == true
+        }
+    }
+
+    /// A dual brush's second brush (its file's Sub01): its settings and
+    /// its images' file names in the first's folder.
+    struct Second: Codable, Equatable {
+        var settings: [String: BrushSetting]
+        var shape: String?
+        var grain: String?
         var lacksShape: Bool { shape == nil && BrushTip.named("bundledShapePath", in: settings) != nil }
         var lacksGrain: Bool { grain == nil && BrushTip.named("bundledGrainPath", in: settings) != nil }
+    }
+
+    /// The tip `e` draws with: its settings as this version reads them,
+    /// paired with its second brush's, that at the size its Size slider
+    /// gives it.
+    static func tip(_ id: String, _ e: Entry) -> BrushTip {
+        var tip = BrushTip(id: id, settings: e.settings, hasShape: e.shape != nil, hasGrain: e.grain != nil)
+        if let s = e.second {
+            tip.pair(with: BrushTip(id: id, settings: s.settings, hasShape: s.shape != nil, hasGrain: s.grain != nil),
+                     settings: e.settings)
+            tip.second?.sizeScale = BrushTip.secondScale(slider: e.sizeSlider, first: e.settings, second: s.settings)
+        }
+        return tip
     }
 
     let folder: URL
@@ -118,6 +149,10 @@ final class ImportedBrushes: @unchecked Sendable {
             guard var e = entries[id] else { return }
             if let v = size { e.size = min(max(v, 0.01), 1) }
             if let v = opacity { e.opacity = min(max(v, 0), 1) }
+            if let s = e.second {
+                let scale = BrushTip.secondScale(slider: e.sizeSlider, first: e.settings, second: s.settings)
+                e.tip.second?.sizeScale = scale
+            }
             entries[id] = e
             try? save(e)
         }
@@ -129,6 +164,7 @@ final class ImportedBrushes: @unchecked Sendable {
         locked {
             guard var e = entries[id] else { return }
             e.tip.name = name
+            e.tip.second?.name = name
             entries[id] = e
             try? save(e)
         }
@@ -159,17 +195,29 @@ final class ImportedBrushes: @unchecked Sendable {
                 guard let p = p, n > 0 else { return nil }
                 return Data(bytes: p, count: n)
             }
-            tips.append(try add(settings: Self.settings(of: b), shape: bytes(b.shape, b.shape_len),
+            let second = b.second_count > 0
+                ? SecondData(settings: Self.settings(b.second_values, b.second_count),
+                             shape: bytes(b.second_shape, b.second_shape_len),
+                             grain: bytes(b.second_grain, b.second_grain_len)) : nil
+            tips.append(try add(settings: Self.settings(b.values, b.count), shape: bytes(b.shape, b.shape_len),
                                 grain: bytes(b.grain, b.grain_len), thumbnail: bytes(b.thumb, b.thumb_len),
-                                dual: b.dual != 0, source: source))
+                                dual: b.dual != 0, second: second, source: source))
         }
         return tips
     }
 
-    private static func settings(of b: brush_file) -> [String: BrushSetting] {
+    /// A second brush as its file holds it.
+    private struct SecondData {
+        var settings: [String: BrushSetting]
+        var shape: Data?
+        var grain: Data?
+    }
+
+    private static func settings(_ values: UnsafeMutablePointer<brush_value>?, _ count: Int32) -> [String: BrushSetting] {
         var out: [String: BrushSetting] = [:]
-        for k in 0..<Int(b.count) {
-            var v = b.values[k]
+        guard let values = values else { return out }
+        for k in 0..<Int(count) {
+            var v = values[k]
             let key = withUnsafeBytes(of: &v.key) { string($0) }
             switch Int(v.kind) {
             // JSON holds no infinities; nor does any setting mean one.
@@ -187,12 +235,18 @@ final class ImportedBrushes: @unchecked Sendable {
     }
 
     private func add(settings: [String: BrushSetting], shape: Data?, grain: Data?, thumbnail: Data?,
-                     dual: Bool, source: String) throws -> BrushTip {
+                     dual: Bool, second: SecondData?, source: String) throws -> BrushTip {
         try locked {
-            if let same = order.compactMap({ entries[$0] }).first(where: { e in
+            if var same = order.compactMap({ entries[$0] }).first(where: { e in
                 e.settings == settings && (shape == nil || own(e, e.shape) == shape)
                     && (grain == nil || own(e, e.grain) == grain)
+                    && (e.second == nil || e.second?.settings == second?.settings)
             }) {
+                // One imported before its second brush was read takes it now.
+                if same.second == nil, let s = second, (try? keepSecond(s, in: &same)) != nil {
+                    entries[same.tip.id] = same
+                    try? save(same)
+                }
                 return findImages(for: same.tip.id) ?? same.tip
             }
             let id = UUID().uuidString
@@ -204,6 +258,7 @@ final class ImportedBrushes: @unchecked Sendable {
                 if let d = shape { try d.write(to: at.appendingPathComponent("shape.png")); e.shape = "shape.png" }
                 if let d = grain { try d.write(to: at.appendingPathComponent("grain.png")); e.grain = "grain.png" }
                 if let d = thumbnail { try d.write(to: at.appendingPathComponent("thumbnail.png")) }
+                if let s = second { try keepSecond(s, in: &e) }
                 try save(e)
                 entries[id] = e
             } catch {
@@ -214,6 +269,16 @@ final class ImportedBrushes: @unchecked Sendable {
             saveOrder()
             return findImages(for: id) ?? entries[id]!.tip
         }
+    }
+
+    /// Keeps a second brush's images in `e`'s folder, and it with `e`.
+    private func keepSecond(_ s: SecondData, in e: inout Entry) throws {
+        let at = place(e.tip.id)
+        var kept = Second(settings: s.settings)
+        if let d = s.shape { try d.write(to: at.appendingPathComponent("shape2.png")); kept.shape = "shape2.png" }
+        if let d = s.grain { try d.write(to: at.appendingPathComponent("grain2.png")); kept.grain = "grain2.png" }
+        e.second = kept
+        e.tip = Self.tip(e.tip.id, e)
     }
 
     private func own(_ e: Entry, _ file: String?) -> Data? {
@@ -227,16 +292,21 @@ final class ImportedBrushes: @unchecked Sendable {
     static let shapeSide = 1024
     static let grainSide = 2048
 
-    /// The images as the engine samples them (Renderer.tipImages).
+    /// The images as the engine samples them (Renderer.tipImages); a dual
+    /// brush's second brush's by its own id (the first's, BrushTip.secondSuffix).
     func images(_ id: String) -> (shape: TipImage?, grain: TipImage?) {
-        guard let e = entry(id) else { return (nil, nil) }
-        let at = place(id)
+        let isSecond = id.hasSuffix(BrushTip.secondSuffix)
+        let first = isSecond ? String(id.dropLast(BrushTip.secondSuffix.count)) : id
+        guard let e = entry(first) else { return (nil, nil) }
+        let at = place(first)
+        guard let tip = isSecond ? e.tip.second : e.tip else { return (nil, nil) }
+        let shape = isSecond ? e.second?.shape : e.shape, grain = isSecond ? e.second?.grain : e.grain
         // Where an image is clear there is no paint: black, or white when
         // its dark is the paint.
-        return (e.shape.flatMap { Self.decode(at.appendingPathComponent($0), side: Self.shapeSide,
-                                              clear: e.tip.shapeInvert ? 1 : 0) },
-                e.grain.flatMap { Self.decode(at.appendingPathComponent($0), side: Self.grainSide,
-                                              clear: e.tip.grainInvert ? 1 : 0) })
+        return (shape.flatMap { Self.decode(at.appendingPathComponent($0), side: Self.shapeSide,
+                                            clear: tip.shapeInvert ? 1 : 0) },
+                grain.flatMap { Self.decode(at.appendingPathComponent($0), side: Self.grainSide,
+                                            clear: tip.grainInvert ? 1 : 0) })
     }
 
     /// An image's grey, a byte a pixel, over a ground of `clear`, no longer
@@ -337,8 +407,8 @@ final class ImportedBrushes: @unchecked Sendable {
     private func findImages(for id: String) -> BrushTip? {
         guard var e = entries[id] else { return nil }
         var found = false
-        func take(_ key: String, _ name: String) -> String? {
-            guard let path = BrushTip.named(key, in: e.settings), let from = resolve(path) else { return nil }
+        func take(_ key: String, _ name: String, from settings: [String: BrushSetting]) -> String? {
+            guard let path = BrushTip.named(key, in: settings), let from = resolve(path) else { return nil }
             let file = "\(name).\(from.pathExtension.lowercased())"
             let to = place(id).appendingPathComponent(file)
             try? fm.removeItem(at: to)
@@ -346,12 +416,18 @@ final class ImportedBrushes: @unchecked Sendable {
             found = true
             return file
         }
-        if e.shape == nil { e.shape = take("bundledShapePath", "shape") }
-        if e.grain == nil { e.grain = take("bundledGrainPath", "grain") }
+        if e.shape == nil { e.shape = take("bundledShapePath", "shape", from: e.settings) }
+        if e.grain == nil { e.grain = take("bundledGrainPath", "grain", from: e.settings) }
+        if var s = e.second {
+            if s.shape == nil { s.shape = take("bundledShapePath", "shape2", from: s.settings) }
+            if s.grain == nil { s.grain = take("bundledGrainPath", "grain2", from: s.settings) }
+            e.second = s
+        }
         guard found else { return nil }
         let name = e.tip.name   // it may have been renamed
-        e.tip = BrushTip(id: id, settings: e.settings, hasShape: e.shape != nil, hasGrain: e.grain != nil)
+        e.tip = Self.tip(id, e)
         e.tip.name = name
+        e.tip.second?.name = name
         guard (try? save(e)) != nil else { return nil }
         entries[id] = e
         return e.tip
@@ -405,8 +481,9 @@ final class ImportedBrushes: @unchecked Sendable {
                   var e = try? decoder.decode(Entry.self, from: data), e.tip.id == id else { continue }
             // Read afresh, as this version takes the settings.
             let name = e.tip.name
-            e.tip = BrushTip(id: id, settings: e.settings, hasShape: e.shape != nil, hasGrain: e.grain != nil)
+            e.tip = Self.tip(id, e)
             e.tip.name = name
+            e.tip.second?.name = name
             entries[id] = e
         }
         let saved = (try? Data(contentsOf: orderFile)).flatMap { try? decoder.decode([String].self, from: $0) } ?? []

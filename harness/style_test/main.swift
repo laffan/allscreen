@@ -94,8 +94,8 @@ do {
           && abs(BrushTip.opacityLoad(slider: 1, settings: faint) - 1) < 1e-6,
           "Opacity: from minOpacity to maxOpacity, as a share of the most")
     check(tip.azimuth && tip.shapeInvert && !tip.grainInvert, "its flags")
-    check(abs(tip.grainMovement - 0.24) < 1e-6 && abs(tip.grainDepth - 0.966519) < 1e-6,
-          "its grain: mostly rolling (Movement 76%), so dragged a little")
+    check(abs(tip.grainMovement - 0.76) < 1e-6 && abs(tip.grainDepth - 0.966519) < 1e-6,
+          "its grain: Movement 76%, going most of the way with the tip (its streaks in Procreate)")
     check(abs(tip.grainTile - 2085.3) < 0.1 && abs(tip.grainFollow - 0.403205) < 1e-5, "its size, and how it follows the tip's")
     check(abs(tip.grainPixel(radius: 132, width: 2048) - 2085.3 / 2048) < 1e-3, "at a tip 264 across, its own size")
     check(tip.grainPixel(radius: 33, width: 2048) < 0.6 * tip.grainPixel(radius: 132, width: 2048)
@@ -137,6 +137,33 @@ do {
     check(abs(t2.opacity - 0.9) < 1e-6, "its opacity is its most (paintOpacity is only the last one chosen)")
     check(BrushTip(id: "Q", name: t2.name, numbers: t2.numbers) == t2, "the threshold comes back from its numbers")
     check(BrushTip(id: "R", name: r.name, numbers: r.numbers) == r, "all of it comes back from its numbers")
+    var quick = rendered
+    quick["dynamicsSpeedOpacity"] = .number(0.89); quick["dynamicsJitterSize"] = .number(0.8)
+    quick["dualBlendMode"] = .number(9)
+    var dual = BrushTip(id: "D", settings: quick, hasShape: true, hasGrain: true)
+    check(abs(dual.speedOpacity - 0.89) < 1e-6 && abs(dual.sizeJitter - 0.8) < 1e-6, "its speed opacity and size jitter")
+    check(dual.second == nil && dual.dualMode == 0, "one brush until it is paired")
+    var sub = platypus
+    sub["maxSize"] = .number(0.659); sub["minSize"] = .number(0.143)
+    sub["dualBlendMode"] = .number(0); sub["grainBlendMode"] = .number(20)
+    dual.pair(with: BrushTip(id: "x", settings: sub, hasShape: true, hasGrain: false), settings: quick)
+    check(dual.dualMode == 10 && dual.second?.id == "D" + BrushTip.secondSuffix && dual.second?.grainBlend == 20
+          && dual.second?.second == nil, "a dual brush: its second, combined by the first's mode (Color Dodge)")
+    quick["dualBlendModeExtended"] = .number(6)
+    var extended = BrushTip(id: "E", settings: quick, hasShape: true, hasGrain: true)
+    extended.pair(with: dual.second!, settings: quick)
+    check(extended.dualMode == 7, "the extended mode over the plain one")
+    var first = quick
+    first["maxSize"] = .number(0.392); first["minSize"] = .number(0.000146)
+    check(abs(BrushTip.secondScale(slider: 0.2, first: first, second: sub)
+              - BrushTip.diameter(slider: 0.2, settings: sub) / BrushTip.diameter(slider: 0.2, settings: first)) < 1e-5
+          && BrushTip.secondScale(slider: 0.2, first: first, second: sub) > 3,
+          "the second's size: its own at the same slider, to the first's")
+    dual.second?.sizeScale = 3.1
+    let back2 = BrushTip(id: "D", name: dual.name, numbers: dual.numbers)
+    check(back2 == dual && back2.second?.sizeScale == 3.1, "a dual brush comes back whole from its numbers")
+    check(BrushTip(id: "D", name: dual.name, numbers: Array(dual.numbers.prefix(36))).second == nil,
+          "and without its second's numbers, as one brush")
     let older = BrushTip(id: "O", name: "Old", numbers: Array(r.numbers.prefix(20)))
     check(older.grainBlend == 1 && older.flow == 1 && !older.maxTransfer && older.wetEdges == 0,
           "an earlier version's shorter numbers: the rest as Procreate's defaults")

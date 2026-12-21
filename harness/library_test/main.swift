@@ -108,11 +108,19 @@ if let real = ProcessInfo.processInfo.environment["LIBRARY"], !real.isEmpty, arg
         for t in (try? own.import(URL(fileURLWithPath: file))) ?? [] {
             count += 1
             let e = own.entry(t.id)!, im = own.images(t.id)
-            let whole = !e.lacksShape && !e.lacksGrain && t.hasShape == (im.shape != nil) && t.hasGrain == (im.grain != nil)
+            var whole = !e.lacksShape && !e.lacksGrain && t.hasShape == (im.shape != nil) && t.hasGrain == (im.grain != nil)
+            // A dual brush's second brush, and its images by its own id.
+            var dual = ""
+            if let s = t.second {
+                let im2 = own.images(s.id)
+                whole = whole && e.second != nil && s.hasShape == (im2.shape != nil) && s.hasGrain == (im2.grain != nil)
+                dual = "; second brush (mode \(Int(t.dualMode) - 1)): shape \(im2.shape.map { "\($0.width)" } ?? "none"), "
+                    + "grain \(im2.grain.map { "\($0.width)" } ?? "none")"
+            }
             if !whole { lacking += 1 }
             if args.count < 12 || !whole {
                 print("     \(t.name): shape \(im.shape.map { "\($0.width)" } ?? "none"), grain \(im.grain.map { "\($0.width) (of \($0.sourceWidth))" } ?? "none")"
-                      + (whole ? "" : "  LACKS \(e.settings["bundledShapePath"] as Any) \(e.settings["bundledGrainPath"] as Any)"))
+                      + dual + (whole ? "" : "  LACKS \(e.settings["bundledShapePath"] as Any) \(e.settings["bundledGrainPath"] as Any)"))
             }
         }
     }

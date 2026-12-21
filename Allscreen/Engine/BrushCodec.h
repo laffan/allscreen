@@ -40,7 +40,15 @@ typedef struct {
     size_t grain_len;
     uint8_t *thumb;         // QuickLook/Thumbnail.png, or NULL
     size_t thumb_len;
-    int dual;               // 1: a dual brush (a second brush in Sub01/, not read)
+    int dual;               // 1: a dual brush (a second brush in Sub01/)
+    // A dual brush's second brush, from Sub01/ (second_count 0: none read):
+    // its settings and its own images, as the first's.
+    brush_value *second_values;
+    int second_count;
+    uint8_t *second_shape;
+    size_t second_shape_len;
+    uint8_t *second_grain;
+    size_t second_grain_len;
 } brush_file;
 
 /// Every brush in a .brush or .brushset file's bytes, in the order the

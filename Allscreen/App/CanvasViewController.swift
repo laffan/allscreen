@@ -3485,6 +3485,11 @@ final class CanvasViewController: UIViewController {
         guard var p = prefs[currentTool] else { return }
         if currentTool == .imported, let e = currentImportedTip.flatMap({ ImportedBrushes.shared.entry($0.id) }) {
             p.radius = BrushTip.diameter(slider: sizeScrub.value, settings: e.settings) / 2
+            // A dual brush's second brush has a size slider of its own.
+            if let s = e.second {
+                currentImportedTip?.second?.sizeScale = BrushTip.secondScale(slider: sizeScrub.value, first: e.settings,
+                                                                             second: s.settings)
+            }
         } else {
             p.radius = BrushSize.radius(ofIndex: BrushSize.index(ofValue: sizeScrub.value), currentTool)
         }
@@ -3531,6 +3536,10 @@ final class CanvasViewController: UIViewController {
               var p = prefs[.imported] else { return }
         p.radius = BrushTip.diameter(slider: e.sizeSlider, settings: e.settings) / 2
         p.load = BrushTip.opacityLoad(slider: e.opacitySlider, settings: e.settings)
+        if let s = e.second {
+            currentImportedTip?.second?.sizeScale = BrushTip.secondScale(slider: e.sizeSlider, first: e.settings,
+                                                                         second: s.settings)
+        }
         prefs[.imported] = p
     }
 

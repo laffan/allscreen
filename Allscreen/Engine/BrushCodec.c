@@ -403,10 +403,27 @@ int brush_read_all(const uint8_t *data, size_t n, brush_file **out)
         char sub[600];
         memcpy(sub, prefix, pl);
         memcpy(sub + pl, "Sub01/", 7);
-        b.dual = zip_find(&z, sub, "Brush.archive") != NULL;
+        const zip_entry *second = zip_find(&z, sub, "Brush.archive");
+        b.dual = second != NULL;
+        // The second brush: its settings, and its own images if it has any.
+        uint8_t *sb = second ? zip_read(&z, second, &len) : NULL;
+        if (sb) {
+            brush_file s;
+            memset(&s, 0, sizeof s);
+            if (read_archive(sb, len, &s) && s.count > 0) {
+                b.second_values = s.values;
+                b.second_count = s.count;
+                b.second_shape = zip_read(&z, zip_find(&z, sub, "Shape.png"), &b.second_shape_len);
+                b.second_grain = zip_read(&z, zip_find(&z, sub, "Grain.png"), &b.second_grain_len);
+            } else {
+                free(s.values);
+            }
+            free(sb);
+        }
         brush_file *grown = realloc(list, sizeof(brush_file) * (size_t)(count + 1));
         if (!grown) {
             free(b.values); free(b.shape); free(b.grain); free(b.thumb);
+            free(b.second_values); free(b.second_shape); free(b.second_grain);
             break;
         }
         list = grown;
@@ -425,6 +442,9 @@ void brush_free_all(brush_file *brushes, int count)
         free(brushes[i].shape);
         free(brushes[i].grain);
         free(brushes[i].thumb);
+        free(brushes[i].second_values);
+        free(brushes[i].second_shape);
+        free(brushes[i].second_grain);
     }
     free(brushes);
 }

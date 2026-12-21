@@ -29,8 +29,13 @@
 //   grainDepth       Depth: how strongly the grain shows
 //   textureApplication  1 Texturized: the grain lies still on the paper;
 //                    0 Moving: textureMovement says how it goes
-//   textureMovement  Movement, for a Moving grain: 1 (Rolling) it still
-//                    lies on the paper, 0 it is dragged along with the tip
+//   textureMovement  Movement, for a Moving grain: the share of the way it
+//                    goes along with the tip, 1 all of it (stamped with
+//                    each dab, so close dabs smear it into streaks along
+//                    the stroke), 0 none (it lies on the paper). Read from
+//                    the user's strokes in Procreate, not its Handbook,
+//                    whose words have it the other way round: Platypus
+//                    (76%) streaks there and Inveresk (14%) is speckled
 //   textureScale     Scale. Texturized, a grain pixel is textureScale /
 //                    sqrt 2 reference pixels; Moving, the whole image is
 //                    256 sqrt 2 textureScale across, whatever its pixels
@@ -54,6 +59,14 @@
 //   dynamicsJitterOpacity  each dab's opacity lowered at random
 //   alphaThreshold, alphaThresholdAmount  the stroke solid wherever it
 //                    shows more than the amount, and nothing elsewhere
+//   dynamicsJitterSize  each dab made smaller at random
+//   dynamicsSpeedOpacity  Speed > Opacity: faster strokes lay fainter dabs
+//                    (how fast is full speed is a guess, about 23 cm a
+//                    second on the iPad: Procreate works it out on the CPU)
+//   Sub01/Brush.archive  a dual brush's second brush, with its own images
+//                    (Sub01/Shape.png, Grain.png) and settings; the first's
+//                    dualBlendMode (dualBlendModeExtended when there)
+//                    combines the two, as Procreate's shaders do
 // How the blends, contrast, bleed, flow, the modes and wet edges work is
 // Procreate's own, read from its shaders (docs/imported-brushes.md).
 // The grain's sizes were measured, not read anywhere: each brush's own
@@ -149,6 +162,24 @@ public struct BrushTip: Codable, Equatable {
     /// The stroke solid where it shows more than this, and nothing
     /// elsewhere; nil: no threshold.
     public var alphaThreshold: Float?
+    /// Each dab made smaller at random, up to this share.
+    public var sizeJitter: Float
+    /// Faster strokes lay fainter dabs, by up to this share (Speed >
+    /// Opacity).
+    public var speedOpacity: Float = 0
+    /// The tip's size to the tool's: 1, but for a dual brush's second
+    /// brush, which has a size slider of its own (secondScale).
+    public var sizeScale: Float = 1
+    /// A dual brush: 0 for one brush; else how its second is combined with
+    /// the first, Procreate's blend mode by the file's number, plus 1.
+    public var dualMode: Float = 0
+    /// A dual brush's second brush (held in an array: a struct cannot hold
+    /// itself).
+    private var seconds: [BrushTip] = []
+    public var second: BrushTip? {
+        get { seconds.first }
+        set { seconds = newValue.map { [$0] } ?? [] }
+    }
     /// The grain lies still on the paper and goes into the whole stroke
     /// (Texturized); otherwise into each dab (Moving).
     public var texturized: Bool { grainTile <= 0 }
@@ -161,9 +192,10 @@ public struct BrushTip: Codable, Equatable {
                 grainTile: Float = 0, grainFollow: Float = 0, grainBlend: Float = 1, grainContrast: Float = 0,
                 grainBrightness: Float = 0, flow: Float = 1, flowPressure: Float = 0, maxTransfer: Bool = false,
                 modulated: Bool = false, wetEdges: Float = 0, bleedPressure: Float = 0, opacityJitter: Float = 0,
-                alphaThreshold: Float? = nil) {
+                alphaThreshold: Float? = nil, sizeJitter: Float = 0) {
         self.id = id
         self.name = name
+        self.sizeJitter = sizeJitter
         self.spacing = spacing
         self.sizePressure = sizePressure
         self.opacity = opacity
@@ -228,7 +260,7 @@ public struct BrushTip: Codable, Equatable {
                   roundness: num("shapeRoundness", 1),
                   grainDepth: depth,
                   grainScale: scale / root2,
-                  grainMovement: still ? 0 : 1 - num("textureMovement", 1),
+                  grainMovement: still ? 0 : num("textureMovement", 0),
                   grainInvert: flag("textureInverted"),
                   hasShape: hasShape, hasGrain: hasGrain,
                   grainTile: still ? 0 : max(256 * root2 * scale, 1),
@@ -243,7 +275,34 @@ public struct BrushTip: Codable, Equatable {
                   wetEdges: num("wetEdgesAmount", 0),
                   bleedPressure: num("dynamicsPressureBleed", 0),
                   opacityJitter: num("dynamicsJitterOpacity", 0),
-                  alphaThreshold: flag("alphaThreshold") ? num("alphaThresholdAmount", 0) : nil)
+                  alphaThreshold: flag("alphaThreshold") ? num("alphaThresholdAmount", 0) : nil,
+                  sizeJitter: num("dynamicsJitterSize", 0))
+        speedOpacity = num("dynamicsSpeedOpacity", 0)
+        clamp()
+    }
+
+    /// The tip's dual brush made of it and `second` (its second brush, the
+    /// file's Sub01), combined by the mode the first's `settings` name.
+    public mutating func pair(with second: BrushTip, settings: [String: BrushSetting]) {
+        var s = second
+        s.id = id + Self.secondSuffix
+        s.name = name
+        s.second = nil
+        s.dualMode = 0
+        let mode = settings["dualBlendModeExtended"]?.number ?? settings["dualBlendMode"]?.number ?? 0
+        dualMode = Float(min(max(mode.isFinite ? mode.rounded() : 0, 0), 62)) + 1
+        self.second = s
+    }
+
+    /// A second brush's id: its first's and this (its images are kept by
+    /// the first's, ImportedBrushes.images).
+    public static let secondSuffix = "#2"
+
+    /// A second brush's size to its first's at Size `slider`: each has its
+    /// own smallest and largest (`first`, `second`: their settings).
+    public static func secondScale(slider: Float, first: [String: BrushSetting],
+                                   second: [String: BrushSetting]) -> Float {
+        diameter(slider: slider, settings: second) / diameter(slider: slider, settings: first)
     }
 
     /// The image of Procreate's own that a brush names under `key`
@@ -326,6 +385,8 @@ public struct BrushTip: Codable, Equatable {
         bleedPressure = c(bleedPressure, 0, 1)
         opacityJitter = c(opacityJitter, 0, 1)
         alphaThreshold = alphaThreshold.map { c($0, 0, 1) }
+        sizeJitter = c(sizeJitter, 0, 1)
+        speedOpacity = c(speedOpacity, -1, 1)
     }
 
     /// Conservative reach (canvas px) of a dab round its centre: the tip's
@@ -357,13 +418,16 @@ public struct BrushTip: Codable, Equatable {
 
     // MARK: - In stroke files (StrokeDocument)
 
-    /// The numbers, in a fixed order; flags as 0 or 1.
+    /// The numbers, in a fixed order; flags as 0 or 1. A dual brush's
+    /// second brush comes last: how many numbers it has, then its own.
     var numbers: [Float] {
-        [spacing, sizePressure, opacity, opacityPressure, rotation, angle, azimuth ? 1 : 0, scatter, jitter,
-         shapeInvert ? 1 : 0, roundness, grainDepth, grainScale, grainMovement, grainInvert ? 1 : 0,
-         hasShape ? 1 : 0, hasGrain ? 1 : 0, hardness, grainTile, grainFollow,
-         grainBlend, grainContrast, grainBrightness, flow, flowPressure, maxTransfer ? 1 : 0, modulated ? 1 : 0,
-         wetEdges, bleedPressure, opacityJitter, alphaThreshold ?? -1]
+        let more = second?.numbers ?? []
+        return [spacing, sizePressure, opacity, opacityPressure, rotation, angle, azimuth ? 1 : 0, scatter, jitter,
+                shapeInvert ? 1 : 0, roundness, grainDepth, grainScale, grainMovement, grainInvert ? 1 : 0,
+                hasShape ? 1 : 0, hasGrain ? 1 : 0, hardness, grainTile, grainFollow,
+                grainBlend, grainContrast, grainBrightness, flow, flowPressure, maxTransfer ? 1 : 0,
+                modulated ? 1 : 0, wetEdges, bleedPressure, opacityJitter, alphaThreshold ?? -1,
+                sizeJitter, sizeScale, dualMode, speedOpacity, Float(more.count)] + more
     }
 
     /// From `numbers`; a file from a later version may hold more, which
@@ -379,7 +443,17 @@ public struct BrushTip: Codable, Equatable {
                   grainBlend: at(20, 1), grainContrast: at(21, 0), grainBrightness: at(22, 0), flow: at(23, 1),
                   flowPressure: at(24, 0), maxTransfer: at(25, 0) != 0, modulated: at(26, 0) != 0,
                   wetEdges: at(27, 0), bleedPressure: at(28, 0), opacityJitter: at(29, 0),
-                  alphaThreshold: at(30, -1) < 0 ? nil : at(30, -1))
+                  alphaThreshold: at(30, -1) < 0 ? nil : at(30, -1), sizeJitter: at(31, 0))
+        sizeScale = at(32, 1).isFinite ? min(max(at(32, 1), 0.01), 100) : 1
+        speedOpacity = at(34, 0).isFinite ? min(max(at(34, 0), -1), 1) : 0
+        let count = Int(min(max(at(35, 0).isFinite ? at(35, 0) : 0, 0), Float(max(v.count - 36, 0))))
+        if at(33, 0) >= 1, count > 0 {
+            var s = BrushTip(id: id + Self.secondSuffix, name: name, numbers: Array(v[36..<(36 + count)]))
+            s.second = nil
+            s.dualMode = 0
+            second = s
+            dualMode = min(at(33, 0).rounded(), 63)
+        }
     }
 }
 

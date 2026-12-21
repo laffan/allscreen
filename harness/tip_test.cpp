@@ -474,6 +474,35 @@ void procreateMath()
     P = roundTip();
     P.alphaThreshold = 0.3f;
     check(tipShown(0.31f, 0.5f, P) == 1.0f && tipShown(0.29f, 0.5f, P) == 0.0f, "an alpha threshold: solid past it, nothing short of it");
+    // A dual brush: its second brush's amount combined with the first's.
+    P = roundTip();
+    P.dualMode = 1;     // Normal: together
+    check(near(tipShownDual(0.5f, 0.5f, 0.5f, P), 0.75f) && near(tipShownDual(0.0f, 0.6f, 0.5f, P), 0.6f),
+          "Normal: the two together, the second showing where the first has none");
+    P.dualMode = 7;     // Difference
+    check(near(tipShownDual(0.6f, 0.2f, 0.5f, P), 0.4f) && near(tipShownDual(0.3f, 0.0f, 0.5f, P), 0.3f)
+          && tipShownDual(0.0f, 0.7f, 0.5f, P) == 0.0f,
+          "Difference: the second carves into the first, and shows nowhere outside it");
+    P.dualMode = 10;    // Color Dodge
+    check(near(tipShownDual(0.25f, 0.5f, 0.5f, P), 0.5f) && tipShownDual(0.0f, 0.9f, 0.5f, P) == 0.0f,
+          "Color Dodge: the second darkens the first where it has some, and leaves its gaps");
+    P.dualMode = 0;
+    check(tipShownDual(0.4f, 0.9f, 0.5f, P) == tipShown(0.4f, 0.5f, P), "one brush: the second counts for nothing");
+    // Speed > Opacity: faster, fainter.
+    {
+        CarnetToolParams T0{};
+        T0.radius = 10;
+        CarnetDab d{};
+        d.pressure = 1;
+        d.speed = 1200;
+        CarnetTipParams Q = roundTip();
+        float still = tipFrame(d, T0, Q).alpha;
+        Q.speedOpacity = 0.8f;
+        Q.speedFull = 2400;
+        check(near(tipFrame(d, T0, Q).alpha, still * 0.6f), "speed opacity: half speed, 40% fainter at 80%");
+        d.speed = 9000;
+        check(near(tipFrame(d, T0, Q).alpha, still * 0.2f), "and past full speed, no fainter");
+    }
     // The print: laid over what was there, whatever came between.
     float a = tipLay(0.2f, 0.0f, 0.3f), b = tipLay(a, 0.3f, 0.8f), c = tipLay(0.2f, 0.0f, 0.8f);
     check(near(b, c) && near(c, 1.0f - 0.8f * 0.2f), "laid in steps or at once, the same");

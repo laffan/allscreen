@@ -121,10 +121,15 @@
 // Procreate keeps it, r = the stroke's serial << 16 | the amount (unorm16);
 // a pixel tagged with another serial holds none of this stroke. They share
 // their slots with the piece's mask, image and tearing, which k_tip never
-// binds.
+// binds. A dual brush's second brush has its own three (its amount kept
+// as the first's, by the same serial), in the slots of the piece's pencil
+// and wet paint and the stamp's face.
 #define TEX_TIP_SHAPE   26
 #define TEX_TIP_GRAIN   27
 #define TEX_TIP_AMOUNT  28
+#define TEX_TIP_AMOUNT2 25
+#define TEX_TIP_SHAPE2  29
+#define TEX_TIP_GRAIN2  30
 
 #define BUF_UNIFORMS    0
 #define BUF_DABS        1
@@ -137,6 +142,7 @@
 #define BUF_PIECE_WARP  8   // CarnetPieceWarp
 #define BUF_STAMP       9   // CarnetStampUniforms
 #define BUF_TIP         10  // CarnetTipParams (k_tip)
+#define BUF_TIP2        11  // CarnetTipParams: a dual brush's second brush (k_tip)
 
 // Per-tile feedback from the ink passes.
 #define CARNET_TILE_WET      1   // surface water remains
@@ -515,10 +521,17 @@ typedef struct {
     float opacityJitter;     // each dab's opacity lowered at random, up to this share
     float serial;            // the stroke, 1..65535: k_tip's amounts from other strokes count as none
     float alphaThreshold;    // -1: none; else the stroke is solid where it shows more than this
-    float tipPad0;
+    float sizeJitter;        // each dab made smaller at random, up to this share
+    float sizeScale;         // the tip's size to the tool's (a dual brush's second; 0 as 1)
+    float dualMode;          // 0: one brush; else a dual brush, its second combined with the first
+                             // by Procreate's blend mode dualMode - 1 (carnet::tipShownDual)
+    float secondPass;        // BUF_TIP: 1 these dabs are the second brush's, 0 the first's;
+                             // BUF_TIP2: 1, its opacity going into each of its dabs
+    float speedOpacity;      // faster strokes lay fainter dabs, by up to this share
+    float speedFull;         // canvas pixels a second that count as full speed
     simd_float2 grainSize;   // grain image pixels
     simd_float2 shapeSize;   // shape image pixels
-} CarnetTipParams;            // 152 bytes
+} CarnetTipParams;            // 168 bytes
 
 // ---------------------------------------------------------------------------
 // Default tuning. Used by Swift and by the harness; never by Metal code.
