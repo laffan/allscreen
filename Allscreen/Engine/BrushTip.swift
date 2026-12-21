@@ -171,8 +171,9 @@ struct TipDynamics: Equatable {
     var wetMix: Float
     var wetPressure: Float
     // Older stroke files retain their original grain motion and wet flow,
-    // and before version 3 their opacity and speed responses.
-    var version: Float = 3
+    // before version 3 their opacity and speed responses, and before
+    // version 4 the dab they laid as the Pencil landed.
+    var version: Float = 4
     var roundnessMinimum: Float = 1
     var speedSpacing: Float = 0
     /// Speed > Size, -1...1: above 0 thins fast strokes, below 0 slow ones.
@@ -245,7 +246,11 @@ struct TipDynamics: Equatable {
     /// along a stroke, so the grain keeps its phase.
     var slowSize: Float { max(0.05, 1 + min(speedSize, 0)) }
 
-    func spacingScale(_ p: Float, _ v: Float) -> Float { sizeAtSpeed(p, v) * (1 + speedSpacing * v) }
+    /// `drawn`: the speed the dabs are drawn at, if not the tip's own `v`
+    /// (faster as a stroke opens, see StrokeEngine.openingSpeed).
+    func spacingScale(_ p: Float, _ v: Float, drawn: Float? = nil) -> Float {
+        sizeAtSpeed(p, drawn ?? v) * (1 + speedSpacing * v)
+    }
 
     // Appended after the second brush. A stroke stores the total count in
     // one byte: at most 36 + 12 + 6 * 13 = 126 floats per brush.
@@ -263,7 +268,7 @@ struct TipDynamics: Equatable {
     }
 
     init?(_ v: ArraySlice<Float>) {
-        guard v.count >= 18, let first = v.first, [1, 2, 3].contains(first), v.prefix(12).allSatisfy({ $0.isFinite }) else { return nil }
+        guard v.count >= 18, let first = v.first, [1, 2, 3, 4].contains(first), v.prefix(12).allSatisfy({ $0.isFinite }) else { return nil }
         let a = Array(v.prefix(12))
         var rest = v.dropFirst(12)
         guard let overall = TipCurve(reading: &rest), let size = TipCurve(reading: &rest),
@@ -371,6 +376,9 @@ public struct BrushTip: Codable, Equatable {
     /// Above 0 fast strokes lay fainter dabs, below 0 slow ones do
     /// (Speed > Opacity).
     public var speedOpacity: Float = 0
+    /// Going slowly adds to the pressure (tipOpacity in CarnetCore.h), so a
+    /// tip at rest would show at nearly full strength at the lightest touch.
+    var strongerSlow: Bool { maxTransfer && !modulated && opacityPressure >= 0 && speedOpacity > 0 }
     /// nil on legacy recorded strokes, which used a single stamp and
     /// linear pressure on every channel.
     var dynamics: TipDynamics?

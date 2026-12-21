@@ -56,6 +56,122 @@ public struct StylusSample {
     }
 }
 
+/// The forces at the start of an Apple Pencil stroke with an imported brush.
+///
+/// The Pencil sends its force by radio, later than the glass reports the
+/// touch. Until it comes iOS gives every sample the same made-up force, and
+/// it may correct them afterwards. A mark made with that force is a stamp
+/// the same size and strength however lightly the Pencil lands. So the
+/// first samples are held until a force has been read. Those from before
+/// the first reading rise to it from nothing, as the real force does.
+public struct TouchdownForces {
+    /// Samples held at most (some 80 ms at 240 Hz). If no force has been
+    /// read by then, the stroke opens with a light touch and follows the
+    /// force once it comes.
+    public static let longestHold = 20
+    public static let lightTouch: Float = 0.02
+    /// How long after touchdown to give up on a reading (seconds), and draw
+    /// with what iOS says: a Pencil without a force sensor.
+    public static let longestWait: Double = 0.25
+
+    private struct Held {
+        var sample: StylusSample
+        /// Where iOS will report the force read for it, if it will.
+        var update: Int?
+        var isRead: Bool
+    }
+    private var held: [Held] = []
+    private var began: Double?
+    /// The forces iOS gave before the first reading came.
+    private var madeUp: [Float] = []
+    /// The last force read.
+    private var known: Float?
+    /// iOS's force is taken as it comes (this Pencil sends none).
+    private let trusting: Bool
+    /// The Pencil has sent a force during this touch.
+    public private(set) var hasRead = false
+    /// It has had `longestWait` to send one, and hasn't.
+    public private(set) var gaveUp = false
+
+    public init(trusting: Bool = false) { self.trusting = trusting }
+
+    /// Holds a sample. `estimated`: iOS does not have its force yet;
+    /// `update`: the index under which it will send it.
+    public mutating func hold(_ s: StylusSample, estimated: Bool, update: Int?) {
+        let read = take(s, estimated: estimated)
+        held.append(Held(sample: s, update: read ? nil : update, isRead: read))
+    }
+
+    /// The force read for the sample with this update index has come.
+    public mutating func read(_ force: Float, update: Int) {
+        hasRead = true
+        known = force
+        if let i = held.firstIndex(where: { $0.update == update }) {
+            held[i].sample.force = force
+            held[i].update = nil
+            held[i].isRead = true
+        }
+    }
+
+    /// Whether the stroke can start: the newest sample's force is known, or
+    /// an earlier one's is and the tip is on its way, or it has been long
+    /// enough.
+    public var isReady: Bool {
+        guard let first = held.first, let last = held.last else { return false }
+        return last.isRead || held.count >= Self.longestHold
+            || (known != nil && simd_distance_f(first.sample.position, last.sample.position) >= 6)
+    }
+
+    /// The Pencil has lifted already, and forces are still to come.
+    public var isWaiting: Bool { held.contains { $0.update != nil } }
+
+    /// The samples held, with the forces known for them.
+    public mutating func release() -> [StylusSample] {
+        var samples = held.map(\.sample)
+        let firstRead = held.firstIndex { $0.isRead }
+        let to = firstRead ?? held.count - 1
+        if !held.isEmpty {
+            let force = firstRead.map { samples[$0].force } ?? known ?? Self.lightTouch
+            let start = samples[0].timestamp, time = samples[to].timestamp - start
+            for i in 0...to { samples[i].force = time > 0 ? force * Float((samples[i].timestamp - start) / time) : force }
+            var last = force
+            for i in to..<samples.count {
+                if held[i].isRead { last = samples[i].force } else { samples[i].force = last }
+            }
+        }
+        held.removeAll()
+        return samples
+    }
+
+    /// A sample once the stroke has started: with its own force if it has
+    /// been read, else the last that was.
+    public mutating func follow(_ s: StylusSample, estimated: Bool) -> StylusSample {
+        var s = s
+        if !take(s, estimated: estimated) { s.force = known ?? Self.lightTouch }
+        return s
+    }
+
+    /// Whether the sample's force can be used. Once the Pencil has sent
+    /// one, iOS's estimates go by that, unless they are still the first.
+    private mutating func take(_ s: StylusSample, estimated: Bool) -> Bool {
+        let start = began ?? s.timestamp
+        began = start
+        if !estimated {
+            hasRead = true
+        } else if !hasRead {
+            if s.timestamp - start > Self.longestWait { gaveUp = true }
+            guard trusting || gaveUp else {
+                madeUp.append(s.force)
+                return false
+            }
+        } else if madeUp.contains(where: { abs($0 - s.force) < 1e-4 }) {
+            return false
+        }
+        known = s.force
+        return true
+    }
+}
+
 /// Mirrors the C struct `CarnetDab` field for field.
 public struct Dab {
     public var pos: SIMD2<Float>
@@ -169,6 +285,8 @@ public struct BrushConfig {
     public var tipSizePressure: Float = 0
     var tipDynamics: TipDynamics?
     var tipResolution: Float = 1
+    /// It is stronger when slow (BrushTip.strongerSlow).
+    var tipStrongerSlow = false
     public var tipJitter: Float = 0
 
     public init(kind: ToolKind, radius: Float, load: Float, seed: Float? = nil, resume: StrokeResume? = nil,
@@ -230,6 +348,12 @@ public final class StrokeEngine {
     private var reach: Float = 0
     /// Start taper (0...1) at the furthest point reached so far.
     private var taperScale: Float = 1
+    /// The hardest press so far (a tap marks with it), and the speed the
+    /// dabs of an imported brush that is stronger when slow are still drawn
+    /// at as its stroke opens.
+    private var peakPressure: Float = 0
+    private var opening: Float = 0
+    private var openedAt: Double = 0
 
     public init() {}
 
@@ -272,7 +396,10 @@ public final class StrokeEngine {
             : config.kind == .marker ? StrokeEngine.markerSoaked(fresh: config.load) : 1)
         smoothPressure = StrokeEngine.pressureCurve(s.force)
         restingPressure = smoothPressure
+        peakPressure = smoothPressure
         smoothSpeed = 0
+        opening = waitsToMark && config.tipStrongerSlow && config.resume == nil
+            ? StrokeEngine.openingSpeed * max(config.tipResolution, 0.01) : 0
         hasDirection = false
         direction = SIMD2<Float>(1, 0)
         seed = config.seed
@@ -288,7 +415,8 @@ public final class StrokeEngine {
         // pressure-shaped body. So does the marker, which has no taper: its
         // first dab sweeps back to the touchdown point, and one held still
         // marks within a frame (tick()). A tap still leaves a mark (end()).
-        if config.kind == .pencil || config.kind == .imported {
+        // An imported brush waits too, but opens at the touchdown point.
+        if config.kind == .pencil || (config.kind == .imported && !waitsToMark) {
             emitDab(at: s, pressure: smoothPressure, dt: 1.0 / 240.0, ds: spacing(for: smoothPressure))
         }
     }
@@ -306,6 +434,26 @@ public final class StrokeEngine {
     // the tip has left a small dead zone around the touchdown point, then
     // opens over a short taper: pressure (width) and dwell both scale from
     // zero. A tap or a deliberate rest still marks (end(), tick()).
+
+    // An imported brush has no taper of ours: its strokes open as thin and
+    // as light as the Pencil's force does, as in Procreate. A dab laid the
+    // moment the Pencil lands has no speed yet, and so shows at full
+    // strength in a brush that is stronger when slow: a stamp at the head
+    // of the lightest stroke. So its first dab, too, waits until the tip
+    // leaves the dead zone (or rests, or lifts), and is laid back at the
+    // touchdown point with the pressure and heading it has by then.
+
+    /// An imported brush whose first dab waits for the tip to move off
+    /// (strokes recorded before dynamics version 4 keep theirs).
+    private var waitsToMark: Bool { config.kind == .imported && (config.tipDynamics?.version ?? 0) >= 4 }
+
+    /// The speed (reference pixels a second) at which a stroke opens when
+    /// its brush is stronger the slower it goes, whatever the tip's own, and
+    /// how long it takes to come down to that (seconds, to 1/e). The tip
+    /// starts from rest, so all that slowness adds would otherwise come at
+    /// once. In Procreate it comes in over the first tenth of a second or so.
+    static let openingSpeed: Float = 6000
+    static let openingTime: Double = 0.1
 
     /// Radius around the touchdown point in which a brush lays nothing.
     var touchdownDeadZone: Float { max(1.0, 0.06 * config.radius) }
@@ -384,6 +532,7 @@ public final class StrokeEngine {
         // Wobble while the tip settles is not moving off: only leaving the
         // dead zone ends the touchdown grace.
         if !tapersStart || simd_distance_f(s.position, startPos) >= touchdownDeadZone { hasMoved = true }
+        peakPressure = max(peakPressure, StrokeEngine.pressureCurve(s.force))
         points.append(s)
         if points.count > 4 { points.removeFirst(points.count - 4) }
         // Segment p1 -> p2 is final once p3 exists (one sample of latency,
@@ -404,10 +553,13 @@ public final class StrokeEngine {
         if dabCount == 0, let last = points.last {
             // A tap, or a brush lifted before it moved: one dab at the
             // settled pressure, as much as first contact used to leave.
-            // A marker's is the chisel's print, swept nowhere.
+            // A marker's is the chisel's print, swept nowhere. An imported
+            // brush's is as hard as it was pressed: by now the Pencil is
+            // lifting off.
             let elapsed = max(last.timestamp - lastDabTime, 1.0 / 240.0)
-            emitDab(at: last, pressure: smoothPressure, dt: Float(min(elapsed, 1.0 / 15.0)),
-                    ds: config.kind == .marker ? 0 : spacing(for: smoothPressure), taper: false,
+            let pressure = waitsToMark ? peakPressure : smoothPressure
+            emitDab(at: last, pressure: pressure, dt: Float(min(elapsed, 1.0 / 15.0)),
+                    ds: config.kind == .marker ? 0 : spacing(for: pressure), taper: false,
                     bleed: markerHeld(at: last.timestamp))
         } else if config.kind != .oil, let last = points.last {
             let elapsed = max(last.timestamp - lastDabTime, 0)
@@ -454,6 +606,10 @@ public final class StrokeEngine {
     public func tick(now: Double) {
         guard isActive, let last = points.last else { return }
         if config.kind != .oil || now - last.timestamp > 0.012 { flushTail() }
+        // An imported brush pressed and held still marks once it has rested.
+        if waitsToMark, dabCount == 0, now - strokeStart >= StrokeEngine.touchdownGrace {
+            emitDab(at: last, pressure: smoothPressure, dt: 1.0 / 240.0, ds: spacing(for: smoothPressure))
+        }
         // A sponge held still keeps drinking, as an ink brush keeps feeding
         // and a marker's felt keeps bleeding into the paper.
         guard config.kind == .ink || config.kind == .sponge || config.kind == .marker else { return }
@@ -550,7 +706,9 @@ public final class StrokeEngine {
                 ?? (1 + (raw - 1) * sensitivity)
             let dynamics = config.tipDynamics
             let v = dynamics?.speedInput(smoothSpeed, scale: config.tipResolution) ?? 0
-            return max(0.5, config.tipSpacing * 2 * max(R * size, 0.5) * (dynamics?.spacingScale(raw, v) ?? 1))
+            let drawn = dynamics?.speedInput(max(smoothSpeed, opening), scale: config.tipResolution)
+            return max(0.5, config.tipSpacing * 2 * max(R * size, 0.5)
+                       * (dynamics?.spacingScale(raw, v, drawn: drawn) ?? 1))
         }
     }
 
@@ -569,9 +727,10 @@ public final class StrokeEngine {
     // MARK: - Path walking
 
     private func walkSegment(_ p0: StylusSample, _ p1: StylusSample, _ p2: StylusSample, _ p3: StylusSample) {
-        let a = p1.position
+        var a = p1.position
         let b = p2.position
-        let chord = simd_distance_f(a, b)
+        var chord = simd_distance_f(a, b)
+        var behind = p0.position
         // Time the brush rested after touchdown without pooling deposits
         // nothing when it starts to move.
         if dabCount == 0 { lastDabTime = max(lastDabTime, p1.timestamp) }
@@ -591,6 +750,22 @@ public final class StrokeEngine {
         let speedBlend: Float = config.kind == .oil ? 0.35 : Float(-expm1(-103 * sampleInterval))
         smoothSpeed += (segSpeed - smoothSpeed) * speedBlend
 
+        if waitsToMark && dabCount == 0 {
+            guard simd_distance_f(startPos, b) >= touchdownDeadZone else {
+                smoothPressure = endP
+                return
+            }
+            // The tip moves off: the stroke is walked from where it landed.
+            smoothSpeed = segSpeed
+            updateDirection(towards: b)
+            var s = p1
+            s.position = startPos
+            emitDab(at: s, pressure: startP, dt: 1.0 / 240.0, ds: spacing(for: startP))
+            a = startPos
+            behind = startPos
+            chord = simd_distance_f(a, b)
+        }
+
         if chord < 1e-5 {
             // Pressing the point into the sheet can make a dot. Only newly
             // reached pressure compresses more tooth while it stays there.
@@ -608,10 +783,10 @@ public final class StrokeEngine {
         // its tangents once per input sample. Straight, evenly sampled
         // runs need just one line segment, regardless of stroke speed.
         let span = chord.squareRoot()
-        let before = max(simd_distance_f(p0.position, a).squareRoot(), 1e-4)
+        let before = max(simd_distance_f(behind, a).squareRoot(), 1e-4)
         let after = max(simd_distance_f(b, p3.position).squareRoot(), 1e-4)
         let delta = b - a
-        let m1 = span * ((a - p0.position) / before - (b - p0.position) / (before + span)) + delta
+        let m1 = span * ((a - behind) / before - (b - behind) / (before + span)) + delta
         let m2 = span * ((p3.position - b) / after - (p3.position - a) / (span + after)) + delta
         let cubic = m1 + m2 - 2 * delta
         let quadratic = 3 * delta - 2 * m1 - m2
@@ -728,6 +903,11 @@ public final class StrokeEngine {
             break
         }
         travel += ds
+        if opening > 0 {
+            if dabCount == 0 { openedAt = s.timestamp }
+            opening = StrokeEngine.openingSpeed * max(config.tipResolution, 0.01)
+                * Float(exp(-max(s.timestamp - openedAt, 0) / StrokeEngine.openingTime))
+        }
         let dab = Dab(pos: s.position,
                       dir: direction,
                       azimuth: normalizeSafe(s.azimuth, fallback: SIMD2<Float>(1, 0)),
@@ -735,7 +915,7 @@ public final class StrokeEngine {
                       altitude: s.altitude,
                       dt: dt,
                       ds: ds,
-                      speed: smoothSpeed,
+                      speed: max(smoothSpeed, opening),
                       reservoir: reservoir,
                       seed: seed,
                       strokeTime: Float(s.timestamp - strokeStart),

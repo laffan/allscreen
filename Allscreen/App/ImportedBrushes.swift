@@ -18,8 +18,8 @@
 //                                  them (Add Texture Library...)
 //
 // A brush is added first to the Import Brush sheet (`staged`), where it is
-// tried and given a picture (`art`, a TipArt); only those the sheet then
-// imports are among the sidebar's brushes (`all`), the rest are deleted.
+// tried; only those the sheet then imports are among the sidebar's brushes
+// (`all`), the rest are deleted.
 //
 // The app holds none of Procreate's images itself: they are its maker's.
 
@@ -78,17 +78,17 @@ final class ImportedBrushes: @unchecked Sendable {
         var opacity: Float?
         /// Added in the Import Brush sheet and not imported yet (nil: imported).
         var staged: Bool?
-        /// A user can uncheck a brush even after choosing a picture.
+        /// Checked in the sheet, to be imported (nil: not touched yet).
         var checked: Bool?
-        /// Its picture in the sidebar: a TipArt's name (nil: none chosen;
-        /// brushes imported before there were pictures show the first).
-        var art: String?
         /// The set and section shown in the Import Brush sheet.
         var setName: String?
         var section: String?
         /// While pending, embedded image names refer to the archive.
         var pending: Pending?
         var isStaged: Bool { staged == true }
+        /// A brush added by itself starts checked. A set's don't: it can
+        /// hold hundreds.
+        var isChecked: Bool { checked ?? (setName == nil) }
         var sizeSlider: Float { size ?? BrushTip.startingSliders(settings).size }
         var opacitySlider: Float { opacity ?? BrushTip.startingSliders(settings).opacity }
         /// It names an image of Procreate's that has not been found.
@@ -158,15 +158,18 @@ final class ImportedBrushes: @unchecked Sendable {
 
     func thumbnailURL(_ id: String) -> URL { place(id).appendingPathComponent("thumbnail.png") }
 
-    func delete(_ id: String) {
-        locked {
-            guard let removed = entries.removeValue(forKey: id) else { return }
-            if let pending = removed.pending { releaseArchive(pending.archive) }
-            order.removeAll { $0 == id }
+    func delete(_ id: String) { delete([id]) }
+
+    func delete(_ ids: [String]) {
+        let gone = locked {
+            let gone = ids.compactMap { id in entries.removeValue(forKey: id).map { (id: id, archive: $0.pending?.archive) } }
+            for archive in Set(gone.compactMap(\.archive)) { releaseArchive(archive) }
+            order.removeAll { entries[$0] == nil }
             saveOrder()
-            try? fm.removeItem(at: place(id))
+            for brush in gone { try? fm.removeItem(at: place(brush.id)) }
+            return gone.map(\.id)
         }
-        changed([id])
+        if !gone.isEmpty { changed(gone) }
     }
 
     /// Keeps a brush's Size and Opacity sliders (nil: as they were).
@@ -181,18 +184,6 @@ final class ImportedBrushes: @unchecked Sendable {
             }
             entries[id] = e
             try? save(e)
-        }
-    }
-
-    /// Gives a brush its picture in the sidebar (a TipArt's name).
-    func setArt(_ id: String, _ art: String?) {
-        locked {
-            guard var e = entries[id] else { return }
-            e.art = art
-            if e.isStaged { e.checked = art != nil }
-            entries[id] = e
-            try? save(e)
-            if !e.isStaged { changed([]) }
         }
     }
 

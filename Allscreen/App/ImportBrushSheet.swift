@@ -1,19 +1,18 @@
 // ImportBrushSheet.swift
 //
 // Import Brush (the menu at the top left): a sheet where Procreate brushes
-// are added, tried and given a picture before any is imported.
+// are added and tried before any is imported.
 //
 //   Left, to add and choose: Add Texture Library, with the libraries added
 //   (each can be connected again or removed); Add Brushes, with the brushes
 //   added so far, each with Procreate's picture of it and a check circle.
-//   Choosing one tries it.
-//   Right, a square to try and assign: dot paper with a light tooth to draw
-//   on with the brush, its Size and Opacity on the right, the tips
-//   (TipArt) on the left: the one tapped rises, and is the brush's picture
-//   in the sidebar.
-//   At the foot, Import and Cancel. Import imports the checked brushes
-//   (each must have a tip) and deletes the rest; Cancel deletes them all
-//   (asking first). Libraries stay as they are either way.
+//   Choosing one tries it; its trash button, or its set's, takes it off the
+//   list.
+//   Right, a square to try it: dot paper with a light tooth to draw on
+//   with the brush, its Size and Opacity on the right.
+//   At the foot, Import and Cancel. Import imports the checked brushes and
+//   drops the rest; Cancel drops them all (asking first). The files they
+//   came from, and the libraries, stay as they are either way.
 //
 // The brushes wait as ImportedBrushes' staged brushes, so the paper draws
 // them as the canvas will, and they are still here if the app is closed
@@ -32,8 +31,6 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
     /// The tool an imported brush would draw with at this radius and load
     /// (the app's color, as the canvas would have it).
     private let makeTool: (_ tip: BrushTip, _ radius: Float, _ load: Float) -> ToolState
-    /// The color the chosen tip is shown in (sRGB, 0...1).
-    private let tipColor: SIMD3<Float>?
     /// Readies the paper's renderer as the canvas's is (the app's own).
     private let preparePaper: ((Renderer) -> Void)?
 
@@ -62,9 +59,6 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
     private let brushNote = UILabel()
     // The square.
     private let stage = UIView()
-    private let tipColumn = UIStackView()
-    private var tipButtons: [TipArt: UIButton] = [:]
-    private var tipHeights: [TipArt: NSLayoutConstraint] = [:]
     private let paperFrame = UIView()
     private var paper: CanvasView?
     private var renderer: Renderer?
@@ -83,17 +77,15 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
 
     static let sidebarWidth: CGFloat = 300
     static let footHeight: CGFloat = 64
-    private static let tipWidth: CGFloat = 96
     private static let sliderWidth: CGFloat = 70
     /// The paper: white, a light tooth, a 5 mm dot grid (the scratch
     /// paper's).
     private static let paperKind = SurfaceKind(grain: 24, pattern: .dot, spacing: SurfaceKind.usualSpacing,
                                                hue: 0, tint: 0, dark: false)
 
-    init(store: ImportedBrushes, tipColor: SIMD3<Float>?, preparePaper: ((Renderer) -> Void)? = nil,
+    init(store: ImportedBrushes, preparePaper: ((Renderer) -> Void)? = nil,
          makeTool: @escaping (_ tip: BrushTip, _ radius: Float, _ load: Float) -> ToolState) {
         self.store = store
-        self.tipColor = tipColor
         self.preparePaper = preparePaper
         self.makeTool = makeTool
         super.init(nibName: nil, bundle: nil)
@@ -124,10 +116,7 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
                                                name: ImportedBrushes.didChange, object: nil)
         // The brushes left here when the app last closed with the sheet up.
         let waiting = store.staged()
-        checked = Set(waiting.filter {
-            guard let e = store.entry($0.id) else { return false }
-            return e.checked ?? (e.art != nil)
-        }.map(\.id))
+        checked = Set(waiting.map(\.id).filter { store.entry($0)?.isChecked == true })
         reload()
         if let first = waiting.first { select(first.id) }
     }
@@ -153,7 +142,7 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
         libraryRows.axis = .vertical
         libraryRows.spacing = 2
         for (label, text) in [(libraryNote, "Embedded textures load automatically. If a brush needs a Procreate preset, add your texture library here."),
-                              (brushNote, "Add .brush or .brushset files to try them. Check the brushes to keep, give each a tip, then tap Import.")] {
+                              (brushNote, "Add .brush or .brushset files to try them. Check the brushes to keep, then tap Import.")] {
             label.text = text
             label.numberOfLines = 0
             label.font = .systemFont(ofSize: 13)
@@ -189,6 +178,8 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
         table.dataSource = self
         table.delegate = self
         table.register(BrushRow.self, forCellReuseIdentifier: "Brush")
+        table.register(SetHeader.self, forHeaderFooterViewReuseIdentifier: "Set")
+        table.estimatedSectionHeaderHeight = 40
         sidebar.addSubview(table)
         NSLayoutConstraint.activate([
             sidebar.topAnchor.constraint(equalTo: view.topAnchor),
@@ -211,8 +202,17 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
         section == 0 ? 1 : sections[section - 1].brushes.count
     }
 
-    func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        section == 0 ? nil : sections[section - 1].title
+    func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
+        section == 0 || sections[section - 1].title == nil ? 0 : UITableView.automaticDimension
+    }
+
+    func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
+        guard section > 0, let title = sections[section - 1].title else { return nil }
+        let header = tableView.dequeueReusableHeaderFooterView(withIdentifier: "Set") as? SetHeader
+        let ids = sections[section - 1].brushes.map(\.id)
+        header?.show(title)
+        header?.onRemove = { [weak self] in self?.askRemoveSet(ids) }
+        return header
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt path: IndexPath) -> UITableViewCell {
@@ -221,12 +221,12 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
         let tip = sections[path.section - 1].brushes[path.row]
         let id = tip.id
         let e = store.entry(id)
-        row.show(name: tip.name, thumbnail: Self.thumbnail(id, store, width: 120),
-                 art: e?.art.flatMap { TipArt(rawValue: $0) }, lacking: Self.lacking(e))
+        row.show(name: tip.name, thumbnail: Self.thumbnail(id, store, width: 120), lacking: Self.lacking(e))
         row.isChecked = checked.contains(id)
         row.isChosen = id == selected
         row.onCheck = { [weak self] in self?.toggleCheck(id) }
         row.onChoose = { [weak self] in self?.select(id) }
+        row.onRemove = { [weak self] in self?.remove([id]) }
         return row
     }
 
@@ -238,7 +238,7 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
     private func refreshRows() {
         let rows = (table.indexPathsForVisibleRows ?? []).filter { $0.section > 0 }
         if !rows.isEmpty { table.reconfigureRows(at: rows) }
-        showTips()
+        showTrial()
         showFoot(store.staged())
     }
 
@@ -247,40 +247,11 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
         stage.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stage)
 
-        // The tips, pointing at the paper, as the tools in the sidebar do.
-        tipColumn.axis = .vertical
-        tipColumn.alignment = .leading
-        tipColumn.spacing = 6
-        tipColumn.translatesAutoresizingMaskIntoConstraints = false
-        for art in TipArt.allCases {
-            var config = UIButton.Configuration.plain()
-            config.contentInsets = .zero
-            let b = UIButton(configuration: config)
-            b.accessibilityLabel = art.title
-            b.accessibilityHint = "The brush's picture in the sidebar."
-            b.addAction(UIAction { [weak self] _ in self?.tipTapped(art) }, for: .touchUpInside)
-            b.translatesAutoresizingMaskIntoConstraints = false
-            b.widthAnchor.constraint(equalToConstant: Self.tipWidth).isActive = true
-            let h = b.heightAnchor.constraint(equalToConstant: 40)
-            h.isActive = true
-            tipHeights[art] = h
-            tipButtons[art] = b
-            tipColumn.addArrangedSubview(b)
-        }
-        let tipScroll = UIScrollView()
-        tipScroll.translatesAutoresizingMaskIntoConstraints = false
-        tipScroll.showsVerticalScrollIndicator = false
-        // A raised tip shows past the column.
-        tipScroll.clipsToBounds = false
-        stage.addSubview(tipScroll)
-        tipScroll.addSubview(tipColumn)
-
         paperFrame.translatesAutoresizingMaskIntoConstraints = false
         paperFrame.backgroundColor = UIColor(white: 0.96, alpha: 1)
         paperFrame.layer.cornerRadius = 4
         paperFrame.clipsToBounds = true
         stage.addSubview(paperFrame)
-        stage.bringSubviewToFront(tipScroll)
         if let device = MTLCreateSystemDefaultDevice(), let r = Renderer(device: device) {
             r.show(.fit, scale: 1)
             let pv = CanvasView(frame: CGRect(x: 0, y: 0, width: 100, height: 100), device: device)
@@ -336,25 +307,9 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
             stage.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
             stage.trailingAnchor.constraint(equalTo: view.trailingAnchor),
 
-            tipScroll.topAnchor.constraint(equalTo: stage.topAnchor, constant: 12),
-            tipScroll.bottomAnchor.constraint(equalTo: stage.bottomAnchor, constant: -12),
-            tipScroll.leadingAnchor.constraint(equalTo: stage.leadingAnchor),
-            tipScroll.widthAnchor.constraint(equalToConstant: Self.tipWidth),
-            tipColumn.topAnchor.constraint(equalTo: tipScroll.contentLayoutGuide.topAnchor),
-            tipColumn.bottomAnchor.constraint(equalTo: tipScroll.contentLayoutGuide.bottomAnchor),
-            tipColumn.leadingAnchor.constraint(equalTo: tipScroll.frameLayoutGuide.leadingAnchor),
-            tipColumn.trailingAnchor.constraint(equalTo: tipScroll.frameLayoutGuide.trailingAnchor),
-            // Centred while it fits.
-            {
-                let c = tipColumn.centerYAnchor.constraint(equalTo: tipScroll.frameLayoutGuide.centerYAnchor)
-                c.priority = .defaultLow
-                return c
-            }(),
-            tipScroll.contentLayoutGuide.heightAnchor.constraint(greaterThanOrEqualTo: tipScroll.frameLayoutGuide.heightAnchor),
-
             paperFrame.topAnchor.constraint(equalTo: stage.topAnchor, constant: 12),
             paperFrame.bottomAnchor.constraint(equalTo: stage.bottomAnchor, constant: -12),
-            paperFrame.leadingAnchor.constraint(equalTo: tipScroll.trailingAnchor, constant: 4),
+            paperFrame.leadingAnchor.constraint(equalTo: stage.leadingAnchor, constant: 12),
             paperFrame.trailingAnchor.constraint(equalTo: sliders.leadingAnchor, constant: -6),
             paperHint.centerXAnchor.constraint(equalTo: paperFrame.centerXAnchor),
             paperHint.centerYAnchor.constraint(equalTo: paperFrame.centerYAnchor),
@@ -416,8 +371,8 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
 
     // MARK: - Showing what there is
 
-    /// The libraries and the brushes as they are now, the tips and the
-    /// sliders for the brush being tried, and the foot.
+    /// The libraries and the brushes as they are now, the sliders for the
+    /// brush being tried, and the foot.
     private func reload() {
         let libraries = store.libraries()
         for v in libraryRows.arrangedSubviews { v.removeFromSuperview() }
@@ -449,7 +404,7 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
         }
         brushNote.isHidden = !brushes.isEmpty
         table.reloadData()
-        showTips()
+        showTrial()
         showFoot(brushes)
     }
 
@@ -463,30 +418,9 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
         copyBar.progress = CGFloat(c.share)
     }
 
-    private func showTips() {
+    /// The sliders and the paper for the brush being tried.
+    private func showTrial() {
         let entry = selected.flatMap { store.entry($0) }
-        let chosen = entry?.art.flatMap { TipArt(rawValue: $0) }
-        tipColumn.alpha = entry == nil ? 0.35 : 1
-        tipColumn.isUserInteractionEnabled = entry != nil
-        for art in TipArt.allCases {
-            guard let b = tipButtons[art] else { continue }
-            let on = art == chosen
-            b.accessibilityTraits = on ? [.button, .selected] : .button
-            guard let image = ToolArt.strip(art.name(size: 2), width: Self.tipWidth, tipInset: on ? 4 : 16,
-                                            color: on ? tipColor : nil, flipped: false) else { continue }
-            b.configuration?.image = image.withRenderingMode(.alwaysOriginal)
-            tipHeights[art]?.constant = image.size.height
-            // The chosen tip rises from the column.
-            b.layer.shadowColor = UIColor.black.cgColor
-            b.layer.shadowOffset = CGSize(width: 0, height: on ? 6 : 0)
-            b.layer.shadowRadius = on ? 8 : 0
-            b.layer.shadowOpacity = on ? 0.55 : 0
-            let lift = on ? CGAffineTransform(translationX: 0, y: -2).scaledBy(x: 1.08, y: 1.08) : .identity
-            if b.transform != lift {
-                UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.7, initialSpringVelocity: 0,
-                               options: [.beginFromCurrentState], animations: { b.transform = lift }, completion: nil)
-            }
-        }
         sizeSlider.isEnabled = entry != nil
         opacitySlider.isEnabled = entry != nil
         if let e = entry {
@@ -501,20 +435,15 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
 
     private func showFoot(_ brushes: [BrushTip]) {
         let keep = brushes.filter { checked.contains($0.id) }
-        let tipless = keep.filter { store.entry($0.id)?.art == nil }
         let busy = reading > 0 || copying != nil
-        importButton.isEnabled = !keep.isEmpty && tipless.isEmpty && !busy
+        importButton.isEnabled = !keep.isEmpty && !busy
         cancelButton.isEnabled = !busy
         if brushes.isEmpty {
             status.text = reading > 0 ? "Reading the brushes…" : "Add brushes to try them."
         } else if keep.isEmpty {
-            status.text = "Check the brushes to import. Import deletes the others."
-        } else if !tipless.isEmpty {
-            status.text = tipless.count == 1 ? "Choose a tip for “\(tipless[0].name)” to import it."
-                : "\(tipless.count) checked brushes need a tip."
+            status.text = "Check the brushes to import."
         } else {
-            status.text = "Imports \(keep.count) of \(brushes.count) brush\(brushes.count == 1 ? "" : "es")"
-                + (keep.count < brushes.count ? " and deletes the rest." : ".")
+            status.text = "Imports \(keep.count) of \(brushes.count) brush\(brushes.count == 1 ? "" : "es")."
         }
         importButton.configuration?.title = keep.count > 1 ? "Import \(keep.count)" : "Import"
     }
@@ -559,6 +488,7 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
 
     private func finishAdding(_ added: [BrushTip], already: [String], failed: [String]) {
         reading -= 1
+        checked.formUnion(added.map(\.id).filter { store.entry($0)?.isChecked == true })
         reload()
         if let first = added.first, selected == nil || !added.contains(where: { $0.id == selected }) {
             select(first.id)
@@ -581,8 +511,7 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
         present(alert, animated: true)
     }
 
-    /// Tries a brush: the paper draws with it, the sliders and the tips
-    /// show its.
+    /// Tries a brush: the paper draws with it, the sliders show its.
     private func select(_ id: String) {
         guard store.entry(id) != nil else { return }
         do {
@@ -606,12 +535,41 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
         refreshRows()
     }
 
-    private func tipTapped(_ art: TipArt) {
-        guard let id = selected else { return }
-        store.setArt(id, art.rawValue)
-        // Given a tip, it is one to import.
-        checked.insert(id)
-        refreshRows()
+    /// Takes brushes off the list; the file they came from stays as it is.
+    /// If the one being tried goes, the next one is tried.
+    private func remove(_ ids: Set<String>) {
+        guard !finishing else { return }
+        let list = sections.flatMap { $0.brushes.map(\.id) }
+        var next: String?
+        if let s = selected, ids.contains(s), let at = list.firstIndex(of: s) {
+            next = list[at...].first { !ids.contains($0) } ?? list[..<at].last { !ids.contains($0) }
+        }
+        for id in ids { renderer?.forgetTip(id) }
+        store.delete(list.filter(ids.contains))
+        reload()
+        if let next { select(next) }
+    }
+
+    /// Removes a set (asking first: many of its brushes may have been tried
+    /// and checked), or just the section of it under one header.
+    private func askRemoveSet(_ ids: [String]) {
+        guard presentedViewController == nil, !finishing, let e = ids.first.flatMap({ store.entry($0) }) else { return }
+        let name = e.setName ?? "this set"
+        let whole = store.staged().map(\.id).filter { store.entry($0)?.setName == e.setName }
+        let alert = UIAlertController(title: "Remove “\(name)”?",
+                                      message: "Its brushes leave this list. The file they came from stays as it is.",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        if let section = e.section, !section.isEmpty, whole.count > ids.count {
+            alert.addAction(UIAlertAction(title: "Remove Only “\(section)” (\(ids.count))", style: .destructive) { [weak self] _ in
+                self?.remove(Set(ids))
+            })
+        }
+        alert.addAction(UIAlertAction(title: whole.count == 1 ? "Remove 1 Brush" : "Remove All \(whole.count) Brushes",
+                                      style: .destructive) { [weak self] _ in
+            self?.remove(Set(whole))
+        })
+        present(alert, animated: true)
     }
 
     /// The paper's tool: the brush being tried, at its sliders.
@@ -950,20 +908,72 @@ private final class LibraryRow: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 }
 
+/// A set's name over its brushes in the sheet, with Remove.
+private final class SetHeader: UITableViewHeaderFooterView {
+    var onRemove: (() -> Void)?
+    private let title = UILabel()
+    private let remove = UIButton(configuration: .plain())
+
+    override init(reuseIdentifier: String?) {
+        super.init(reuseIdentifier: reuseIdentifier)
+        var background = UIBackgroundConfiguration.clear()
+        background.backgroundColor = UIColor(white: 0.18, alpha: 1)
+        backgroundConfiguration = background
+        title.font = .systemFont(ofSize: 13, weight: .semibold)
+        title.textColor = UIColor(white: 0.75, alpha: 1)
+        title.numberOfLines = 2
+        title.accessibilityTraits = .header
+        styleRemove(remove) { [weak self] in self?.onRemove?() }
+        let row = UIStackView(arrangedSubviews: [title, remove])
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 4
+        row.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(row)
+        let bottom = row.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -2)
+        bottom.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 2),
+            bottom,
+            row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
+            row.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    func show(_ name: String) {
+        title.text = name
+        remove.accessibilityLabel = "Remove “\(name)”"
+    }
+}
+
+/// A trash button that takes something off the sheet's list.
+private func styleRemove(_ b: UIButton, _ action: @escaping () -> Void) {
+    b.configuration?.image = UIImage(systemName: "trash")
+    b.configuration?.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 14, weight: .regular)
+    b.configuration?.baseForegroundColor = UIColor(white: 0.6, alpha: 1)
+    b.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 8, bottom: 10, trailing: 8)
+    b.setContentHuggingPriority(.required, for: .horizontal)
+    b.setContentCompressionResistancePriority(.required, for: .horizontal)
+    b.addAction(UIAction { _ in action() }, for: .touchUpInside)
+}
+
 /// A brush added in the sheet: its check circle, Procreate's picture of it,
-/// its name, and its tip (or that it has none) and what images it lacks.
-/// Tapping it (not its circle) tries it.
+/// its name, its tip (or that it has none) and what images it lacks, and
+/// Remove. Tapping it (not its buttons) tries it.
 private final class BrushRow: UITableViewCell {
     var onCheck: (() -> Void)?
     var onChoose: (() -> Void)?
+    var onRemove: (() -> Void)?
     var isChecked = false { didSet { showCheck() } }
     var isChosen = false { didSet { row.backgroundColor = isChosen ? UIColor(white: 0.32, alpha: 1) : .clear } }
     private let row = UIStackView()
     private let check = UIButton(configuration: .plain())
+    private let remove = UIButton(configuration: .plain())
     private let text = ActivatingStack()
     private let picture = UIImageView()
     private let title = UILabel()
-    private let detail = UILabel()
     private let warn = UILabel()
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -982,21 +992,22 @@ private final class BrushRow: UITableViewCell {
         title.font = .systemFont(ofSize: 15, weight: .medium)
         title.textColor = .white
         title.numberOfLines = 0
-        detail.font = .systemFont(ofSize: 12)
         warn.numberOfLines = 0
         warn.font = .systemFont(ofSize: 12)
         warn.textColor = .systemYellow
         text.axis = .vertical
         text.alignment = .leading
         text.spacing = 3
-        for view in [title, picture, detail, warn] { text.addArrangedSubview(view) }
+        for view in [title, picture, warn] { text.addArrangedSubview(view) }
         row.axis = .horizontal
         row.alignment = .center
         row.spacing = 4
         row.addArrangedSubview(check)
         row.addArrangedSubview(text)
+        styleRemove(remove) { [weak self] in self?.onRemove?() }
+        row.addArrangedSubview(remove)
         row.isLayoutMarginsRelativeArrangement = true
-        row.layoutMargins = UIEdgeInsets(top: 8, left: 0, bottom: 8, right: 10)
+        row.layoutMargins = UIEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
         row.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(row)
         NSLayoutConstraint.activate([
@@ -1015,16 +1026,15 @@ private final class BrushRow: UITableViewCell {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    func show(name: String, thumbnail: UIImage?, art: TipArt?, lacking: String?) {
+    func show(name: String, thumbnail: UIImage?, lacking: String?) {
         title.text = name
         picture.image = thumbnail
         picture.isHidden = thumbnail == nil
-        detail.text = art.map { "Tip: \($0.title)" } ?? "No tip yet"
-        detail.textColor = art == nil ? UIColor.systemOrange : UIColor(white: 0.62, alpha: 1)
         warn.text = lacking
         warn.isHidden = lacking == nil
+        remove.accessibilityLabel = "Remove “\(name)”"
         text.accessibilityLabel = name
-        text.accessibilityValue = [detail.text, lacking].compactMap { $0 }.joined(separator: ", ")
+        text.accessibilityValue = lacking
     }
 
     private func showCheck() {

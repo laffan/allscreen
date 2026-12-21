@@ -39,23 +39,37 @@ How a name finds its file (`ImportedBrushes.resolve`):
 | Zip and bplist reader | `Allscreen/Engine/BrushCodec.c` |
 | Settings to the engine's terms | `Allscreen/Engine/BrushTip.swift` |
 | The library of brushes and images | `Allscreen/App/ImportedBrushes.swift` |
-| The Import Brush sheet (add, try, give a tip, import) | `Allscreen/App/ImportBrushSheet.swift` |
+| The Import Brush sheet (add, try, import) | `Allscreen/App/ImportBrushSheet.swift` |
 | The imported brushes in the sidebar | `CanvasViewController` (`rebuildImportedButtons`) |
-| The tips' pictures (`TipArt`) | `Allscreen/App/ToolSidebar.swift`, `art/extract_tips.py` |
+| The brushes in the sidebar (`ToolArt.preview`, `PaperStrip`) | `Allscreen/App/ToolSidebar.swift` |
 | How a dab is drawn (`tipFrame` .. `tipLay`) | `Allscreen/Shaders/CarnetCore.h` |
 | `k_tip`; `k_invert` for the inverted brush | `Allscreen/Shaders/Kernels.metal` |
 | The stroke's amount (`TEX_TIP_AMOUNT`), its serial | `Allscreen/Engine/Renderer.swift` |
 | The brush in stroke files (version 19) | `Allscreen/Engine/StrokeDocument.swift` |
 
 A brush is a folder in `Application Support/Brushes/`: `brush.json` (the tip
-and every setting the file held, its sliders, its picture `art` and, while it
-waits in the Import Brush sheet, `staged`), `thumbnail.png`, and the images.
+and every setting the file held, its sliders and, while it waits in the
+Import Brush sheet, `staged`), `thumbnail.png`, and the images.
 A staged brush is drawn as an imported one is (the sheet's paper uses the same
 engine) but is not among the sidebar's; Import clears `staged` on the checked
-ones and deletes the rest. The tip is
+ones and drops the rest from the app. The sheet can also drop a brush, a
+section or a whole set from its list (`ImportedBrushes.delete`). The files
+they were read from are never touched. The tip is
 worked out again from the settings at each launch, so a better reading of them
 reaches brushes already imported. A drawing keeps the tip's numbers with each
 stroke and refers to the images by the brush's id.
+
+In the sidebar, the brushes share one sheet of Carnet's scratch paper (`PaperStrip`),
+torn along its top, right and bottom and as long as the list. Each is the
+brush file's own thumbnail on it in the brush's color (`ToolArt.preview`),
+darkened if it is too light to show on white. Every thumbnail has the same
+frame, drawn at one scale, so fine brushes stay fine beside broad ones; the
+stroke ends short of the paper's right edge and the rest runs off the screen.
+The chosen brush's place is marked, and its settings, starting with its name,
+lie on the paper under it. While it erases, its place is painted and the
+stroke bare. A brush without a thumbnail has its name there. The paper
+(`Assets.xcassets/Paper`) was cut by Carnet's `harness/paper_strip.cpp` with the
+paper's own shader; it repeats without a seam.
 
 ## Brush sets
 
@@ -259,10 +273,35 @@ keep their previous response.
   dynamics. Version 2 groups four flags into one number to fit the speed
   and roundness parameters. Two complete tips still fit in 252 numbers.
   Version 3 has the same layout. It marks the opacity rule above and
-  allows a negative speed size. Version 1 and 2 strokes keep the
-  responses they were drawn with.
+  allows a negative speed size. Version 4 has the same layout too, and
+  marks the start of a stroke described below. Strokes of earlier
+  versions keep the responses they were drawn with.
   Earlier recordings retain their stored pressure, spacing and grain
   responses. The library rebuilds new tips from saved brush settings.
+
+**How a stroke starts** (version 4). Strokes used to open with a full stamp
+however light the touch, for two reasons. iOS gives a made-up force until
+the Pencil's first reading arrives. The first dab was also drawn at zero
+speed, which brushes that darken when slow (Classic Watercolor Wash) turned
+nearly solid. In Procreate's demos a stroke opens light and narrow and
+follows the force from there.
+
+- `TouchdownForces` (used by `CanvasView`, imported brushes only) holds the
+  first samples until a force has been read, for 20 samples at most, and
+  never draws with the made-up one. Samples from before the first reading
+  rise to it from zero. A tap waits up to 0.1 s after lifting for its
+  forces. If no reading comes within 0.25 s of touchdown, the Pencil is
+  taken to have no force sensor and iOS's value is used.
+- `StrokeEngine` lays nothing until the tip leaves the touchdown point (6%
+  of the radius, at least 1 px). The first dab then goes back at that point
+  with the pressure, heading and speed the stroke moves off with. A tip
+  held still marks after 0.12 s. A tap lays one dab at its peak pressure.
+- Where a slow stroke is stronger (`BrushTip.strongerSlow`), dabs are drawn
+  as if at 6000 px/s at first, fading with a time constant of 0.1 s, so the
+  extra strength comes in along the stroke and not in its first dab.
+
+`style_test` covers these rules. How a real Pencil's forces arrive can only
+be checked on an iPad.
 
 **How the speed and opacity rules were fitted.** Procreate draws every
 preview along one stroke at a constant 5600 px/s, with pressure rising from

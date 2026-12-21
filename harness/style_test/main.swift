@@ -197,7 +197,7 @@ do {
     wash["dynamicsSpeedSize"] = .number(-0.679167)
     let slowThin = BrushTip(id: "wash", settings: wash, hasShape: true, hasGrain: true)
     let sd = slowThin.dynamics!
-    check(sd.version == 3 && sd.speedSize == -0.679167 && abs(sd.slowSize - 0.320833) < 1e-5 && fd.slowSize == 1
+    check(sd.version == 4 && sd.speedSize == -0.679167 && abs(sd.slowSize - 0.320833) < 1e-5 && fd.slowSize == 1
           && BrushTip(id: slowThin.id, name: slowThin.name, numbers: slowThin.numbers) == slowThin,
           "a negative speed size survives import and stroke encoding")
     let speeds = stride(from: Float(0), through: 60000, by: 250).map { sd.speedInput($0, scale: 1) }
@@ -227,8 +227,83 @@ do {
           && replay.sizeAtSpeed(0.25, 0.5) == fd.sizeAtSpeed(0.25, 0.5), "version 2 strokes keep their numbers and size")
     recorded[11] = -0.5
     check(TipDynamics(recorded[...])!.speedSize == 0, "version 2 strokes never thin when slow")
-    recorded[0] = 4
+    recorded[0] = 5
     check(TipDynamics(recorded[...]) == nil, "an unknown version is not guessed at")
+
+    // The start of a stroke: no stamp where the Pencil lands.
+    func press(_ x: Float, _ t: Double, _ force: Float) -> StylusSample {
+        StylusSample(position: SIMD2(x, 40), force: force, altitude: 1.2, azimuth: SIMD2(0, 1), timestamp: t)
+    }
+    func opening(_ version: Float, _ forces: [Float], step: Float, slow: Bool = false, heldAt: Double? = nil) -> [Dab] {
+        var c = BrushConfig(kind: .imported, radius: 50, load: 1)
+        c.tipSpacing = 0.05
+        c.tipSizePressure = 1
+        c.tipDynamics = TipDynamics(["dynamicsPressureSize": .number(1)])
+        c.tipDynamics!.version = version
+        c.tipStrongerSlow = slow
+        let e = StrokeEngine()
+        func at(_ i: Int) -> StylusSample { press(100 + step * Float(i), Double(i) / 240, forces[i]) }
+        e.begin(at(0), config: c)
+        for i in 1..<(forces.count - 1) { e.add(at(i)) }
+        if let t = heldAt { e.tick(now: t) }
+        let held = heldAt == nil ? [] : e.drainDabs()
+        e.end(at(forces.count - 1))
+        return heldAt == nil ? e.drainDabs() : held
+    }
+    let rising = (0..<48).map { 0.2 * min(Float($0) / 24, 1) }
+    let was = opening(3, rising, step: 8), opens = opening(4, rising, step: 8)
+    check(was[0].speed == 0 && was[0].strokeTime == 0, "version 3 strokes keep the dab laid at touchdown")
+    check(opens[0].pos == SIMD2(100, 40) && opens[0].speed > 1500 && opens[0].dir == SIMD2(1, 0),
+          "a stroke opens where the Pencil landed, at the speed and heading it moves off with")
+    check(zip(opens, opens.dropFirst()).allSatisfy { $0.pressure <= $1.pressure + 1e-6 && $0.pos.x < $1.pos.x }
+          && opens[0].pressure < 0.1 && opens.last!.pressure > 0.37, "it swells with the force, with no dab ahead of it")
+    let resting = [Float](repeating: 0.004, count: 6) + [0.05, 0.3, 0.12, 0.01]
+    let tapped = opening(4, resting, step: 0.05)
+    check(tapped.count == 1 && abs(tapped[0].pressure - StrokeEngine.pressureCurve(0.3)) < 1e-6,
+          "a tap leaves one mark, as hard as it was pressed")
+    check(opening(4, resting, step: 0.05, heldAt: 0.05).isEmpty && opening(4, resting, step: 0.05, heldAt: 0.13).count == 1,
+          "held still, it marks once it has rested")
+    let eases = opening(4, [Float](repeating: 0.1, count: 200), step: 4, slow: true)
+    check(eases[0].speed == StrokeEngine.openingSpeed && abs(eases.last!.speed - 960) < 1
+          && zip(eases, eases.dropFirst()).allSatisfy { $0.speed >= $1.speed - 0.5 },
+          "a brush stronger when slow comes to its strength as the stroke gets going")
+    var glaze = BrushTip(id: "glaze", settings: ["dynamicsSpeedOpacity": .number(0.45)], hasShape: true, hasGrain: false)
+    glaze.maxTransfer = true
+    glaze.modulated = false
+    glaze.opacityPressure = 1
+    var plain = glaze
+    plain.maxTransfer = false
+    check(glaze.strongerSlow && !plain.strongerSlow, "only a glaze adds to the pressure when slow")
+
+    // The forces at touchdown: iOS's stand-in is .08 until the Pencil's come.
+    func touch(_ i: Int, _ f: Float, x: Float = 0) -> StylusSample { press(x, Double(i) / 240, f) }
+    var direct = TouchdownForces()
+    direct.hold(touch(0, 0.01), estimated: false, update: nil)
+    check(direct.isReady && direct.release().map(\.force) == [0.01], "a force already read is drawn at once")
+    var late = TouchdownForces()
+    for i in 0..<5 { late.hold(touch(i, i == 0 ? 0 : 0.08), estimated: true, update: i) }
+    check(!late.isReady && late.isWaiting, "the stand-in never starts a stroke, even when it changes")
+    late.hold(touch(5, 0.03), estimated: false, update: nil)
+    let begun = late.isReady ? late.release().map(\.force) : []
+    check(begun.count == 6 && begun[0] == 0 && begun[5] == 0.03 && zip(begun, begun.dropFirst()).allSatisfy { $0 < $1 },
+          "the samples before the first reading rise to it")
+    check(late.follow(touch(6, 0.08), estimated: true).force == 0.03
+          && late.follow(touch(7, 0.05), estimated: true).force == 0.05, "then the last force read stands in for the stand-in")
+    var updated = TouchdownForces()
+    for i in 0..<4 { updated.hold(touch(i, 0.08, x: Float(i) * 3), estimated: true, update: 70 + i) }
+    updated.read(0.002, update: 70)
+    updated.read(0.01, update: 71)
+    check(updated.isReady && updated.release().map(\.force) == [0.002, 0.01, 0.01, 0.01], "readings sent later go to their samples")
+    var timid = TouchdownForces()
+    for i in 0..<TouchdownForces.longestHold { timid.hold(touch(i, 0.08), estimated: true, update: i) }
+    check(timid.isReady && timid.release().allSatisfy { $0.force <= TouchdownForces.lightTouch },
+          "held long enough, a stroke opens with a light touch")
+    let mute = (20..<80).map { timid.follow(touch($0, 0.08), estimated: true).force }
+    check(mute[0] == TouchdownForces.lightTouch && mute.last == 0.08 && timid.gaveUp && !timid.hasRead,
+          "a Pencil that never sends its force draws with iOS's")
+    var trusted = TouchdownForces(trusting: true)
+    trusted.hold(touch(0, 0.08), estimated: true, update: 0)
+    check(trusted.isReady && trusted.release()[0].force == 0.08, "from then on, from the start")
 
     let inv = fd.stamps(dabs, tip: fast, radius: 100, inverts: true)
     check(inv[0].ds == dabs[0].ds && inv[0].dt == dabs[0].dt, "inverted tip retains real travel and time")

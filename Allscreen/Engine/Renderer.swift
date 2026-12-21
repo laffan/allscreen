@@ -112,6 +112,7 @@ struct ToolState {
             c.tipJitter = tip.jitterReach
             c.tipDynamics = tip.dynamics
             c.tipResolution = resScale
+            c.tipStrongerSlow = tip.strongerSlow
         }
         return c
     }
