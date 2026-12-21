@@ -14,9 +14,13 @@ bundledShapePath = "Procreate_Library/Platypus_Shape.png"
 bundledGrainPath = "Procreate_Library/Sandpiper_Grain.png"
 ```
 
-**Add Texture Library…** copies a folder of those images that the user has
-into `Application Support/ProcreateLibrary/`, left out of backups. Brushes
-imported before it find their images then. `.gitignore` ignores
+**Add Texture Library** (in the Import Brush sheet) copies a folder of those
+images that the user has into `Application Support/ProcreateLibrary/<its
+name>/`, left out of backups, and keeps a bookmark of the folder in
+`Brushes/libraries.json` so **Reconnect** can copy it afresh without asking
+where it is. Brushes added before it find their images then; **Remove**
+deletes the copy, and brushes keep the images they found (each holds its
+own). `.gitignore` ignores
 `ProcreateLibrary/` and `Procreate_Library/`; for the harness, give a path
 outside the repository (`LIBRARY=`).
 
@@ -35,17 +39,45 @@ How a name finds its file (`ImportedBrushes.resolve`):
 | Zip and bplist reader | `Allscreen/Engine/BrushCodec.c` |
 | Settings to the engine's terms | `Allscreen/Engine/BrushTip.swift` |
 | The library of brushes and images | `Allscreen/App/ImportedBrushes.swift` |
-| The sidebar's menu | `Allscreen/App/ImportedPanel.swift` |
+| The Import Brush sheet (add, try, give a tip, import) | `Allscreen/App/ImportBrushSheet.swift` |
+| The imported brushes in the sidebar | `CanvasViewController` (`rebuildImportedButtons`) |
+| The tips' pictures (`TipArt`) | `Allscreen/App/ToolSidebar.swift`, `art/extract_tips.py` |
 | How a dab is drawn (`tipFrame` .. `tipLay`) | `Allscreen/Shaders/CarnetCore.h` |
 | `k_tip`; `k_invert` for the inverted brush | `Allscreen/Shaders/Kernels.metal` |
 | The stroke's amount (`TEX_TIP_AMOUNT`), its serial | `Allscreen/Engine/Renderer.swift` |
 | The brush in stroke files (version 19) | `Allscreen/Engine/StrokeDocument.swift` |
 
 A brush is a folder in `Application Support/Brushes/`: `brush.json` (the tip
-and every setting the file held), `thumbnail.png`, and the images. The tip is
+and every setting the file held, its sliders, its picture `art` and, while it
+waits in the Import Brush sheet, `staged`), `thumbnail.png`, and the images.
+A staged brush is drawn as an imported one is (the sheet's paper uses the same
+engine) but is not among the sidebar's; Import clears `staged` on the checked
+ones and deletes the rest. The tip is
 worked out again from the settings at each launch, so a better reading of them
 reaches brushes already imported. A drawing keeps the tip's numbers with each
 stroke and refers to the images by the brush's id.
+
+## Brush sets
+
+The sheet uses the name and brush order from `brushset.plist` (XML or
+binary). Missing lists fall back to ZIP order. Unlisted live brushes follow
+the listed ones. Each `Sub01` belongs to the preceding tip in its own folder.
+Reset copies never appear as extra brushes. The folder-labelled divider
+stamps in Beat Tones and The Rusty Nib become section headings.
+
+The app keeps a temporary, private archive under `Brushes/<uuid>.brushset`
+while staged brushes still need it. The sheet saves each brush's settings
+and Quick Look thumbnail. A pending entry records which archive and index
+to read. Trying a brush extracts its embedded shape and grain, including
+both tips of a dual brush. The app checks image bytes for possible duplicates.
+Embedded images take priority over presets in a connected texture library.
+A blank preset means no grain. A missing named shape or grain can still be
+filled in by connecting the library later.
+
+Import reads any remaining images for the checked brushes before discarding
+the rest. If extraction fails, the selection remains available to edit.
+Cancel discards the staged brushes. Neither action deletes the source file.
+The app releases its copy once no staged brush needs it.
 
 ## What the settings mean
 
@@ -55,6 +87,13 @@ against the images and each file's own preview (`QuickLook/Thumbnail.png`,
 
 - **Polarity.** White is the paint, in shape and grain; `shapeInverted` and
   `textureInverted` turn it. The images' alpha hardly matters.
+- **Shape orientation** adds the source turn to `shapeAngle` before the
+  tip follows the stroke or the Pencil. For stroke direction, orientations
+  1–4 give 0°, 180°, +90° and −90°. The azimuth frame reverses the quarter
+  turns. The Rusty Nib's Fine Engraver Triple has three spots in one image.
+  Its orientation of 4 puts the row across the path. Turning the tip leaves
+  the three spots side by side even where the path bends. The brush library
+  rebuilds the angle on load. Saved strokes keep their recorded angle.
 - **Spacing** is `plotSpacing`^(2/3) of the tip's width (at least 0.3%):
   Meander's dashes in its preview (0.44 -> 0.58 of its tip) and the faint
   ripple in Platypus's (0.0017 -> about 1.5%) both fit it. The square root
@@ -105,6 +144,14 @@ against the images and each file's own preview (`QuickLook/Thumbnail.png`,
   1 − bleed wide (at least 0.05). A full-bleed brush lays crisp, solid stamps,
   as its preview does. Fitted on the 131 bleed brushes: it took their darkness
   error from 0.32 to 0.14.
+  With full bleed, zero spacing and Follow Stroke, stamps can overlap
+  enough to fill the gaps between soft spots. For these image tips with
+  a linear bleed curve, we blend two responses in proportion to the
+  size sensitivity. The fixed-width contribution reaches 60% at ordinary
+  Pencil pressure. The pressure-sized contribution continues linearly
+  to full pressure. This keeps the Fine and Bold Engraver lines
+  distinct at firm pressure. Custom curves and recorded strokes retain
+  their own response.
 - **`Reset/`** in a file is its author's reset point, not another brush.
 - No grain named, or `Brush-Preset-Blank.png`, is no grain.
 
@@ -266,23 +313,34 @@ No lookups by brush name are involved.
 
 ## Opening files from other apps
 
-`Info.plist` declares types of our own for the two extensions. Procreate's own
-type identifiers are not published. If it exports them, the share sheet may
-not offer Allscreen for its files until they are added to `LSItemContentTypes`
-(read them on an iPad, from a shared file's `typeIdentifier`). **Import
-Brush…** goes by extension and needs neither.
+The imported types in `Info.plist` use the identifiers declared in
+Procreate 5.4.15, `si.savage.procreate.brush` and
+`si.savage.procreate.brushset`. Both Open In and **Add Brushes** send
+the picked files to the same sheet.
 
 ## Checks
 
 From `harness/`:
 - `make brush BRUSHES=a.brush`: the reader; prints every setting.
 - `make library LIBRARY=... BRUSHES=...`: the brush library, and that every
-  image the brushes name is found.
+  image the brushes name is found. For a local test with multiple sets, use
+  `make library LIBRARY=../../SourceLibrary 'BRUSHES=../../brushsets/*.brushset'`.
+  This stages the sets together, reloads the sheet, imports the brushes and
+  verifies their images after reopening.
 - `make tips LIBRARY=... BRUSHES=...` (a Mac): strokes by the iPad's renderer
   under Procreate's previews. Don't commit the pictures. `TIP_STROKE=` a JSON
   list of the preview stroke's points (`{x, y, t, p}`, from your own copy of
   Procreate's `ValkyrieBrushThumbnailStroke.plist`) draws along the preview's
-  own path; the Pencil leans as in the preview.
+  own path. The Pencil leans as in the preview. Set `TIP_SAVED=1` to try
+  a set with the size and opacity sliders the Import Brush sheet starts with.
+- `TIP_BENCH='Fat Super Dry,Sumi E Watery,Fine Engraver Triple' make tips LIBRARY=../../SourceLibrary BRUSHES=../../brushsets/The_Rusty_Nib.brushset`
+  measures offscreen drawing at the saved slider and at least 75% size.
+  Each frame gets two 240 Hz samples. After a warmup stroke it reports
+  mean and 95th percentile CPU encoding and GPU times over 120 frames.
+  These timings exclude Pencil delivery and display latency. Prepared
+  stamps use their rotated bounds for tile assignment. Each Metal tile
+  computes the stamp transform and shape mip level once per dab, shared
+  across the pixels of that tile.
 - `build/tip_test`: the CPU mirror of the kernel, and Procreate's arithmetic.
 - `metal_check/check.sh` (a Mac): imported strokes building up, undone and
   redrawn, through the iPad's renderer.

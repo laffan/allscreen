@@ -16,6 +16,7 @@
 //                    strokes show no dab rhythm at small spacings
 //   shapeRotation    Rotation, -1 (against the stroke) .. 1 (Follow Stroke)
 //   shapeAngle       the shape's own turn, radians
+//   shapeOrientation the source's quarter turn before stroke rotation
 //   shapeAzimuth     Azimuth: the shape follows the Pencil's lean instead
 //   shapeScatter     Scatter: each dab turned at random
 //   shapeRoundness   Roundness: the shape squashed across
@@ -114,7 +115,7 @@ struct TipCurve: Equatable {
         return points
     }
 
-    private init(points: [SIMD2<Float>]) {
+    fileprivate init(points: [SIMD2<Float>]) {
         guard (2...6).contains(points.count),
               points.allSatisfy({ (0...1).contains($0.x) && (0...1).contains($0.y) }) else { return }
         let sorted = points.sorted { $0.x < $1.x }
@@ -437,6 +438,19 @@ public struct BrushTip: Codable, Equatable {
         func flag(_ key: String) -> Bool { (settings[key]?.number ?? 0) != 0 }
         var name = "Brush"
         if case .text(let n)? = settings["name"], !n.trimmingCharacters(in: .whitespaces).isEmpty { name = n }
+        // Embedded source images can be stored sideways. Apply their
+        // orientation separately from the user's angle and Follow Stroke.
+        // Store the combined angle so replay needs no new file field.
+        // The azimuth frame measures the turn in the opposite direction.
+        // Asymmetric nibs make this visible on the two sides of a stroke.
+        let quarter: Float = flag("shapeAzimuth") ? .pi / 2 : -.pi / 2
+        let sourceTurn: Float
+        switch num("shapeOrientation", 1) {
+        case 2: sourceTurn = .pi
+        case 3: sourceTurn = -quarter
+        case 4: sourceTurn = quarter
+        default: sourceTurn = 0
+        }
         let plot = max(num("plotSpacing", 0.01), 0)
         let opacity = num("maxOpacity", 1)
         // A brush that has no grain, or a blank one, has nothing to show a
@@ -451,7 +465,7 @@ public struct BrushTip: Codable, Equatable {
                   opacity: opacity,
                   opacityPressure: num("dynamicsPressureOpacity", 0),
                   rotation: num("shapeRotation", 0),
-                  angle: num("shapeAngle", 0),
+                  angle: num("shapeAngle", 0) + sourceTurn,
                   azimuth: flag("shapeAzimuth"),
                   scatter: num("shapeScatter", 0),
                   jitter: num("plotJitter", 0),
@@ -479,6 +493,17 @@ public struct BrushTip: Codable, Equatable {
         dynamics = TipDynamics(settings)
         speedOpacity = num("dynamicsSpeedOpacity", 0)
         clamp()
+        // Closely overlapping full-bleed tips that follow the stroke
+        // turn the faint tails of each spot solid at firm pressure. Fit
+        // the fixed-width part to the Engraver previews. It reaches 60%
+        // bleed at ordinary Pencil pressure (0.24 force maps to 0.45).
+        // The pressure-sized part retains its linear response.
+        if hasShape, !azimuth, rotation == 1, plot == 0, bleedPressure == 1,
+           sizePressure < 1, dynamics?.bleed.isIdentity == true {
+            let fixed = 0.6 * (1 - sizePressure)
+            dynamics?.bleed = TipCurve(points: [.zero, SIMD2(0.45, fixed + 0.45 * sizePressure),
+                                               SIMD2(1, fixed + sizePressure)])
+        }
     }
 
     /// The tip's dual brush made of it and `second` (its second brush, the

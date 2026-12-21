@@ -112,25 +112,151 @@ check(updated.id == old.id && loaded?.tip.name == "Custom" && loaded?.sizeSlider
 check(loaded?.tip.dynamics?.overall.value(0.25) == 0.5 && loaded?.tip.second?.dynamics?.sizeInput(0.25) == 0.5,
       "both tips gain pressure curves")
 
+// The Import Brush sheet: brushes wait there (staged), out of the
+// sidebar's, until Import keeps the checked ones, each with its picture,
+// and deletes the rest; Cancel deletes them all.
+let sheetFolder = work.appendingPathComponent("Sheet", isDirectory: true)
+let sheet = ImportedBrushes(folder: sheetFolder, library: kept)
+let waiting = try sheet.import(samples.appendingPathComponent("sample.brushset"), staged: true)
+check(waiting.count >= 2 && sheet.all().isEmpty && sheet.staged().map(\.id) == waiting.map(\.id),
+      "added to the sheet, not imported")
+sheet.setArt(waiting[0].id, "quill")
+let took = try sheet.importStaged(keeping: [waiting[0].id])
+check(took == [waiting[0].id] && sheet.all().map(\.id) == took && sheet.staged().isEmpty, "Import keeps the checked")
+check(waiting.dropFirst().allSatisfy { sheet.entry($0.id) == nil
+        && !fm.fileExists(atPath: sheetFolder.appendingPathComponent($0.id).path) }, "and deletes the rest")
+let reopened = ImportedBrushes(folder: sheetFolder, library: kept)
+check(reopened.entry(took[0])?.art == "quill" && reopened.entry(took[0])?.isStaged == false
+      && reopened.all().map(\.id) == took, "imported with its picture, there when opened again")
+let twice = try reopened.import(samples.appendingPathComponent("sample.brushset"), staged: true)
+check(twice.contains { $0.id == took[0] } && reopened.staged().count == waiting.count - 1,
+      "one imported already is not added to the sheet again")
+try reopened.importStaged(keeping: [])
+check(reopened.staged().isEmpty && reopened.all().map(\.id) == took, "Cancel deletes the sheet's brushes")
+let later = try reopened.import(samples.appendingPathComponent("sample.brush"))
+reopened.setOrder([later[0].id, took[0]])
+check(ImportedBrushes(folder: sheetFolder, library: kept).all().map(\.id) == [later[0].id, took[0]],
+      "put in order, and kept so")
+
+// Indexed sets use the manifest, keep only one archive until needed, and
+// never let a named preset replace a brush's own image.
+let setFolder = work.appendingPathComponent("Sets")
+let setSheet = ImportedBrushes(folder: setFolder, library: kept)
+let setURL = samples.appendingPathComponent("ordered.brushset")
+let staged = try setSheet.import(setURL, staged: true)
+let stagedIDs = staged.map(\.id)
+func setFile(_ id: String, _ filename: String) -> Data? {
+    try? Data(contentsOf: setFolder.appendingPathComponent(id).appendingPathComponent(filename))
+}
+func archives() -> [String] {
+    ((try? fm.contentsOfDirectory(atPath: setFolder.path)) ?? []).filter { $0.hasSuffix(".brushset") }
+}
+check(staged.map(\.name) == ["Double", "Dot", "Dot"] && Set(stagedIDs).count == 3,
+      "manifest order, no repeated or missing ID, unlisted namesake appended")
+guard staged.count == 3 else { exit(1) }
+let a = stagedIDs[0], b = stagedIDs[1], c = stagedIDs[2]
+check(stagedIDs.allSatisfy { setSheet.entry($0)?.section == "Pens" && setSheet.entry($0)?.setName == "Inks" },
+      "folder dividers supply section labels")
+check(archives().count == 1 && setFile(a, "thumbnail.png") == Data("PREVIEW".utf8)
+      && stagedIDs.allSatisfy { setFile($0, "grain.png") == nil } && setFile(a, "shape2.png") == nil,
+      "a thumbnail now, embedded textures later")
+check(setFile(b, "shape.png") != nil && setSheet.entry(a)?.lacksGrain == false, "embedded and named parts coexist")
+setSheet.setArt(a, "quill")
+setSheet.setSliders(a, size: 0.21, opacity: 0.72)
+setSheet.setArt(b, "fan")
+setSheet.setChecked(b, false)
+setSheet.setArt(c, "round")
+let resumed = ImportedBrushes(folder: setFolder, library: kept)
+check(resumed.staged().map(\.id) == stagedIDs && resumed.entry(b)?.checked == false, "staged order and explicit uncheck survive restart")
+check(try resumed.import(setURL, staged: true).map(\.id) == stagedIDs && archives().count == 1,
+      "re-adding a pending set does not duplicate it or its archive")
+try resumed.prepare(a)
+check(setFile(a, "shape.png") == Data("PRIMARY".utf8) && setFile(a, "grain.png") == Data("PRIMARY GRAIN".utf8)
+      && setFile(a, "shape2.png") == Data("SECOND".utf8) && setFile(a, "grain2.png") == Data("SECOND GRAIN".utf8)
+      && setFile(b, "grain.png") == nil && setFile(c, "grain.png") == nil, "trying a dual brush extracts exactly its own four images")
+let selectedSet = try resumed.importStaged(keeping: [c, a])
+let permanent = ImportedBrushes(folder: setFolder, library: kept)
+check(selectedSet == [a, c] && permanent.all().map(\.id) == selectedSet && archives().isEmpty
+      && setFile(c, "grain.png") == Data("DOT-C".utf8) && setFile(b, "brush.json") == nil,
+      "import extracts untried selections, removes unchecked folders and releases the archive")
+check(permanent.entry(a)?.art == "quill" && permanent.entry(a)?.sizeSlider == 0.21
+      && permanent.entry(a)?.opacitySlider == 0.72 && permanent.entry(a)?.pending == nil,
+      "a kept brush retains its picture and sliders without depending on the set")
+let repeated = try permanent.import(setURL, staged: true)
+check(repeated.map(\.id).first == a && repeated.map(\.id).last == c && permanent.staged().count == 1,
+      "adding a set again only stages the unimported member")
+try permanent.importStaged(keeping: [])
+check(archives().isEmpty && permanent.all().map(\.id) == selectedSet, "cancel releases the archive and leaves prior imports alone")
+let corrupt = try permanent.import(samples.appendingPathComponent("bad-image.brushset"), staged: true)
+do {
+    try permanent.importStaged(keeping: [corrupt[0].id])
+    check(false, "a damaged texture is rejected")
+} catch {
+    check(permanent.staged().count == 2 && permanent.all().map(\.id) == selectedSet, "failed extraction leaves the selection editable")
+}
+let recovered = try permanent.importStaged(keeping: [corrupt[1].id])
+check(recovered == [corrupt[1].id] && archives().isEmpty, "skip damaged member and import the other brush")
+
+// The texture libraries: listed, and removed (brushes keep what they found).
+check(store.libraries().map(\.name) == ["Mine"] && store.libraries().first?.images == 5, "a library listed, its images counted")
+store.removeLibrary("Mine")
+check(store.libraries().isEmpty && !store.hasLibrary && store.resolve("Platypus_Shape.png") == nil, "removed")
+check(naming.allSatisfy { store.entry($0.id).map { !$0.lacksShape && !$0.lacksGrain } ?? true },
+      "brushes keep the images they found in it")
+
 // Your own, with the real library (read where it is, never copied here).
 if let real = ProcessInfo.processInfo.environment["LIBRARY"], !real.isEmpty, args.count > 2 {
-    let own = ImportedBrushes(folder: work.appendingPathComponent("Own"), library: URL(fileURLWithPath: real, isDirectory: true))
+    let realFolder = URL(fileURLWithPath: real, isDirectory: true)
+    let own = ImportedBrushes(folder: work.appendingPathComponent("Own"), library: work.appendingPathComponent("NoLibrary"))
     var lacking = 0, count = 0
+    var unique = Set<String>()
+    let started = Date()
     for file in args.dropFirst(2) {
-        for t in (try? own.import(URL(fileURLWithPath: file))) ?? [] {
+        let url = URL(fileURLWithPath: file)
+        let tips = try own.import(url, staged: true)
+        let entries = tips.compactMap { own.entry($0.id) }
+        let sections = Set(entries.compactMap(\.section))
+        let pending = entries.filter { $0.pending != nil }
+        let duals = entries.filter { $0.second != nil }
+        unique.formUnion(tips.map(\.id))
+        print("     \(url.lastPathComponent) — \(tips.count) brushes, \(sections.count) sections, \(duals.count) dual, \(pending.count) deferred")
+        if let first = tips.first, let last = tips.last { print("     \(first.name) … \(last.name)") }
+    }
+    print(String(format: "     Staged in %.2f seconds", Date().timeIntervalSince(started)))
+    check(own.all().isEmpty && unique == Set(own.staged().map(\.id)), "all files staged together")
+    // Start without a library. Connecting it later must fill only missing
+    // presets and leave the embedded images deferred until trial or import.
+    let missing = own.staged().filter { tip in
+        guard let e = own.entry(tip.id) else { return true }
+        return e.lacksShape || e.lacksGrain
+    }
+    let reopened = ImportedBrushes(folder: own.folder, library: realFolder)
+    reopened.findAllImages()
+    check(reopened.staged().allSatisfy {
+        reopened.entry($0.id)?.pending?.archive == own.entry($0.id)?.pending?.archive
+    }, "library resolves \(missing.count) brushes needing presets without unpacking the sets")
+    check(reopened.staged().map(\.id) == own.staged().map(\.id), "staged sets survive reopening")
+    let previewed = reopened.staged().filter { $0.second != nil }.prefix(1)
+    for tip in previewed { try reopened.prepare(tip.id) }
+    let selected = try reopened.importStaged(keeping: unique)
+    check(selected.count == unique.count && reopened.staged().isEmpty, "every selected brush made permanent")
+    let saved = ImportedBrushes(folder: own.folder, library: own.library)
+    check(saved.all().map(\.id) == selected, "import order survives reopening")
+    for t in saved.all() {
+        autoreleasepool {
             count += 1
-            let e = own.entry(t.id)!, im = own.images(t.id)
+            let e = saved.entry(t.id)!, im = saved.images(t.id)
             var whole = !e.lacksShape && !e.lacksGrain && t.hasShape == (im.shape != nil) && t.hasGrain == (im.grain != nil)
             // A dual brush's second brush, and its images by its own id.
             var dual = ""
             if let s = t.second {
-                let im2 = own.images(s.id)
+                let im2 = saved.images(s.id)
                 whole = whole && e.second != nil && s.hasShape == (im2.shape != nil) && s.hasGrain == (im2.grain != nil)
                 dual = "; second brush (mode \(Int(t.dualMode) - 1)): shape \(im2.shape.map { "\($0.width)" } ?? "none"), "
                     + "grain \(im2.grain.map { "\($0.width)" } ?? "none")"
             }
             if !whole { lacking += 1 }
-            if args.count < 12 || !whole {
+            if selected.count < 12 || !whole {
                 print("     \(t.name): shape \(im.shape.map { "\($0.width)" } ?? "none"), grain \(im.grain.map { "\($0.width) (of \($0.sourceWidth))" } ?? "none")"
                       + dual + (whole ? "" : "  LACKS \(e.settings["bundledShapePath"] as Any) \(e.settings["bundledGrainPath"] as Any)"))
             }

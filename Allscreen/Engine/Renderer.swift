@@ -4634,13 +4634,21 @@ final class Renderer: NSObject, MTKViewDelegate {
             bins.removeAll(keepingCapacity: true)
             for d in stamps[start..<min(start + batchSize, stamps.count)] {
                 let bit = UInt32(1) << dabs.count
-                let r = grid.contact(d, kind: t.kind, radius: prepared ? stampRadius * d.pressure : stampRadius,
-                                     pencilHardness: t.pencilReach, tipJitter: prepared ? 0 : brush?.jitter ?? 0)
+                let r: PixelRect
+                if prepared, let brush {
+                    r = grid.stampContact(d, radius: stampRadius, tip: brush)
+                } else {
+                    r = grid.contact(d, kind: t.kind, radius: stampRadius,
+                                     pencilHardness: t.pencilReach, tipJitter: brush?.jitter ?? 0)
+                }
                 dabs.append(toCarnet(d, kind: t.kind))
-                grid.forEachTile(r) { dabBins.insert(tile: $0, bit: bit) }
-                grid.forEachTile(r, margin: 1) { dirty.insert($0) }
+                dabBins.insert(r, grid: grid, bit: bit)
+                if !isTip { grid.forEachTile(r, margin: 1) { dirty.insert($0) } }
             }
             dabBins.drain { tile, mask in
+                // Dry tip bounds include a composite margin. Mark the
+                // union once per batch, even for closely spaced stamps.
+                if isTip { dirty.insert(tile) }
                 // Bit 31: the tile was wet when this ink stroke began, so
                 // ink laid here may stir the puddle (k_inkDeposit).
                 let stirs: UInt32 = t.kind == .ink && !t.erases && inkStrokeOrigin.contains(tile) ? 0x8000_0000 : 0

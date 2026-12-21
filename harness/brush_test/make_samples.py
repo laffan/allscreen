@@ -59,6 +59,36 @@ def main(out):
         z.writestr("B/Brush.archive", archive("Second", {"plotSpacing": 0.04}))
         z.writestr("B/Shape.png", b"B-SHAPE")
         z.writestr("B/Reset/Brush.archive", archive("Second as made", {"plotSpacing": 0.3}))
+    # Manifest order differs from ZIP order. A divider, a dual brush,
+    # reset copies and two namesakes with distinct embedded grains.
+    with zipfile.ZipFile(out + "/ordered.brushset", "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("brushset.plist", plistlib.dumps(
+            {"name": "Inks", "brushes": ["HEAD", "B", "MISSING", "b", "A"]}, fmt=plistlib.FMT_BINARY))
+        z.writestr("A/Brush.archive", archive("Dot", {"bundledShapePath": "Procreate_Library/X.png"}))
+        z.writestr("A/Grain.png", b"DOT-A")
+        z.writestr("B/Reset/Brush.archive", archive("Old", {}))
+        z.writestr("B/Reset/Grain.png", b"RESET")
+        z.writestr("B/Reset/Sub01/Brush.archive", archive("Old second", {}))
+        z.writestr("B/Brush.archive", archive("Double", {"bundledGrainPath": "Procreate_Library/X.png"}))
+        z.writestr("B/Shape.png", b"PRIMARY")
+        z.writestr("B/Grain.png", b"PRIMARY GRAIN")
+        z.writestr("B/QuickLook/Thumbnail.png", b"PREVIEW")
+        z.writestr("B/Sub01/Brush.archive", archive("Nib", {}))
+        z.writestr("B/Sub01/Shape.png", b"SECOND")
+        z.writestr("B/Sub01/Grain.png", b"SECOND GRAIN")
+        z.writestr("HEAD/Brush.archive", archive("📁 Pens", {"bundledGrainPath": "Brush-Preset-Blank.png"}))
+        z.writestr("HEAD/Shape.png", b"SEPARATOR")
+        z.writestr("C/Brush.archive", archive("Dot", {"bundledShapePath": "Procreate_Library/X.png"}))
+        z.writestr("C/Grain.png", b"DOT-C")
+    with zipfile.ZipFile(out + "/bad-image.brushset", "w", zipfile.ZIP_STORED) as z:
+        z.writestr("A/Brush.archive", archive("Bad", {}))
+        z.writestr("A/Grain.png", b"BAD-CRC")
+        z.writestr("B/Brush.archive", archive("Good", {}))
+        z.writestr("B/Shape.png", b"VALID")
+    with open(out + "/bad-image.brushset", "r+b") as f:
+        data = f.read().replace(b"BAD-CRC", b"BROKEN!")
+        f.seek(0)
+        f.write(data)
     with open(out + "/damaged.brush", "wb") as f:
         data = open(out + "/sample.brush", "rb").read()
         f.write(data[: len(data) // 2])

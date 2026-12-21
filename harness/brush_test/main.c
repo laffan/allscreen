@@ -93,6 +93,28 @@ int main(int argc, char **argv)
     brush_free_all(list, count);
     free(d);
 
+    snprintf(path, sizeof path, "%s/ordered.brushset", dir);
+    d = load(path, &n);
+    brush_catalog *catalog = brush_open(d, n);
+    size_t length;
+    const uint8_t *manifest = brush_manifest(catalog, &length);
+    check(brush_count(catalog) == 4 && manifest && length > 8 && !memcmp(manifest, "bplist00", 8),
+          "catalog skips reset copies and secondary tips, and exposes the manifest");
+    check(!brush_folder(catalog, -1) && !brush_read_at(catalog, 4, 1), "invalid catalog index");
+    brush_file *item = brush_read_at(catalog, 1, 0);
+    check(item && !strcmp(brush_folder(catalog, 1), "B") && item->thumb_len == 7 && item->thumb
+          && item->dual && item->second_count && !item->shape && !item->grain && !item->second_shape
+          && !item->second_grain && item->shape_len == 7 && item->second_shape_len == 6,
+          "index reads settings, thumbnail and image sizes without extracting textures");
+    brush_free_all(item, 1);
+    item = brush_read_at(catalog, 1, 1);
+    check(item && item->grain_len == 13 && !memcmp(item->grain, "PRIMARY GRAIN", 13)
+          && item->second_grain_len == 12 && !memcmp(item->second_grain, "SECOND GRAIN", 12),
+          "read just one brush with both tips' textures");
+    brush_free_all(item, 1);
+    brush_close(catalog);
+    free(d);
+
     snprintf(path, sizeof path, "%s/damaged.brush", dir);
     d = load(path, &n);
     count = d ? brush_read_all(d, n, &list) : 0;
