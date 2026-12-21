@@ -2694,6 +2694,9 @@ struct TipFrame {
     float2 ax;         // unit: the shape image's x across the canvas
     float2 ay;         // unit: its y
     float r;           // canvas px: half the tip's size
+    float2 grainCentre; // moving grain origin, in canvas pixels
+    float depth;       // per-stamp grain depth
+    float roundness;   // transverse scale, including pressure
     float alpha;       // the dab's opacity
     float transfer;    // its flow
     float bleed;       // its shape and grain go through saturate(bleed * v + bleedOffset)
@@ -2749,22 +2752,65 @@ SPL_INLINE TipFrame tipFrame(CarnetDab d, CarnetToolParams T, CarnetTipParams P)
     f.ay = ty * cos(a) - tx * sin(a);
     float jit = P.jitter * 2.0f * f.r * (2.0f * h01(hashU(h + 0x5bU)) - 1.0f);
     f.c = d.pos + (ty * dir.x - tx * dir.y) * jit;
-    f.alpha = mix(1.0f, p, saturate(P.opacityPressure))
+    f.grainCentre = f.c * saturate(P.grainMovement);
+    // Carry grain with the bristles for a short part of the stroke.
+    // Refresh by distance, independent of sample rate and tile batches.
+    if (P.dynamics >= 2.0f && P.dualMode == CARNET_TIP_NORMAL && P.wetMix > 0.0f) {
+        float interval = max(1.0f, 0.5f * tipRadius(T, P));
+        float previous = floor(d.travel / interval) * interval;
+        f.grainCentre = f.c - d.dir * (previous * (1.0f - 0.75f * P.wetMix));
+    }
+    bool dynamicTip = P.dynamics > 0.5f;
+    if (P.flipJitterX > 0.5f && (h & 1U)) f.ax = -f.ax;
+    if (P.flipJitterY > 0.5f && (h & 2U)) f.ay = -f.ay;
+    f.depth = P.grainDepth;
+    if (dynamicTip) {
+        float minimum = min(P.grainDepth, P.depthMinimum);
+        float depth = saturate(d.altitude) * (1.0f - P.depthJitter * h01(hashU(h + 0x64U)));
+        f.depth = mix(minimum, P.grainDepth, depth);
+    }
+    float opacity = dynamicTip ? saturate(d.reservoir) : p;
+    f.roundness = clamp(P.roundness, 0.05f, 1.0f);
+    if (P.dynamics >= 2.0f)
+        f.roundness *= max(0.05f, mix(P.roundnessMinimum, 1.0f, opacity));
+    float flow = dynamicTip ? saturate(d.dt) : mix(1.0f, p, saturate(P.flowPressure));
+    float bleed = dynamicTip ? saturate(d.strokeTime) : p;
+    f.alpha = mix(1.0f, P.opacityPressure < 0.0f ? 1.0f - opacity : opacity, saturate(abs(P.opacityPressure)))
             * (1.0f - saturate(P.opacityJitter) * h01(hashU(h + 0x2dU)));
     // A dual brush's second brush: its opacity goes into each dab (the
     // stroke's, the first's, into what shows).
     if (P.secondPass > 0.5f) f.alpha *= saturate(P.opacity);
+    else if (dynamicTip) f.alpha *= saturate(P.dabOpacity);
     // Speed > Opacity: faster, fainter.
-    if (P.speedOpacity != 0.0f && P.speedFull > 0.0f)
-        f.alpha *= saturate(1.0f - P.speedOpacity * saturate(d.speed / P.speedFull));
-    f.transfer = saturate(P.flow) * mix(1.0f, p, saturate(P.flowPressure));
+    if (P.speedOpacity != 0.0f && P.speedFull > 0.0f) {
+        float v = max(d.speed, 0.0f) / P.speedFull;
+        // A soft knee avoids pinning all fast strokes to minimum opacity.
+        f.alpha *= saturate(1.0f - P.speedOpacity * (dynamicTip ? v / (1.0f + v) : saturate(v)));
+    }
+    if (P.dynamics >= 2.0f) {
+        // The modulated Divide pair needs an established mask at first
+        // contact. If both tips start empty their pressure terms cancel.
+        if (P.dualMode == CARNET_TIP_DIVIDE && P.modulated > 0.5f) {
+            if (P.secondPass > 0.5f) {
+                float light = (1.0f - opacity) * (1.0f - opacity);
+                flow = max(flow, P.flow * (1.0f - saturate(P.opacityPressure)) * light * light);
+            } else {
+                flow *= 1.0f + opacity;
+            }
+        }
+        // Only the strongest stamp survives maximum transfer. Bring out
+        // the subtractive grain at firm pressure without cutting the wash.
+        if (P.dualMode == CARNET_TIP_DIFFERENCE && P.secondPass > 0.5f && P.maxTransfer > 0.5f)
+            f.alpha = saturate(f.alpha * (0.4f + 4.0f * opacity * opacity));
+    }
+    f.transfer = saturate(saturate(P.flow) * flow);
     // Bleed: light pressure lets only what is dense enough through, past
     // a floor that rises as the pressure falls; the more bleed, the harder
     // the edge, so a full-bleed brush lays crisp, solid stamps. (Procreate
     // works out bleed and bleedOffset on its CPU; this rule was fitted to
     // the previews of 131 bleed brushes.)
     float bleedAmount = saturate(P.bleedPressure);
-    float edge = max(1.0f - bleedAmount, 0.05f), above = bleedAmount * (1.0f - p);
+    float edge = max(1.0f - bleedAmount, 0.05f), above = bleedAmount * (1.0f - bleed);
     f.bleed = 1.0f / edge;
     f.bleedOffset = -above / edge;
     return f;
@@ -2776,7 +2822,7 @@ SPL_INLINE float3 tipLocal(float2 x, TipFrame f, CarnetTipParams P)
 {
     float2 rel = x - f.c;
     float u = dot(rel, f.ax) / f.r;
-    float v = dot(rel, f.ay) / (f.r * clamp(P.roundness, 0.05f, 1.0f));
+    float v = dot(rel, f.ay) / (f.r * f.roundness);
     if (abs(u) > 1.0f || abs(v) > 1.0f) return float3(0.0f);
     if (P.flipX > 0.5f) u = -u;
     if (P.flipY > 0.5f) v = -v;
@@ -2787,17 +2833,29 @@ SPL_INLINE float3 tipLocal(float2 x, TipFrame f, CarnetTipParams P)
     return o;
 }
 
-// Where canvas point x falls on the grain image (in tiles: repeats). A
-// Texturized grain lies still on the paper; a Moving one goes along with
-// the dab by grainMovement (its Movement), so that close dabs stamp much
-// the same grain one after another and draw it out along the stroke: a
-// grain going 76% of the way is drawn out four times over.
+// Texturized grain stays on the page. Moving grain uses the origin
+// computed for this stamp in tipFrame, including any wet carry.
 SPL_INLINE float2 tipGrainUV(float2 x, TipFrame f, CarnetTipParams P)
 {
-    float move = P.texturized > 0.5f ? 0.0f : saturate(P.grainMovement);
-    float2 g = x - move * f.c;
+    float2 g = P.texturized > 0.5f ? x : x - f.grainCentre;
     float2 tile = max(P.grainSize, f2(1.0f, 1.0f)) * max(P.grainScale, 0.01f);
-    return f2(g.x / tile.x, g.y / tile.y);
+    return f2(g.x / tile.x, g.y / tile.y) + P.grainOffset;
+}
+
+// Approximate wet pickup on unpainted paper: some grain follows the
+// tip and some remains in the sheet. The stationary tap keeps pigment
+// variation across the length of fast strokes.
+SPL_INLINE float2 tipPaperUV(float2 x, CarnetTipParams P)
+{
+    float2 tile = max(P.grainSize, f2(1.0f, 1.0f)) * max(P.grainScale, 0.01f);
+    return f2(x.x / tile.x, x.y / tile.y) + P.grainOffset;
+}
+
+SPL_INLINE float tipWetGrain(float moving, float paper, CarnetTipParams P)
+{
+    if (P.dynamics >= 2.0f)
+        return mix(moving, saturate(0.5f + 2.5f * (paper - 0.5f)), 0.18f * P.wetMix);
+    return mix(moving, paper, 0.75f * P.wetMix);
 }
 
 // The mip levels to sample the images at, so that an image much larger
@@ -2908,7 +2966,7 @@ SPL_INLINE float tipDab(float2 x, TipFrame f, CarnetTipParams P, float shape, fl
     if (P.texturized < 0.5f && P.grainDepth > 0.0f) {
         float g = P.hasGrain > 0.5f ? grain : tipStandInGrain(x, f, P, res);
         if (P.grainInvert > 0.5f && P.hasGrain > 0.5f) g = 1.0f - g;
-        s = tipBlendGrain(int(P.grainBlend), s, g, P.grainDepth, P.grainContrast, P.grainBrightness);
+        s = tipBlendGrain(int(P.grainBlend), s, g, f.depth, P.grainContrast, P.grainBrightness);
     }
     return saturate(f.bleed * s + f.bleedOffset) * f.alpha;
 }

@@ -100,6 +100,18 @@ do {
     check(false, "a file that is no brush is refused")
 } catch { check(error is ImportedBrushes.Failure, "a file that is no brush is refused") }
 
+// An older import lacks nested curves. Re-import upgrades both tips in
+// place and preserves the id used by recorded strokes.
+let old = try again.import(samples.appendingPathComponent("before-curves.brush"))[0]
+again.rename(old.id, to: "Custom")
+again.setSliders(old.id, size: 0.27, opacity: 0.66)
+let updated = try again.import(samples.appendingPathComponent("with-curves.brush"))[0]
+let loaded = ImportedBrushes(folder: brushes, library: kept).entry(old.id)
+check(updated.id == old.id && loaded?.tip.name == "Custom" && loaded?.sizeSlider == 0.27
+      && loaded?.opacitySlider == 0.66, "upgrading keeps the brush and sliders")
+check(loaded?.tip.dynamics?.overall.value(0.25) == 0.5 && loaded?.tip.second?.dynamics?.sizeInput(0.25) == 0.5,
+      "both tips gain pressure curves")
+
 // Your own, with the real library (read where it is, never copied here).
 if let real = ProcessInfo.processInfo.environment["LIBRARY"], !real.isEmpty, args.count > 2 {
     let own = ImportedBrushes(folder: work.appendingPathComponent("Own"), library: URL(fileURLWithPath: real, isDirectory: true))

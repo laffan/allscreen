@@ -21,21 +21,17 @@
 //   shapeRoundness   Roundness: the shape squashed across
 //   shapeInverted    the shape image's dark is the paint (white otherwise)
 //   plotJitter       Jitter: dabs strewn across the stroke
-//   maxOpacity       the brush's most opacity (paintOpacity is only the
-//                    opacity last chosen with it in Procreate: its
-//                    previews, drawn at full, pay it no mind)
+//   maxOpacity       opacity limit for a dab in recursive accumulation
+//                    modes or the stroke otherwise. paintOpacity is the
+//                    opacity last chosen in Procreate.
 //   dynamicsPressureSize, dynamicsPressureOpacity
 //                    how far pressure sets size and opacity
 //   grainDepth       Depth: how strongly the grain shows
 //   textureApplication  1 Texturized: the grain lies still on the paper;
 //                    0 Moving: textureMovement says how it goes
-//   textureMovement  Movement, for a Moving grain: the share of the way it
-//                    goes along with the tip, 1 all of it (stamped with
-//                    each dab, so close dabs smear it into streaks along
-//                    the stroke), 0 none (it lies on the paper). Read from
-//                    the user's strokes in Procreate, not its Handbook,
-//                    whose words have it the other way round: Platypus
-//                    (76%) streaks there and Inveresk (14%) is speckled
+//   textureMovement  grain movement, combined with textureZoom in
+//                    tipParams. A cropped grain rolls over the paper at
+//                    full movement. A following grain travels with the tip.
 //   textureScale     Scale. Texturized, a grain pixel is textureScale /
 //                    sqrt 2 reference pixels; Moving, the whole image is
 //                    256 sqrt 2 textureScale across, whatever its pixels
@@ -61,8 +57,7 @@
 //                    shows more than the amount, and nothing elsewhere
 //   dynamicsJitterSize  each dab made smaller at random
 //   dynamicsSpeedOpacity  Speed > Opacity: faster strokes lay fainter dabs
-//                    (how fast is full speed is a guess, about 23 cm a
-//                    second on the iPad: Procreate works it out on the CPU)
+//                    with an estimated half response at 460 reference px/s
 //   Sub01/Brush.archive  a dual brush's second brush, with its own images
 //                    (Sub01/Shape.png, Grain.png) and settings; the first's
 //                    dualBlendMode (dualBlendModeExtended when there)
@@ -97,6 +92,196 @@ public enum BrushSetting: Codable, Equatable {
     }
 }
 
+/// The archive puts the two ends first, then the interior knots in edit
+/// order. Interpolate between sorted knots without extrapolating. A missing,
+/// malformed or identity curve needs no storage in a recorded stroke.
+struct TipCurve: Equatable {
+    private var knots: [SIMD2<Float>] = []
+
+    init(_ setting: BrushSetting? = nil) {
+        self.init(points: Self.parse(setting))
+    }
+
+    private static func parse(_ setting: BrushSetting?) -> [SIMD2<Float>] {
+        guard case let .text(text)? = setting, text.first == "{", text.last == "}" else { return [] }
+        var points: [SIMD2<Float>] = []
+        for pair in text.dropFirst().dropLast().components(separatedBy: "}{") {
+            let xy = pair.components(separatedBy: ",")
+            guard xy.count == 2, let x = Float(xy[0].trimmingCharacters(in: .whitespaces)),
+                  let y = Float(xy[1].trimmingCharacters(in: .whitespaces)) else { return [] }
+            points.append(SIMD2(x, y))
+        }
+        return points
+    }
+
+    private init(points: [SIMD2<Float>]) {
+        guard (2...6).contains(points.count),
+              points.allSatisfy({ (0...1).contains($0.x) && (0...1).contains($0.y) }) else { return }
+        let sorted = points.sorted { $0.x < $1.x }
+        guard zip(sorted, sorted.dropFirst()).allSatisfy({ $0.x < $1.x }),
+              sorted != [SIMD2(0, 0), SIMD2(1, 1)] else { return }
+        knots = sorted
+    }
+
+    func value(_ x: Float) -> Float {
+        guard var a = knots.first else { return x }
+        if x <= a.x { return a.y }
+        for b in knots.dropFirst() {
+            if x <= b.x { return a.y + (b.y - a.y) * ((x - a.x) / (b.x - a.x)) }
+            a = b
+        }
+        return a.y
+    }
+
+    var isIdentity: Bool { knots.isEmpty }
+    var numbers: [Float] { [Float(knots.count)] + knots.flatMap { [$0.x, $0.y] } }
+
+    init?(reading values: inout ArraySlice<Float>) {
+        guard let n = values.popFirst(), (0...6).contains(n), n.rounded() == n else { return nil }
+        var points: [SIMD2<Float>] = []
+        for _ in 0..<Int(n) {
+            guard let x = values.popFirst(), let y = values.popFirst() else { return nil }
+            points.append(SIMD2(x, y))
+        }
+        self.init(points: points)
+    }
+}
+
+struct TipDynamics: Equatable {
+    var overall: TipCurve
+    var size: TipCurve
+    var opacity: TipCurve
+    var flow: TipCurve
+    var bleed: TipCurve
+    var depth: TipCurve
+    var count: Int
+    var countJitter: Float
+    var depthJitter: Float
+    var depthMinimum: Float
+    var offsetJitter: Bool
+    var flipX: Bool
+    var flipY: Bool
+    var longitudinal: Float
+    var recursive: Bool
+    var wetMix: Float
+    var wetPressure: Float
+    // Older stroke files retain their original grain motion and wet flow.
+    var version: Float = 2
+    var roundnessMinimum: Float = 1
+    var speedSpacing: Float = 0
+    var speedSize: Float = 0
+
+    init(_ settings: [String: BrushSetting]) {
+        func value(_ key: String, max limit: Double = 1) -> Float {
+            let v = settings[key]?.number ?? 0
+            return v.isFinite ? Float(min(max(v, 0), limit)) : 0
+        }
+        overall = TipCurve(settings["dynamicsPressureOverall"])
+        size = TipCurve(settings["dynamicsPressureSizeCurve"])
+        opacity = TipCurve(settings["dynamicsPressureOpacityCurve"])
+        flow = TipCurve(settings["dynamicsPressureTransferModulationCurve"])
+        bleed = TipCurve(settings["dynamicsPressureBleedCurve"])
+        depth = TipCurve(settings["dynamicsPressureGrainDepthCurve"])
+        count = 1 + Int((value("shapeCount") * 15).rounded())
+        countJitter = value("shapeCountJitter")
+        depthJitter = value("grainDepthJitter")
+        depthMinimum = value("grainDepthMinimum")
+        offsetJitter = value("textureOffsetJitter") > 0
+        flipX = value("shapeFlipXJitter") > 0
+        flipY = value("shapeFlipYJitter") > 0
+        longitudinal = value("plotJitterLongitudinal", max: 4)
+        recursive = value("renderingRecursiveMixing") > 0
+        wetMix = recursive ? value("dynamicsMix") : 0
+        wetPressure = value("dynamicsPressureMix")
+        if value("dynamicsPressureShapeRoundness") > 0 {
+            roundnessMinimum = 1 - value("dynamicsPressureShapeRoundness")
+                * (1 - value("dynamicsPressureShapeRoundnessMinimum"))
+        }
+        speedSpacing = value("plotSpacingSpeed", max: 4)
+        speedSize = value("dynamicsSpeedSize")
+    }
+
+    func sizeInput(_ p: Float) -> Float { size.value(overall.value(p)) }
+
+    // Interpolate geometrically from fixed diameter to pressure-proportional
+    // diameter. Linear interpolation gave light strokes a large fixed width.
+    // Use the same law for both tip paths and stamp geometry.
+    func diameterFraction(_ pressure: Float, sensitivity: Float) -> Float {
+        if sensitivity <= 0 { return 1 }
+        let input = sizeInput(pressure)
+        if sensitivity >= 1 { return input }
+        return powf(max(0.001, input), sensitivity)
+    }
+
+    /// Speed is in canvas pixels per second. Use one response for both
+    /// paths and the stamp, independent of document scale.
+    func speedInput(_ speed: Float, scale: Float) -> Float {
+        let v = max(speed, 0) / max(scale, 0.01)
+        return v / (v + 2400)
+    }
+
+    // Approximate speed thinning as a change in the remaining range.
+    // Full pressure can still reach the diameter chosen by the artist.
+    func sizeAtSpeed(_ p: Float, _ v: Float) -> Float {
+        1 - speedSize * v * (1 - overall.value(p))
+    }
+
+    func spacingScale(_ p: Float, _ v: Float) -> Float { sizeAtSpeed(p, v) * (1 + speedSpacing * v) }
+
+    // Appended after the second brush. A stroke stores the total count in
+    // one byte: at most 36 + 12 + 6 * 13 = 126 floats per brush.
+    var numbers: [Float] {
+        var values: [Float] = [version, Float(count), countJitter, depthJitter, depthMinimum]
+        if version == 2 {
+            // Share one flag slot to retain the 126-number limit per tip.
+            let flags = (offsetJitter ? 1 : 0) | (flipX ? 2 : 0) | (flipY ? 4 : 0) | (recursive ? 8 : 0)
+            values += [Float(flags), roundnessMinimum, speedSpacing, longitudinal, wetMix, wetPressure, speedSize]
+        } else {
+            values += [offsetJitter ? 1 : 0, flipX ? 1 : 0, flipY ? 1 : 0,
+                       longitudinal, wetMix, wetPressure, recursive ? 1 : 0]
+        }
+        return values + [overall, size, opacity, flow, bleed, depth].flatMap { $0.numbers }
+    }
+
+    init?(_ v: ArraySlice<Float>) {
+        guard v.count >= 18, v.first == 1 || v.first == 2, v.prefix(12).allSatisfy({ $0.isFinite }) else { return nil }
+        let a = Array(v.prefix(12))
+        var rest = v.dropFirst(12)
+        guard let overall = TipCurve(reading: &rest), let size = TipCurve(reading: &rest),
+              let opacity = TipCurve(reading: &rest), let flow = TipCurve(reading: &rest),
+              let bleed = TipCurve(reading: &rest), let depth = TipCurve(reading: &rest) else { return nil }
+        self.overall = overall
+        self.size = size
+        self.opacity = opacity
+        self.flow = flow
+        self.bleed = bleed
+        self.depth = depth
+        count = Int(min(max(a[1], 1), 16))
+        countJitter = min(max(a[2], 0), 1)
+        depthJitter = min(max(a[3], 0), 1)
+        depthMinimum = min(max(a[4], 0), 1)
+        longitudinal = min(max(a[8], 0), 4)
+        wetMix = min(max(a[9], 0), 1)
+        wetPressure = min(max(a[10], 0), 1)
+        version = a[0]
+        if version == 2 {
+            let flags = Int(min(max(a[5], 0), 15))
+            offsetJitter = flags & 1 != 0
+            flipX = flags & 2 != 0
+            flipY = flags & 4 != 0
+            recursive = flags & 8 != 0
+            roundnessMinimum = min(max(a[6], 0), 1)
+            speedSpacing = min(max(a[7], 0), 4)
+            speedSize = min(max(a[11], 0), 1)
+        } else {
+            offsetJitter = a[5] != 0
+            flipX = a[6] != 0
+            flipY = a[7] != 0
+            recursive = a[11] != 0
+        }
+    }
+}
+
 public struct BrushTip: Codable, Equatable {
     /// The brush in the app's library (ImportedBrushes: its folder).
     public var id: String
@@ -105,7 +290,7 @@ public struct BrushTip: Codable, Equatable {
     public var spacing: Float
     /// 0: pressure leaves the size .. 1: the size follows it from nothing.
     public var sizePressure: Float
-    /// The stroke's most opacity, 0...1.
+    /// The tip's opacity limit, applied per dab or per stroke, 0...1.
     public var opacity: Float
     public var opacityPressure: Float
     /// How far the tip turns with the stroke's heading, -1...1.
@@ -116,7 +301,7 @@ public struct BrushTip: Codable, Equatable {
     public var azimuth: Bool
     /// Each dab turned at random, up to this share of a half turn.
     public var scatter: Float
-    /// Dabs strewn across the stroke, a share of the tip's diameter.
+    /// Across-stroke jitter in radii (diameters in legacy recorded strokes).
     public var jitter: Float
     public var shapeInvert: Bool
     /// The tip squashed across: 1 as drawn ... 0.05.
@@ -167,6 +352,20 @@ public struct BrushTip: Codable, Equatable {
     /// Faster strokes lay fainter dabs, by up to this share (Speed >
     /// Opacity).
     public var speedOpacity: Float = 0
+    /// nil on legacy recorded strokes, which used a single stamp and
+    /// linear pressure on every channel.
+    var dynamics: TipDynamics?
+    private static let halfDiagonal: Float = 0.70715  // unit square, rounded up
+
+    /// Extra reach in diameters for undo snapshots and repeated tiles.
+    /// Only Normal can paint outside the primary footprint. A secondary
+    /// stamp between path samples may be half a spacing from either one.
+    var jitterReach: Float {
+        let own = dynamics.map { 0.5 * (jitter + $0.longitudinal) } ?? jitter
+        guard dualMode == 1, let sub = second else { return own }
+        let extra = (Self.halfDiagonal + sub.jitterReach) * sub.sizeScale + spacing * (1 + (dynamics?.speedSpacing ?? 0)) * 0.5 - Self.halfDiagonal
+        return max(own, extra)
+    }
     /// The tip's size to the tool's: 1, but for a dual brush's second
     /// brush, which has a size slider of its own (secondScale).
     public var sizeScale: Float = 1
@@ -277,6 +476,7 @@ public struct BrushTip: Codable, Equatable {
                   opacityJitter: num("dynamicsJitterOpacity", 0),
                   alphaThreshold: flag("alphaThreshold") ? num("alphaThresholdAmount", 0) : nil,
                   sizeJitter: num("dynamicsJitterSize", 0))
+        dynamics = TipDynamics(settings)
         speedOpacity = num("dynamicsSpeedOpacity", 0)
         clamp()
     }
@@ -291,6 +491,12 @@ public struct BrushTip: Codable, Equatable {
         s.dualMode = 0
         let mode = settings["dualBlendModeExtended"]?.number ?? settings["dualBlendMode"]?.number ?? 0
         dualMode = Float(min(max(mode.isFinite ? mode.rounded() : 0, 0), 62)) + 1
+        // Normal adds both tips' pigment to the same stroke. Apply its
+        // dilution to both. Other combine modes use the second as a mask.
+        if dualMode == 1, let first = dynamics, first.wetMix > 0 {
+            s.dynamics?.wetMix = first.wetMix
+            s.dynamics?.wetPressure = first.wetPressure
+        }
         self.second = s
     }
 
@@ -364,7 +570,7 @@ public struct BrushTip: Codable, Equatable {
         spacing = c(spacing, 0.003, 2)
         sizePressure = c(sizePressure, 0, 1)
         opacity = c(opacity, 0, 1)
-        opacityPressure = c(opacityPressure, 0, 1)
+        opacityPressure = c(opacityPressure, -1, 1)
         rotation = c(rotation, -1, 1)
         angle = angle.isFinite ? angle : 0
         scatter = c(scatter, 0, 1)
@@ -392,7 +598,7 @@ public struct BrushTip: Codable, Equatable {
     /// Conservative reach (canvas px) of a dab round its centre: the tip's
     /// square turned any way, strewn across the stroke.
     public static func reach(radius: Float, jitter: Float) -> Float {
-        max(radius, 0.5) * (1.4143 + 2 * max(jitter, 0)) + 2
+        max(radius, 0.5) * 2 * (halfDiagonal + max(jitter, 0)) + 2
     }
 
     // MARK: - Saved (ImportedBrushes, StrokeDocument)
@@ -418,8 +624,8 @@ public struct BrushTip: Codable, Equatable {
 
     // MARK: - In stroke files (StrokeDocument)
 
-    /// The numbers, in a fixed order; flags as 0 or 1. A dual brush's
-    /// second brush comes last: how many numbers it has, then its own.
+    /// The fixed prefix ends with the length of the secondary tip's block.
+    /// Its numbers follow, then this tip's optional dynamics.
     var numbers: [Float] {
         let more = second?.numbers ?? []
         return [spacing, sizePressure, opacity, opacityPressure, rotation, angle, azimuth ? 1 : 0, scatter, jitter,
@@ -427,7 +633,7 @@ public struct BrushTip: Codable, Equatable {
                 hasShape ? 1 : 0, hasGrain ? 1 : 0, hardness, grainTile, grainFollow,
                 grainBlend, grainContrast, grainBrightness, flow, flowPressure, maxTransfer ? 1 : 0,
                 modulated ? 1 : 0, wetEdges, bleedPressure, opacityJitter, alphaThreshold ?? -1,
-                sizeJitter, sizeScale, dualMode, speedOpacity, Float(more.count)] + more
+                sizeJitter, sizeScale, dualMode, speedOpacity, Float(more.count)] + more + (dynamics?.numbers ?? [])
     }
 
     /// From `numbers`; a file from a later version may hold more, which
@@ -447,6 +653,7 @@ public struct BrushTip: Codable, Equatable {
         sizeScale = at(32, 1).isFinite ? min(max(at(32, 1), 0.01), 100) : 1
         speedOpacity = at(34, 0).isFinite ? min(max(at(34, 0), -1), 1) : 0
         let count = Int(min(max(at(35, 0).isFinite ? at(35, 0) : 0, 0), Float(max(v.count - 36, 0))))
+        dynamics = TipDynamics(v.dropFirst(36 + count))
         if at(33, 0) >= 1, count > 0 {
             var s = BrushTip(id: id + Self.secondSuffix, name: name, numbers: Array(v[36..<(36 + count)]))
             s.second = nil

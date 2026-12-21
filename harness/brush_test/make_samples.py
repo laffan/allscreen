@@ -10,23 +10,23 @@ import zipfile
 
 
 def archive(name, settings):
-    objects = ["$null"]
     root = {"$class": None}
+    objects = ["$null", root]
+
+    def ref(obj):
+        objects.append(obj)
+        return plistlib.UID(len(objects) - 1)
+
     for key, value in settings.items():
-        if isinstance(value, str):
-            objects.append(value)
-            root[key] = plistlib.UID(len(objects) - 1)
+        if isinstance(value, list):
+            points = ref({"NS.objects": [ref(p) for p in value]})
+            root[key] = ref({"points": points})
+        elif isinstance(value, str):
+            root[key] = ref(value)
         else:
             root[key] = value
-    objects.append(name)
-    root["name"] = plistlib.UID(len(objects) - 1)
-    objects.append({"$classname": "SilicaBrush", "$classes": ["SilicaBrush", "NSObject"]})
-    root["$class"] = plistlib.UID(len(objects) - 1)
-    objects.insert(1, root)
-    # Every UID past index 0 moved up by one.
-    for key, value in list(root.items()):
-        if isinstance(value, plistlib.UID):
-            root[key] = plistlib.UID(value.data + 1)
+    root["name"] = ref(name)
+    root["$class"] = ref({"$classname": "SilicaBrush", "$classes": ["SilicaBrush", "NSObject"]})
     top = {"$archiver": "NSKeyedArchiver", "$version": 100000,
            "$top": {"root": plistlib.UID(1)}, "$objects": objects}
     return plistlib.dumps(top, fmt=plistlib.FMT_BINARY)
@@ -36,6 +36,14 @@ def main(out):
     settings = {"plotSpacing": 0.0025, "paintSize": 0.4, "maxSize": 1.5, "minSize": 0.05,
                 "paintOpacity": 0.8, "shapeInverted": True, "textureScale": 2.5,
                 "grainDepth": 0.6, "bundledShapePath": ""}
+    with zipfile.ZipFile(out + "/before-curves.brush", "w") as z:
+        z.writestr("Brush.archive", archive("Curve Test", settings))
+        z.writestr("Sub01/Brush.archive", archive("Sub", {}))
+    curve = ["{0, 0}", "{1, 1}", "{0.25, 0.5}"]
+    settings["dynamicsPressureOverall"] = curve
+    with zipfile.ZipFile(out + "/with-curves.brush", "w") as z:
+        z.writestr("Brush.archive", archive("Curve Test", settings))
+        z.writestr("Sub01/Brush.archive", archive("Sub", {"dynamicsPressureSizeCurve": curve}))
     with zipfile.ZipFile(out + "/sample.brush", "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("Brush.archive", archive("Sample \u00e9t\u00e9 \u2192", settings))
         z.writestr("Shape.png", b"SHAPE" * 100)

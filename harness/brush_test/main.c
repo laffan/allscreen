@@ -64,6 +64,9 @@ int main(int argc, char **argv)
         const brush_value *name = find(b, "name");
         check(name && name->kind == BRUSH_VALUE_TEXT && strcmp(name->text, "Sample \xc3\xa9t\xc3\xa9 \xe2\x86\x92") == 0,
               "its name, through a UID, in UTF-8");
+        const brush_value *curve = find(b, "dynamicsPressureOverall");
+        check(curve && curve->kind == BRUSH_VALUE_TEXT && !strcmp(curve->text, "{0, 0}{1, 1}{0.25, 0.5}"),
+              "the nested array of pressure points, in archive order");
         const brush_value *sp = find(b, "plotSpacing");
         check(sp && sp->kind == BRUSH_VALUE_NUMBER && fabs(sp->number - 0.0025) < 1e-12, "a real number");
         const brush_value *inv = find(b, "shapeInverted");

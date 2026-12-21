@@ -70,6 +70,76 @@ do {
         "bundledShapePath": .text("Procreate_Library/Platypus_Shape.png"),
         "bundledGrainPath": .text("Procreate_Library/Sandpiper_Grain.png"),
     ]
+    var custom = platypus
+    custom["dynamicsPressureOverall"] = .text("{0, 0}{1, 1}{0.25, 0.5}")
+    custom["dynamicsPressureSizeCurve"] = .text("{0, 0}{1, 1}{0.5, 0.75}")
+    custom["dynamicsPressureOpacity"] = .number(-0.29)
+    custom["shapeCount"] = .number(0.125)
+    custom["plotJitterLongitudinal"] = .number(0.25)
+    let pen = BrushTip(id: "pen", settings: custom, hasShape: true, hasGrain: true)
+    let response = pen.dynamics!
+    check(response.sizeInput(0.25) == 0.75 && response.overall.value(0.125) == 0.25 && pen.opacityPressure == -0.29,
+          "pressure through sorted overall and channel knots, negative opacity retained")
+    check(TipCurve(.text("{0, 1}{0, 0}")).value(0.3) == 0.3 && TipCurve(.text("{nan, 1}{1, 0}")).value(0.4) == 0.4,
+          "invalid curves revert to linear")
+    var config = BrushConfig(kind: .imported, radius: 100, load: 1)
+    config.tipSpacing = 0.1
+    config.tipSizePressure = pen.sizePressure
+    config.tipDynamics = response
+    let path = StrokeEngine()
+    path.begin(sample(10, 0), config: config)
+    path.end(sample(120, 0.3))
+    var dabs = path.drainDabs()
+    dabs[0].pressure = 0.25
+    let stamps = response.stamps(dabs, tip: pen, radius: 100)
+    let split = dabs.flatMap { response.stamps([$0], tip: pen, radius: 100) }
+    check(stamps.count == dabs.count * 3 && stamps.map(\.pos) == split.map(\.pos)
+          && stamps[0].seed != stamps[1].seed, "count and jitter stable across batches")
+    check(abs(stamps[0].pressure * 20 - path.spacing(for: 0.25)) < 0.001,
+          "placement and stamp use the same size curve")
+    check(BrushTip(id: pen.id, name: pen.name, numbers: pen.numbers) == pen, "curves survive stroke encoding")
+    check(BrushTip(id: pen.id, name: pen.name, numbers: Array(pen.numbers.prefix(36))).dynamics == nil,
+          "a legacy stroke keeps the old response")
+
+    var dynamic = custom
+    dynamic["shapeFlipXJitter"] = .flag(true)
+    dynamic["renderingRecursiveMixing"] = .flag(true)
+    dynamic["plotSpacingSpeed"] = .number(1.5)
+    dynamic["dynamicsSpeedSize"] = .number(0.4)
+    dynamic["dynamicsPressureShapeRoundness"] = .number(1)
+    dynamic["dynamicsPressureShapeRoundnessMinimum"] = .number(0.7)
+    let fast = BrushTip(id: "fast", settings: dynamic, hasShape: true, hasGrain: true)
+    let fd = fast.dynamics!
+    let speed = fd.speedInput(2400, scale: 1)
+    check(speed == fd.speedInput(4800, scale: 2) && fd.spacingScale(0.25, speed) > 1,
+          "speed response follows document scale")
+    check(BrushTip(id: fast.id, name: fast.name, numbers: fast.numbers) == fast && fd.flipX && fd.recursive
+          && fd.roundnessMinimum == 0.7, "version 2 retains motion, roundness and flags")
+    var previous = response.numbers
+    previous[0] = 1
+    previous[5] = 1
+    previous[6] = 0
+    previous[7] = 0
+    previous[11] = 1
+    let original = TipDynamics(previous[...])!
+    check(original.numbers == previous && original.version == 1 && original.offsetJitter && original.recursive
+          && original.spacingScale(0.25, 1) == 1, "previous pressure strokes retain their flags and spacing")
+    let inv = fd.stamps(dabs, tip: fast, radius: 100, inverts: true)
+    check(inv[0].ds == dabs[0].ds && inv[0].dt == dabs[0].dt, "inverted tip retains real travel and time")
+
+    var full = custom
+    for key in ["Overall", "SizeCurve", "OpacityCurve", "TransferModulationCurve", "BleedCurve", "GrainDepthCurve"] {
+        full["dynamicsPressure" + key] = .text("{0, 0}{1, 1}{0.2, 0.3}{0.3, 0.5}{0.6, 0.8}{0.8, 0.9}")
+    }
+    var largest = BrushTip(id: "full", settings: full, hasShape: true, hasGrain: true)
+    largest.pair(with: largest, settings: [:])
+    largest.second?.sizeScale = 2
+    check(largest.numbers.count == 252 && BrushTip(id: largest.id, name: largest.name, numbers: largest.numbers) == largest,
+          "two tips with all six curves fit the stroke's one-byte length and round trip")
+    check(BrushTip.reach(radius: 50, jitter: largest.jitterReach) >=
+          BrushTip.reach(radius: 100, jitter: largest.second!.jitterReach),
+          "undo covers a larger secondary tip in Normal mode")
+
     let tip = BrushTip(id: "A1", settings: platypus, hasShape: false, hasGrain: false)
     check(tip.name == "Platypus", "the brush's name")
     check(abs(tip.spacing - 0.01414) < 0.0002, "spacing: plotSpacing to the 2/3 (1.4%)")

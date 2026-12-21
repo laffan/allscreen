@@ -109,14 +109,16 @@ struct ToolState {
         if kind == .imported, let tip {
             c.tipSpacing = tip.spacing
             c.tipSizePressure = tip.sizePressure
-            c.tipJitter = tip.jitter
+            c.tipJitter = tip.jitterReach
+            c.tipDynamics = tip.dynamics
+            c.tipResolution = resScale
         }
         return c
     }
 
     /// How far an imported brush's dabs stray across the stroke (its
     /// tiles' reach, CanvasTiles.contact).
-    var tipJitter: Float { kind == .imported ? tip?.jitter ?? 0 : 0 }
+    var tipJitter: Float { kind == .imported ? tip?.jitterReach ?? 0 : 0 }
 
     var recorded: RecordedTool {
         RecordedTool(kind: kind, radius: radius, load: load, water: water, presence: presence,
@@ -421,6 +423,10 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// the first dual brush stroke and tagged by the same serial; and where
     /// its dabs have got to along the stroke (secondDabs).
     private var tipAmount2: MTLTexture?
+    // Either tip can undo coverage left by the other. Once opacity
+    // reaches one there is no way to recover the original by division.
+    private var tipBase: MTLTexture?
+    private lazy var noTipBase = makeTexture(.rgba16Float, 1, 1)
     private var tipSecond = SecondDabs()
     private var lead: MTLTexture!        // pencil color; a = liftable share of a drying ink edge
     private var soluble: MTLTexture!     // share of the pencil laid that water can dissolve
@@ -840,6 +846,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         stain = nil; lead = nil; soluble = nil; display = nil; exportImage = nil; exportList = nil
         tipAmount = nil
         tipAmount2 = nil
+        tipBase = nil
         fineListBuffers = []; coarseListBuffers = []; tileDtBuffers = []; tileDtWritten = []
         compositeListBuffers = []; wetFlagBuffers = []; coarseFlagBuffers = []
         paper = makeTexture(.rgba16Float, w, h)
@@ -4590,6 +4597,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.setTexture(stain, index: Int(TEX_STAIN))
             if isTip {
                 enc.setTexture(tipAmount, index: Int(TEX_TIP_AMOUNT))
+                enc.setTexture(tipBase ?? noTipBase, index: Int(TEX_TIP_BASE))
                 enc.setTexture(t.tip?.second != nil ? tipAmount2 ?? noAmount : noAmount, index: Int(TEX_TIP_AMOUNT2))
             }
         } else if isInk {
@@ -4606,17 +4614,28 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         var dabs: [CarnetDab] = []
         var bins: [SIMD2<UInt32>] = []
+        // Expand only after spacing the two paths. Repeated stamps share a
+        // centre and travel distance, but sample their own jitter and scatter.
+        let brush = second ? t.tip?.second : t.tip
+        let stampRadius = t.canvasRadius * (brush?.sizeScale ?? 1)
+        let prepared = t.kind == .imported && brush?.dynamics != nil
+        let stamps: [Dab]
+        if t.kind == .imported, let brush, let dynamics = brush.dynamics {
+            stamps = dynamics.stamps(seg.dabs, tip: brush, radius: stampRadius,
+                                     resScale: t.resScale, inverts: t.inverts)
+        } else {
+            stamps = seg.dabs
+        }
         // Each bit selects one dab for this 16x16 tile. The shader visits
         // set bits from low to high so wet deposition sees earlier dabs.
         let batchSize = UInt32.bitWidth
-        for start in stride(from: 0, to: seg.dabs.count, by: batchSize) {
+        for start in stride(from: 0, to: stamps.count, by: batchSize) {
             dabs.removeAll(keepingCapacity: true)
             bins.removeAll(keepingCapacity: true)
-            for d in seg.dabs[start..<min(start + batchSize, seg.dabs.count)] {
+            for d in stamps[start..<min(start + batchSize, stamps.count)] {
                 let bit = UInt32(1) << dabs.count
-                let tip2 = second ? t.tip?.second : nil
-                let r = grid.contact(d, kind: t.kind, radius: t.canvasRadius * (tip2?.sizeScale ?? 1),
-                                     pencilHardness: t.pencilReach, tipJitter: tip2?.jitter ?? t.tipJitter)
+                let r = grid.contact(d, kind: t.kind, radius: prepared ? stampRadius * d.pressure : stampRadius,
+                                     pencilHardness: t.pencilReach, tipJitter: prepared ? 0 : brush?.jitter ?? 0)
                 dabs.append(toCarnet(d, kind: t.kind))
                 grid.forEachTile(r) { dabBins.insert(tile: $0, bit: bit) }
                 grid.forEachTile(r, margin: 1) { dirty.insert($0) }
@@ -5357,15 +5376,25 @@ final class Renderer: NSObject, MTKViewDelegate {
         let fresh = tipSerial == 0 || tipAmount == nil
         if fresh { tipAmount = makeTipAmount() }
         if dual && (fresh || tipAmount2 == nil) {
-            tipAmount2 = makeTipAmount()
+            // The primary serial guards both textures. No initial clear
+            // of the mask or original is necessary.
+            tipAmount2 = makeTexture(.r32Uint, canvasWidth, canvasHeight)
+            if tipBase == nil {
+                let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float,
+                    width: canvasWidth, height: canvasHeight, mipmapped: false)
+                desc.storageMode = .private
+                desc.usage = [.shaderRead, .shaderWrite]
+                // Fall back to incremental compositing on a tight budget.
+                tipBase = device.makeTexture(descriptor: desc)
+            }
         } else if fresh && tipAmount2 != nil {
-            // Its serials start again too.
             tipAmount2 = nil
+            tipBase = nil
         }
         tipSerial += 1
     }
 
-    /// An amount texture (TEX_TIP_AMOUNT, TEX_TIP_AMOUNT2), none anywhere.
+    /// The primary amount and serial texture, initially zero.
     private func makeTipAmount() -> MTLTexture {
         let tex = makeTexture(.r32Uint, canvasWidth, canvasHeight)
         // Cleared before any frame that draws with it (one queue, in order).
@@ -5401,22 +5430,25 @@ final class Renderer: NSObject, MTKViewDelegate {
     private func secondDabs(_ dabs: [Dab], tool t: ToolState, second: BrushTip) -> [Dab] {
         var out: [Dab] = []
         let radius = t.canvasRadius * second.sizeScale
-        func step(_ p: Float) -> Float {
-            let size = 1 + (min(max(p, 0), 1) - 1) * min(max(second.sizePressure, 0), 1)
-            return max(0.5, second.spacing * 2 * max(radius * size, 0.5))
+        func step(_ d: Dab) -> Float {
+            let p = d.pressure
+            let size = second.dynamics?.diameterFraction(p, sensitivity: second.sizePressure)
+                ?? (1 + (min(max(p, 0), 1) - 1) * min(max(second.sizePressure, 0), 1))
+            let v = second.dynamics?.speedInput(d.speed, scale: t.resScale) ?? 0
+            return max(0.5, second.spacing * 2 * max(radius * size, 0.5) * (second.dynamics?.spacingScale(p, v) ?? 1))
         }
         func emit(_ d: Dab) {
             var e = d
             // Its own dabs strew and turn apart from the first's.
             e.seed = (d.seed + 0.5).truncatingRemainder(dividingBy: 1)
-            e.ds = step(d.pressure)
+            e.ds = step(d)
             out.append(e)
             tipSecond.count += 1
         }
         for d in dabs {
             guard let a = tipSecond.last else {
                 emit(d)
-                tipSecond.next = d.travel + step(d.pressure)
+                tipSecond.next = d.travel + step(d)
                 tipSecond.last = d
                 continue
             }
@@ -5436,7 +5468,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     m.azimuth = simd_length(az) > 1e-3 ? simd_normalize(az) : d.azimuth
                     m.travel = tipSecond.next
                     emit(m)
-                    tipSecond.next += step(m.pressure)
+                    tipSecond.next += step(m)
                 }
             }
             tipSecond.last = d
@@ -5460,9 +5492,17 @@ final class Renderer: NSObject, MTKViewDelegate {
         // the stroke's (the first's, at the Opacity slider) into what shows.
         p2.opacity = first?.second?.opacity ?? 1
         p2.secondPass = 1
+        // Mask response depends on the operation combining the two tips.
+        if p2.dynamics >= 2 { p2.dualMode = p.dualMode }
         // A Texturized grain lies still on the paper in each of its dabs.
         if p2.texturized > 0.5 { p2.texturized = 0; p2.grainMovement = 0 }
         p2.serial = p.serial
+        if p.dynamics >= 2 && p.dualMode == Float(CARNET_TIP_DIVIDE) {
+            // Divide exposes very fine grain at light pressure. Sample
+            // both tips at the same relative magnification.
+            p.grainScale *= 1.65
+            p2.grainScale *= 1.65
+        }
         enc.setBytes(&p, length: MemoryLayout<CarnetTipParams>.stride, index: Int(BUF_TIP))
         enc.setBytes(&p2, length: MemoryLayout<CarnetTipParams>.stride, index: Int(BUF_TIP2))
         let tex = first.map { textures(forTip: $0.id) }
@@ -5524,9 +5564,42 @@ final class Renderer: NSObject, MTKViewDelegate {
         p.sizeJitter = tip.sizeJitter
         p.sizeScale = tip.sizeScale
         p.speedOpacity = tip.speedOpacity
-        // Full speed, a guess: about 23 cm a second on the iPad (2400
-        // reference pixels), Procreate's own rule being on its CPU.
+        // Legacy strokes saturate at 2400 reference pixels/s. New tips
+        // use a continuous speed response in reference pixels/s.
         p.speedFull = 2400 * t.resScale
+        if let dynamics = tip.dynamics {
+            p.dynamics = dynamics.version
+            p.roundnessMinimum = dynamics.roundnessMinimum
+            p.depthJitter = dynamics.depthJitter
+            p.depthMinimum = dynamics.depthMinimum
+            // The uploaded radius fraction and centre already include jitter.
+            p.sizePressure = 1
+            p.sizeJitter = 0
+            p.jitter = 0
+            p.speedFull = (dynamics.version >= 2 ? 460 : 600) * t.resScale
+            if dynamics.version >= 2 && !tip.texturized {
+                // Cropped grain rolls over the page at maximum Movement.
+                // Grain following brush size moves with the stamp instead.
+                let movement = tip.grainMovement
+                p.grainMovement = (1 - movement) + (2 * movement - 1) * tip.grainFollow
+            }
+            p.flipJitterX = dynamics.flipX ? 1 : 0
+            p.flipJitterY = dynamics.flipY ? 1 : 0
+            p.wetMix = dynamics.wetMix
+            // In recursive modes the brush's maximum limits individual
+            // deposits. The user's Opacity slider still caps the stroke.
+            p.dabOpacity = 1
+            if dynamics.recursive && !tip.maxTransfer && !tip.id.hasSuffix(BrushTip.secondSuffix) {
+                p.dabOpacity = tip.opacity
+                p.opacity = min(max(t.load, 0), 1)
+            }
+            if dynamics.offsetJitter && !tip.texturized {
+                // One phase per stroke, including across redraws and batches.
+                let seed = t.seed + (tip.id.hasSuffix(BrushTip.secondSuffix) ? 0.5 : 0)
+                p.grainOffset = SIMD2((seed * 37).truncatingRemainder(dividingBy: 1),
+                                      (seed * 97).truncatingRemainder(dividingBy: 1))
+            }
+        }
         if let s = shape { p.shapeSize = SIMD2<Float>(Float(s.width), Float(s.height)) }
         if let g = grain {
             p.grainSize = SIMD2<Float>(Float(g.width), Float(g.height))

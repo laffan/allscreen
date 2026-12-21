@@ -230,12 +230,12 @@ renderer.setSurface(.flat)
 renderer.clear()
 let plain = image()
 let halfTip = BrushTip(id: "check", name: "Check", spacing: 0.1, opacity: 0.5)
-func tipStroke(_ a: SIMD2<Float>, _ b: SIMD2<Float>) {
+func tipStroke(_ a: SIMD2<Float>, _ b: SIMD2<Float>, tip: BrushTip = halfTip, force: Float = 0.8) {
     var t = ToolState(kind: .imported, radius: 9, load: 1, water: 0, color: SIMD3(0.02, 0.02, 0.03))
-    t.tip = halfTip
+    t.tip = tip
     renderer.tool = t
     func point(_ i: Int) -> StylusSample {
-        StylusSample(position: a + (b - a) * Float(i) / 24, force: 0.8, altitude: 1.4,
+        StylusSample(position: a + (b - a) * Float(i) / 24, force: force, altitude: 1.4,
                      azimuth: SIMD2(1, 0), timestamp: clock - Double(24 - i) / 240)
     }
     renderer.strokeBegan(point(0))
@@ -264,5 +264,42 @@ let tipRedrawn = image()
 let tipDiff = meanDifference(sameFrame, tipRedrawn)
 precondition(tipDiff < 1, "imported strokes redrawn differ by \(tipDiff)")
 renderer.clear()
+
+// A fully covered first pass obliterates all information about the
+// background. An equal Difference mask should reveal it exactly.
+tipStroke(SIMD2(75, 8), SIMD2(75, 70))
+let underMask = image()
+let solid = BrushTip(id: "solid", settings: ["plotSpacing": .number(0.001)],
+                     hasShape: false, hasGrain: false)
+var cutout = solid
+cutout.pair(with: solid, settings: ["dualBlendMode": .number(6)])
+tipStroke(SIMD2(10, 38), SIMD2(140, 38), tip: cutout)
+let masked = image()
+precondition(abs(red(underMask, 75, 38) - red(masked, 75, 38)) <= 2,
+             "Difference lost the previous stroke under a saturated tip")
+renderer.undo()
+precondition(same(image(), underMask), "dual brush undo did not restore the original")
+
+// Dilution should lighten the result without changing which tip wins
+// the Difference blend. Exercise both texture serials across strokes.
+renderer.clear()
+let wash: [String: BrushSetting] = ["dualBlendMode": .number(6), "renderingRecursiveMixing": .flag(true),
+    "dynamicsMix": .number(1), "dynamicsPressureMix": .number(0.3), "plotSpacing": .number(0.001)]
+var wetTip = BrushTip(id: "wash", settings: wash, hasShape: false, hasGrain: false)
+var weak = solid
+weak.maxTransfer = true
+weak.opacity = 0.1
+wetTip.pair(with: weak, settings: wash)
+tipStroke(SIMD2(10, 20), SIMD2(140, 20), tip: wetTip, force: 0.04)
+tipStroke(SIMD2(10, 55), SIMD2(140, 55), tip: wetTip, force: 0.45)
+let twoLoads = image()
+precondition(red(twoLoads, 75, 20) - red(twoLoads, 75, 55) > 55, "wet coverage lost pressure response")
+renderer.load(renderer.document)
+// The load first clears the display. finishReplay schedules the
+// final composite for the following frame.
+_ = image()
+let wetReplay = image(after: 1.0 / 60)
+precondition(meanDifference(twoLoads, wetReplay) < 1, "wet dual stroke changed on replay")
+print("Dual brush background, undo, dilution and replay passed")
 
 print("Offscreen renderer passed on \(device.name): same-frame strokes, two undos, drying wet ink and oil, paper changes under existing marks, a long input burst, redraws at 1x and 2x, export, and imported strokes building up, undone and redrawn.")

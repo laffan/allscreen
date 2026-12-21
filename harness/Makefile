@@ -124,7 +124,7 @@ LIBRARY_TEST_SRC := ../Allscreen/App/ImportedBrushes.swift ../Allscreen/Engine/B
 
 $(BUILD)/library_test: library_test/main.swift $(LIBRARY_TEST_SRC) $(BRUSH_SRC) | $(BUILD)
 	clang -O2 -c ../Allscreen/Engine/BrushCodec.c -o $(BUILD)/BrushCodec.o
-	$(SWIFTC) -O -import-objc-header ../Allscreen/Engine/BrushCodec.h $(LIBRARY_TEST_SRC) library_test/main.swift \
+	$(SWIFTC) -O -D BRUSH_HARNESS -import-objc-header ../Allscreen/Engine/BrushCodec.h $(LIBRARY_TEST_SRC) library_test/main.swift \
 	    $(BUILD)/BrushCodec.o -lz -o $@
 
 library: $(BUILD)/library_test
@@ -138,7 +138,7 @@ METAL_ENGINE := $(wildcard ../Allscreen/Engine/*.swift)
 
 $(BUILD)/tip_preview: tip_preview/main.swift ../Allscreen/App/ImportedBrushes.swift $(METAL_ENGINE) $(BRUSH_SRC) | $(BUILD)
 	for c in BrushCodec LayerInk; do clang -O2 -c ../Allscreen/Engine/$$c.c -o $(BUILD)/$$c.o || exit 1; done
-	xcrun -sdk macosx swiftc -O -suppress-warnings -import-objc-header ../Allscreen/Engine/Carnet-Bridging-Header.h \
+	xcrun -sdk macosx swiftc -O -D BRUSH_HARNESS -suppress-warnings -import-objc-header ../Allscreen/Engine/Carnet-Bridging-Header.h \
 	    $(METAL_ENGINE) ../Allscreen/App/ImportedBrushes.swift tip_preview/main.swift $(BUILD)/BrushCodec.o $(BUILD)/LayerInk.o -lz -o $@
 
 $(BUILD)/default.metallib: $(wildcard $(SHADERS)/*) | $(BUILD)

@@ -31,7 +31,8 @@ let view = MTKView(frame: .zero, device: device)
 view.isPaused = true
 view.autoResizeDrawable = false
 // Procreate's previews are 1060 x 324 at 264 ppi, as this canvas is.
-let width = 1060, height = 324
+let comparison = ProcessInfo.processInfo.environment["TIP_COMPARE"]
+let width = comparison == nil ? 1060 : 2732, height = comparison == nil ? 324 : 2048
 view.drawableSize = CGSize(width: width, height: height)
 var clock = CACurrentMediaTime()
 
@@ -50,6 +51,7 @@ func canvas() -> CGImage {
     blit.endEncoding()
     cb.commit()
     cb.waitUntilCompleted()
+    precondition(cb.status == .completed, "Metal readback failed")
     let data = Data(bytes: pixels.contents(), count: rowBytes * h)
     return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: rowBytes,
                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
@@ -96,6 +98,97 @@ func stroke(_ tip: BrushTip, radius: Float, lean: Float?) {
     renderer.strokeEnded(point(n))
 }
 
+// Recreate the reference layout with scripted Pencil input. These are
+// estimates, independent of the position and pressure of the user's hand.
+func compare(_ mode: String) throws {
+    let files = Array(args.dropFirst(4))
+    let series = mode == "series"
+    let pressure = mode == "pressure" || series
+    let sizes = ProcessInfo.processInfo.environment["TIP_SIZES"]?.split(separator: ",").compactMap { Float($0) }
+    guard (series || (pressure ? files.count == 1 : (mode == "crosses" && files.count == 3))),
+          sizes == nil || sizes?.count == files.count else {
+        print("TIP_COMPARE expects crosses (three brushes), pressure (one) or series (one or more). TIP_SIZES supplies one size per file.")
+        exit(2)
+    }
+    func save(_ name: String) {
+        let url = out.appendingPathComponent(name + ".png")
+        let destination = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(destination, canvas(), nil)
+        precondition(CGImageDestinationFinalize(destination))
+        print("Rendered", url.lastPathComponent)
+    }
+    renderer.newSeed = { StrokeEngine.seed(for: .imported) }
+    _ = canvas()
+    renderer.clear()
+    _ = canvas()
+    for (index, file) in files.enumerated() {
+        var brush = try store.import(URL(fileURLWithPath: file))[0]
+        let entry = store.entry(brush.id)!
+        precondition(!entry.lacksShape && !entry.lacksGrain, "Incomplete source library")
+        let slider: Float = sizes?[index] ?? (series ? entry.sizeSlider : [0.29, 0.20, 0.196][index])
+        if let sub = entry.second {
+            brush.second?.sizeScale = BrushTip.secondScale(slider: slider, first: entry.settings, second: sub.settings)
+        }
+        let size = BrushTip.diameter(slider: slider, settings: entry.settings)
+        var tool = ToolState(kind: .imported, radius: size / 2, load: 1, color: .zero)
+        tool.tip = brush
+        renderer.tool = tool
+        func line(_ y: Float, _ force: Float, _ speed: Float, vertical: Bool = false) {
+            let distance: Float = vertical ? (index == 1 ? 370 : 450) : 2030
+            let n = Int(distance * 240 / speed)
+            let start = clock + 1
+            func sample(_ i: Int) -> StylusSample {
+                let u = Float(i) / Float(n)
+                let xy = vertical ? SIMD2<Float>(700 + 18*u, y + distance*(u - 0.5))
+                                  : SIMD2<Float>(380 + distance*u, y + 13*sin(.pi*2*u))
+                let p = force * (0.35 + 0.65 * min(1, u * 6)) * (1 + 0.12 * sin(.pi * 2 * u))
+                let a: Float = 0.85 + 0.035 * sin(u * 5)
+                return StylusSample(position: xy, force: p, altitude: 0.9, azimuth: SIMD2(cos(a), sin(a)),
+                                    timestamp: start + Double(u * distance / speed))
+            }
+            renderer.strokeBegan(sample(0))
+            for i in 1..<n {
+                let point = sample(i)
+                renderer.strokeMoved(point)
+                // Deliver coalesced input in bursts to exercise accumulation
+                // across dispatches as well as between the two brushes.
+                if series && i % 8 == 0 {
+                    clock = point.timestamp
+                    renderer.draw(in: view, at: clock)
+                }
+            }
+            renderer.strokeEnded(sample(n))
+            clock = sample(n).timestamp
+            _ = canvas()
+        }
+        if series {
+            renderer.clear()
+            _ = canvas()
+            for row in 0..<4 {
+                line(Float(385 + 390 * row), [0.03, 0.095, 0.215, 0.55][row], [900, 1800, 3000, 4800][row])
+            }
+            save(URL(fileURLWithPath: file).deletingPathExtension().lastPathComponent)
+        } else if pressure {
+            for row in 0..<4 {
+                line(Float(365 + 344 * row), [0.03, 0.12, 0.18, 0.50][row], [1200, 2000, 3500, 4800][row])
+            }
+        } else {
+            let y: Float = [620, 1170, 1700][index]
+            let force: Float = [0.28, 0.48, 0.36][index]
+            let speed: Float = [3500, 4200, 3500][index]
+            line(y, force, speed)
+            line(y, force, speed * 0.62, vertical: true)
+        }
+    }
+    if !series { save(mode) }
+}
+
+if let comparison {
+    try compare(comparison)
+    try? FileManager.default.removeItem(at: work)
+    exit(0)
+}
+
 for file in args.dropFirst(4) {
     for tip in (try? store.import(URL(fileURLWithPath: file))) ?? [] {
         let e = store.entry(tip.id)!
@@ -104,7 +197,8 @@ for file in args.dropFirst(4) {
         // is 61 px, this 71; Platypus's is between this and 530 x
         // previewSize). TIP_SIZE: a share of it, to fit by eye.
         let scale = Float(ProcessInfo.processInfo.environment["TIP_SIZE"] ?? "") ?? 1
-        let size = BrushTip.diameter(slider: Float(e.settings["previewSize"]?.number ?? 0.3), settings: e.settings) * scale
+        let slider = Float(e.settings["previewSize"]?.number ?? 0.3)
+        let size = BrushTip.diameter(slider: slider, settings: e.settings) * scale
         _ = canvas()
         renderer.clear()
         _ = canvas()
@@ -119,6 +213,9 @@ for file in args.dropFirst(4) {
             ? sign * Float(e.settings["previewTiltAngleOffset"]?.number ?? 0) - .pi / 2 : nil
         // TIP_GLAZE=1: the rendering modes' glaze read the other way.
         var drawn = tip
+        if let sub = e.second {
+            drawn.second?.sizeScale = BrushTip.secondScale(slider: slider, first: e.settings, second: sub.settings)
+        }
         if ProcessInfo.processInfo.environment["TIP_GLAZE"] == "1" { drawn.maxTransfer.toggle() }
         // TIP_DRAG: a Moving grain dragged that share as far.
         if let k = ProcessInfo.processInfo.environment["TIP_DRAG"].flatMap(Float.init) { drawn.grainMovement *= k }

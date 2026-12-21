@@ -234,19 +234,42 @@ final class ImportedBrushes: @unchecked Sendable {
         String(decoding: b.prefix { $0 != 0 }, as: UTF8.self)
     }
 
+    // Earlier imports omitted pressure curve objects. Reimporting the same
+    // file fills those in without losing its id, chosen sliders or name.
+    private func matches(_ old: [String: BrushSetting], _ new: [String: BrushSetting]) -> Bool {
+        if old == new { return true }
+        return old.count < new.count && old.allSatisfy { new[$0.key] == $0.value }
+            && new.allSatisfy { key, value in
+                if old[key] != nil { return true }
+                if case .text(let points) = value { return key.hasPrefix("dynamicsPressure") && points.hasPrefix("{") }
+                return false
+            }
+    }
+
     private func add(settings: [String: BrushSetting], shape: Data?, grain: Data?, thumbnail: Data?,
                      dual: Bool, second: SecondData?, source: String) throws -> BrushTip {
         try locked {
             if var same = order.compactMap({ entries[$0] }).first(where: { e in
-                e.settings == settings && (shape == nil || own(e, e.shape) == shape)
-                    && (grain == nil || own(e, e.grain) == grain)
-                    && (e.second == nil || e.second?.settings == second?.settings)
+                guard matches(e.settings, settings), shape == nil || own(e, e.shape) == shape,
+                      grain == nil || own(e, e.grain) == grain else { return false }
+                guard let sub = e.second else { return true }
+                guard let second else { return false }
+                return matches(sub.settings, second.settings)
+                    && (second.shape == nil || own(e, sub.shape) == second.shape)
+                    && (second.grain == nil || own(e, sub.grain) == second.grain)
             }) {
-                // One imported before its second brush was read takes it now.
-                if same.second == nil, let s = second, (try? keepSecond(s, in: &same)) != nil {
-                    entries[same.tip.id] = same
-                    try? save(same)
+                if same.settings == settings && same.second?.settings == second?.settings {
+                    return findImages(for: same.tip.id) ?? same.tip
                 }
+                let name = same.tip.name
+                if same.second == nil, let s = second { try keepSecond(s, in: &same) }
+                same.settings = settings
+                if let s = second { same.second?.settings = s.settings }
+                same.tip = Self.tip(same.tip.id, same)
+                same.tip.name = name
+                same.tip.second?.name = name
+                try save(same)
+                entries[same.tip.id] = same
                 return findImages(for: same.tip.id) ?? same.tip
             }
             let id = UUID().uuidString
@@ -508,6 +531,11 @@ final class ImportedBrushes: @unchecked Sendable {
     /// Reads a file that may be another app's, or in iCloud and not on the
     /// device yet (coordinating the read brings it down).
     private static func reading<T>(_ url: URL, _ body: (URL) throws -> T) throws -> T {
+        #if BRUSH_HARNESS
+        // Local fixtures only. Command-line tests can run without a file
+        // coordination service or an iCloud session.
+        return try body(url)
+        #else
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         var problem: NSError?
@@ -517,5 +545,6 @@ final class ImportedBrushes: @unchecked Sendable {
         }
         if let e = problem { throw e }
         return try result!.get()
+        #endif
     }
 }

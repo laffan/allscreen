@@ -83,6 +83,67 @@ public struct Dab {
     public static let mirrored: Float = 8
 }
 
+extension TipDynamics {
+    /// Convert path samples into individual stamps immediately before GPU
+    /// upload. These are copies. The other brush still gets the raw path.
+    /// Reuse channels that imported tips don't consume to keep the shared
+    /// Dab layout at 64 bytes. See CarnetTypes.h and tipFrame.
+    func stamps(_ path: [Dab], tip: BrushTip, radius: Float, resScale: Float = 1, inverts: Bool = false) -> [Dab] {
+        func random(_ key: UInt32) -> Float {
+            var h = key
+            h = (h ^ (h >> 16)) &* 0x7feb352d
+            h = (h ^ (h >> 15)) &* 0x846ca68b
+            return Float(h >> 8) / 16777216
+        }
+        var result = [Dab]()
+        result.reserveCapacity(path.count * count)
+        for d in path {
+            var stamp = d
+            let p = overall.value(d.pressure)
+            let v = speedInput(d.speed, scale: resScale)
+            let scale = diameterFraction(d.pressure, sensitivity: tip.sizePressure) * sizeAtSpeed(d.pressure, v)
+            stamp.reservoir = opacity.value(p)
+            stamp.dt = 1 + tip.flowPressure * (flow.value(p) - 1)
+            if version >= 2 && tip.dualMode > 1 && wetMix > 0 && !inverts {
+                // A wet primary and a secondary mask must build up
+                // independently. Dilution affects the pigment left after
+                // the blend. Use the spare distance channel on paint only.
+                stamp.ds = 1 - wetMix * powf(1 - p, 1 + 5 * wetPressure)
+            } else if wetMix > 0 {
+                // Approximate the pigment available on clear paper. Pressure
+                // adds fresh paint to the diluted load. This does not pick
+                // up other colours from the canvas.
+                let charge = powf(p, 1 + 4 * wetPressure)
+                stamp.dt *= 1 - wetMix * (1 - charge)
+            }
+            // An inverted tip uses travel and elapsed time for erasure.
+            if inverts && version >= 2 { stamp.dt = d.dt }
+            stamp.strokeTime = bleed.value(p)
+            stamp.altitude = depth.isIdentity ? 1 : depth.value(p)
+            // No mutable RNG state: coalesced input, replay and a different
+            // cut into Metal batches all choose the same stamp count.
+            let key = d.travel.bitPattern ^ d.seed.bitPattern
+            let n = count - Int((Float(count - 1) * countJitter * random(key)).rounded())
+            for i in 0..<n {
+                stamp.seed = (d.seed + Float(i) * 0.618034).truncatingRemainder(dividingBy: 1)
+                // Scatter the actual centre before binning. Binning each
+                // stamp over its entire possible jitter range is expensive,
+                // especially on a dual brush with a large secondary tip.
+                let salt = key &+ UInt32(i) &* 0x9e3779b9
+                stamp.pressure = scale * (1 - tip.sizeJitter * random(salt &+ 0x91))
+                if tip.jitter > 0 || longitudinal > 0 {
+                    let across = d.turn > Dab.mirrored * 0.5 ? -tip.jitter : tip.jitter
+                    let side = SIMD2<Float>(-d.dir.y, d.dir.x) * (across * (2 * random(salt &+ 0x5b) - 1))
+                    let along = d.dir * (longitudinal * (2 * random(salt &+ 0xc5) - 1))
+                    stamp.pos = d.pos + (side + along) * max(0.5, radius * stamp.pressure)
+                }
+                result.append(stamp)
+            }
+        }
+        return result
+    }
+}
+
 public struct BrushConfig {
     public var kind: ToolKind
     /// Maximum contact radius in canvas pixels (the size slider).
@@ -106,6 +167,8 @@ public struct BrushConfig {
     /// stroke (BrushTip).
     public var tipSpacing: Float = 0.1
     public var tipSizePressure: Float = 0
+    var tipDynamics: TipDynamics?
+    var tipResolution: Float = 1
     public var tipJitter: Float = 0
 
     public init(kind: ToolKind, radius: Float, load: Float, seed: Float? = nil, resume: StrokeResume? = nil,
@@ -481,9 +544,13 @@ public final class StrokeEngine {
         case .imported:
             // The brush's own spacing, of the tip as wide as pressure makes
             // it (tipFrame() in CarnetCore.h).
-            let p = min(max(pressure, 0), 1)
-            let size = 1 + (p - 1) * min(max(config.tipSizePressure, 0), 1)
-            return max(0.5, config.tipSpacing * 2 * max(R * size, 0.5))
+            let raw = min(max(pressure, 0), 1)
+            let sensitivity = min(max(config.tipSizePressure, 0), 1)
+            let size = config.tipDynamics?.diameterFraction(raw, sensitivity: sensitivity)
+                ?? (1 + (raw - 1) * sensitivity)
+            let dynamics = config.tipDynamics
+            let v = dynamics?.speedInput(smoothSpeed, scale: config.tipResolution) ?? 0
+            return max(0.5, config.tipSpacing * 2 * max(R * size, 0.5) * (dynamics?.spacingScale(raw, v) ?? 1))
         }
     }
 

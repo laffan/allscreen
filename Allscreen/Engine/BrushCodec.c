@@ -217,7 +217,7 @@ static int bp_string(const bplist *b, size_t at, char *out, size_t cap)
         if (count > b->table - body) return 0;
         for (uint64_t i = 0; i < count && w + 1 < cap; ++i) out[w++] = (char)b->d[body + i];
     } else {
-        if (count * 2 > b->table - body) return 0;
+        if (count > (b->table - body) / 2) return 0;
         for (uint64_t i = 0; i < count; ++i) {
             uint32_t c = (uint32_t)be_uint(b->d + body + 2 * i, 2);
             if (c >= 0xD800 && c < 0xDC00 && i + 1 < count) {
@@ -273,7 +273,7 @@ static size_t bp_dict_get(const bplist *b, size_t dict, const char *key)
     if ((b->d[dict] >> 4) != 13) return 0;
     uint64_t count;
     size_t body;
-    if (!bp_count(b, dict, &count, &body) || count * 2 * b->ref_size > b->table - body) return 0;
+    if (!bp_count(b, dict, &count, &body) || count > (b->table - body) / (2 * b->ref_size)) return 0;
     char name[128];
     for (uint64_t k = 0; k < count; ++k) {
         size_t ka = bp_at(b, bp_ref(b, body, k));
@@ -281,6 +281,39 @@ static size_t bp_dict_get(const bplist *b, size_t dict, const char *key)
             return bp_at(b, bp_ref(b, body, count + k));
     }
     return 0;
+}
+
+static size_t bp_resolve(const bplist *b, size_t at, size_t objects, uint64_t count)
+{
+    int64_t uid = at ? bp_uid(b, at) : -1;
+    if (uid <= 0 || (uint64_t)uid >= count) return 0;
+    return bp_at(b, bp_ref(b, objects, (uint64_t)uid));
+}
+
+// Pressure curves are keyed objects, with points -> NSArray -> NS.objects
+// -> point strings. Keep these strings together under the original key.
+// Follow only this fixed path, never deserialize an arbitrary object graph.
+static int bp_curve(const bplist *b, size_t at, size_t objects, uint64_t count, brush_value *v)
+{
+    if (strncmp(v->key, "dynamicsPressure", 16) != 0 || (b->d[at] >> 4) != 13) return 0;
+    size_t points = bp_resolve(b, bp_dict_get(b, at, "points"), objects, count);
+    if (!points) return 0;
+    size_t array = bp_dict_get(b, points, "NS.objects"), body;
+    uint64_t n;
+    if (!array || (b->d[array] >> 4) != 10 || !bp_count(b, array, &n, &body)
+        || n < 2 || n > 10 || n > (b->table - body) / b->ref_size) return 0;
+    size_t used = 0;
+    for (uint64_t i = 0; i < n; ++i) {
+        size_t ref = bp_at(b, bp_ref(b, body, i));
+        size_t point = bp_resolve(b, ref, objects, count);
+        char pair[64];
+        if (!point || !bp_string(b, point, pair, sizeof pair)) return 0;
+        size_t len = strlen(pair);
+        if (len < 5 || pair[0] != '{' || pair[len - 1] != '}' || used + len >= sizeof v->text) return 0;
+        memcpy(v->text + used, pair, len + 1);
+        used += len;
+    }
+    return 1;
 }
 
 // The archive's root object's settings into `out`.
@@ -295,7 +328,7 @@ static int read_archive(const uint8_t *d, size_t n, brush_file *out)
     if (!objects || !tops || (b.d[objects] >> 4) != 10) return 0;
     uint64_t ocount;
     size_t obody;
-    if (!bp_count(&b, objects, &ocount, &obody) || ocount * b.ref_size > b.table - obody) return 0;
+    if (!bp_count(&b, objects, &ocount, &obody) || ocount > (b.table - obody) / b.ref_size) return 0;
     size_t rootRef = bp_dict_get(&b, tops, "root");
     int64_t rootUID = rootRef ? bp_uid(&b, rootRef) : -1;
     if (rootUID < 0 || (uint64_t)rootUID >= ocount) return 0;
@@ -304,7 +337,7 @@ static int read_archive(const uint8_t *d, size_t n, brush_file *out)
 
     uint64_t count;
     size_t body;
-    if (!bp_count(&b, root, &count, &body) || count * 2 * b.ref_size > b.table - body) return 0;
+    if (!bp_count(&b, root, &count, &body) || count > (b.table - body) / (2 * b.ref_size)) return 0;
     out->values = calloc(count ? (count < BRUSH_MAX_VALUES ? count : BRUSH_MAX_VALUES) : 1, sizeof(brush_value));
     if (!out->values) return 0;
     for (uint64_t k = 0; k < count && out->count < BRUSH_MAX_VALUES; ++k) {
@@ -325,7 +358,7 @@ static int read_archive(const uint8_t *d, size_t n, brush_file *out)
             v->kind = kind;
             v->number = num;
             out->count++;
-        } else if (bp_string(&b, va, v->text, sizeof v->text)) {
+        } else if (bp_string(&b, va, v->text, sizeof v->text) || bp_curve(&b, va, obody, ocount, v)) {
             if (strcmp(v->text, "$null") == 0) continue;
             v->kind = BRUSH_VALUE_TEXT;
             out->count++;

@@ -122,7 +122,7 @@
 // a pixel tagged with another serial holds none of this stroke. They share
 // their slots with the piece's mask, image and tearing, which k_tip never
 // binds. A dual brush's second brush has its own three (its amount kept
-// as the first's, by the same serial), in the slots of the piece's pencil
+// with pigment strength, guarded by the first serial), in the slots of the piece's pencil
 // and wet paint and the stamp's face.
 #define TEX_TIP_SHAPE   26
 #define TEX_TIP_GRAIN   27
@@ -130,6 +130,12 @@
 #define TEX_TIP_AMOUNT2 25
 #define TEX_TIP_SHAPE2  29
 #define TEX_TIP_GRAIN2  30
+#define TEX_TIP_BASE    31  // stain before a dual stroke
+
+// Stored as one plus the archive blend mode. Zero means no second tip.
+#define CARNET_TIP_NORMAL      1
+#define CARNET_TIP_DIFFERENCE  7
+#define CARNET_TIP_DIVIDE     27
 
 #define BUF_UNIFORMS    0
 #define BUF_DABS        1
@@ -197,6 +203,11 @@ typedef struct {
     simd_float2 pos;        // canvas pixel position of the contact centre
     simd_float2 dir;        // unit tangent of the stroke at this dab
     simd_float2 azimuth;    // unit vector, direction the pencil barrel leans
+    // For imported brushes with dynamics, TipDynamics.stamps packs the
+    // size, depth, flow, opacity and bleed inputs into pressure, altitude,
+    // dt, reservoir and strokeTime respectively, after applying the curves.
+    // Wet masked paint uses ds for pigment strength. Inverted strokes
+    // retain the actual ds and dt for the eraser.
     float pressure;         // 0..1, already passed through the pressure curve
     float altitude;         // radians; pi/2 = pencil perpendicular to glass
     float dt;               // seconds since the previous dab of this stroke
@@ -528,10 +539,19 @@ typedef struct {
     float secondPass;        // BUF_TIP: 1 these dabs are the second brush's, 0 the first's;
                              // BUF_TIP2: 1, its opacity going into each of its dabs
     float speedOpacity;      // faster strokes lay fainter dabs, by up to this share
-    float speedFull;         // canvas pixels a second that count as full speed
+    float speedFull;         // speed scale in canvas pixels per second
     simd_float2 grainSize;   // grain image pixels
     simd_float2 shapeSize;   // shape image pixels
-} CarnetTipParams;            // 168 bytes
+    float dynamics;          // 0 legacy, 1 pressure channels, 2 wet masks and rolling grain
+    float depthJitter;
+    float depthMinimum;
+    float flipJitterX;
+    float flipJitterY;
+    float wetMix;
+    float roundnessMinimum;  // minimum transverse scale under pressure
+    float dabOpacity;        // primary recursive deposit before buildup
+    simd_float2 grainOffset; // offset in grain tiles, fixed for the stroke
+} CarnetTipParams;
 
 // ---------------------------------------------------------------------------
 // Default tuning. Used by Swift and by the harness; never by Metal code.

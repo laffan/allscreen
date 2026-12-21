@@ -235,6 +235,8 @@ float Engine::tipDabValue(float2 x, const CarnetDab& d, TipFrame& f) const
     float s = tipParams.hasShape > 0.5f ? sampleLevel(tipShapeMips, f2(l.x, l.y), tipShapeLevel(f, tipParams), false).x : 1.0f;
     float g = tipParams.hasGrain > 0.5f && tipParams.texturized < 0.5f
         ? sampleLevel(tipGrainMips, tipGrainUV(x, f, tipParams), tipGrainLevel(tipParams), true).x : 0.5f;
+    if ((tipParams.dynamics < 2 || tipParams.dualMode == 1) && tipParams.wetMix > 0 && tipParams.hasGrain > 0.5f && tipParams.texturized < 0.5f && tipParams.grainMovement > 0)
+        g = tipWetGrain(g, sampleLevel(tipGrainMips, tipPaperUV(x, tipParams), 0, true).x, tipParams);
     return tipDab(x, f, tipParams, s, g, U.surface.resScale);
 }
 

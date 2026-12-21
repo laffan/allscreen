@@ -488,6 +488,28 @@ void procreateMath()
           "Color Dodge: the second darkens the first where it has some, and leaves its gaps");
     P.dualMode = 0;
     check(tipShownDual(0.4f, 0.9f, 0.5f, P) == tipShown(0.4f, 0.5f, P), "one brush: the second counts for nothing");
+    {
+        CarnetToolParams tool{};
+        tool.radius = 10;
+        CarnetDab d{};
+        d.pressure = 0.6f;
+        d.reservoir = 0.25f;
+        d.dt = 0.7f;
+        d.altitude = 0.5f;
+        CarnetTipParams q = roundTip();
+        q.dynamics = q.sizePressure = q.grainDepth = 1;
+        q.dabOpacity = 0.8f;
+        q.opacityPressure = -0.5f;
+        q.depthMinimum = 0.2f;
+        auto frame = tipFrame(d, tool, q);
+        check(near(frame.r, 6) && near(frame.alpha, 0.7f) && near(frame.transfer, 0.7f)
+              && near(frame.depth, 0.6f), "prepared stamp uses independent pressure inputs");
+        q.speedFull = d.speed = 600;
+        q.speedOpacity = 0.8f;
+        check(near(tipFrame(d, tool, q).alpha, 0.42f), "continuous speed response at its midpoint");
+        q.wetMix = 1;
+        check(near(tipWetGrain(0.4f, 0.8f, q), 0.7f), "wet grain carries both moving and fixed detail");
+    }
     // Speed > Opacity: faster, fainter.
     {
         CarnetToolParams T0{};
