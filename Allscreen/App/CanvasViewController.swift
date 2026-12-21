@@ -1026,12 +1026,10 @@ final class CanvasViewController: UIViewController {
         gradeScrub.travel = CGFloat(PencilGrade.names.count - 1) * 14
         gradeScrub.accessibilityLabel = "Pencil grade"
         gradeScrub.accessibilityHint = "Slide up for a harder, lighter lead, down for a softer, darker one."
-        // Six sizes, S1 to L2, a step every 24 points of slide.
-        sizeScrub.format = { BrushSize.names[BrushSize.index(ofValue: $0)] }
-        sizeScrub.snap = { Float(BrushSize.index(ofValue: $0)) / Float(BrushSize.count - 1) }
-        sizeScrub.step = 1 / Float(BrushSize.count - 1)
-        sizeScrub.travel = CGFloat(BrushSize.count - 1) * 24
-        sizeScrub.accessibilityHint = "Slide up for a larger brush, down for a smaller one: S1, S2, M1, M2, L1, L2."
+        configureSizeScrub(for: currentTool)
+        // An imported brush keeps its sliders as they are left.
+        sizeScrub.addTarget(self, action: #selector(importedSlidersSet), for: .editingDidEnd)
+        loadScrub.addTarget(self, action: #selector(importedSlidersSet), for: .editingDidEnd)
         // Dry time: how long a typical ink stroke stays wet (1 s to 2 min,
         // on a log scale), set when the finger lifts. Dry dries everything
         // now, paint included.
@@ -1959,14 +1957,21 @@ final class CanvasViewController: UIViewController {
         rebuildPresets()
         placeTray()
         updateToolPalette()
+        if kind == .imported { takeImportedSliders() }
         guard let p = prefs[kind] else { return }
-        sizeScrub.value = BrushSize.value(ofRadius: p.radius, kind)
+        configureSizeScrub(for: kind)
         loadScrub.title = kind == .oil ? "Paint" : kind == .ink ? "Ink"
             : kind == .marker ? "Age" : kind == .imported ? "Opacity" : "Load"
         loadScrub.accessibilityHint = kind == .ink
             ? "Slide up for a full, wet brush, down for a drier one whose hairs show."
             : kind == .marker ? "Slide up for an older marker, whose line streaks, down for a fresh one." : nil
-        loadScrub.value = kind == .marker ? 1 - p.load : p.load
+        if kind == .imported, let e = currentImportedTip.flatMap({ ImportedBrushes.shared.entry($0.id) }) {
+            sizeScrub.value = e.sizeSlider
+            loadScrub.value = e.opacitySlider
+        } else {
+            sizeScrub.value = BrushSize.value(ofRadius: p.radius, kind)
+            loadScrub.value = kind == .marker ? 1 - p.load : p.load
+        }
         densityScrub.value = p.paintDensity
         gradeScrub.value = p.hardness
         showOptions(for: kind)
@@ -3478,17 +3483,62 @@ final class CanvasViewController: UIViewController {
 
     @objc private func sizeChanged() {
         guard var p = prefs[currentTool] else { return }
-        p.radius = BrushSize.radius(ofIndex: BrushSize.index(ofValue: sizeScrub.value), currentTool)
+        if currentTool == .imported, let e = currentImportedTip.flatMap({ ImportedBrushes.shared.entry($0.id) }) {
+            p.radius = BrushTip.diameter(slider: sizeScrub.value, settings: e.settings) / 2
+        } else {
+            p.radius = BrushSize.radius(ofIndex: BrushSize.index(ofValue: sizeScrub.value), currentTool)
+        }
         prefs[currentTool] = p
         pushTool()
     }
 
     @objc private func loadChanged() {
         guard var p = prefs[currentTool] else { return }
-        // The marker's scrub is its Age.
-        p.load = currentTool == .marker ? 1 - loadScrub.value : loadScrub.value
+        if currentTool == .imported, let e = currentImportedTip.flatMap({ ImportedBrushes.shared.entry($0.id) }) {
+            p.load = BrushTip.opacityLoad(slider: loadScrub.value, settings: e.settings)
+        } else {
+            // The marker's scrub is its Age.
+            p.load = currentTool == .marker ? 1 - loadScrub.value : loadScrub.value
+        }
         prefs[currentTool] = p
         pushTool()
+    }
+
+    /// The Size control: the six sizes, or for an imported brush
+    /// Procreate's slider, 1% to 100% of the way from the brush's smallest
+    /// size to its largest.
+    private func configureSizeScrub(for kind: ToolKind) {
+        if kind == .imported {
+            sizeScrub.format = { "\(Int((max($0, 0.01) * 100).rounded()))%" }
+            sizeScrub.snap = nil
+            sizeScrub.step = 0.01
+            sizeScrub.travel = 220
+            sizeScrub.accessibilityHint = "Slide up for a larger brush, down for a smaller one, as in Procreate."
+        } else {
+            // Six sizes, S1 to L2, a step every 24 points of slide.
+            sizeScrub.format = { BrushSize.names[BrushSize.index(ofValue: $0)] }
+            sizeScrub.snap = { Float(BrushSize.index(ofValue: $0)) / Float(BrushSize.count - 1) }
+            sizeScrub.step = 1 / Float(BrushSize.count - 1)
+            sizeScrub.travel = CGFloat(BrushSize.count - 1) * 24
+            sizeScrub.accessibilityHint = "Slide up for a larger brush, down for a smaller one: S1, S2, M1, M2, L1, L2."
+        }
+    }
+
+    /// The imported brush in hand draws at its own sliders' size and
+    /// opacity (each brush keeps its own, as in Procreate).
+    private func takeImportedSliders() {
+        guard let tip = currentImportedTip, let e = ImportedBrushes.shared.entry(tip.id),
+              var p = prefs[.imported] else { return }
+        p.radius = BrushTip.diameter(slider: e.sizeSlider, settings: e.settings) / 2
+        p.load = BrushTip.opacityLoad(slider: e.opacitySlider, settings: e.settings)
+        prefs[.imported] = p
+    }
+
+    /// A slide of an imported brush's Size or Opacity ended: the brush
+    /// keeps them.
+    @objc private func importedSlidersSet() {
+        guard currentTool == .imported, let tip = currentImportedTip else { return }
+        ImportedBrushes.shared.setSliders(tip.id, size: sizeScrub.value, opacity: loadScrub.value)
     }
 
     @objc private func densityChanged() {

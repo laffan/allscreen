@@ -55,7 +55,19 @@ against the images and each file's own preview (`QuickLook/Thumbnail.png`,
 
 - **Polarity.** White is the paint, in shape and grain; `shapeInverted` and
   `textureInverted` turn it. The images' alpha hardly matters.
-- **Spacing** is the square root of `plotSpacing`.
+- **Spacing** is `plotSpacing`^(2/3) of the tip's width (at least 0.3%):
+  Meander's dashes in its preview (0.44 -> 0.58 of its tip) and the faint
+  ripple in Platypus's (0.0017 -> about 1.5%) both fit it. The square root
+  fitted Meander only, and put Platypus's dabs 4% apart, which drew bands
+  across its strokes.
+- **Size** comes from a slider as Procreate's: 1% to 100% runs from `minSize`
+  to `maxSize`, 530 pixels across at a size of 1 (Platypus at its `paintSize`
+  draws a bar about 348 px wide, as on an iPad in Procreate). Each brush
+  keeps its own slider, starting at `paintSize`.
+- **Azimuth** (`shapeAzimuth`) turns the shape with the Pencil's lean, a
+  quarter turn on from the stroke's frame: the same hand gives Platypus's
+  bar across both down and sideways strokes in Procreate, which the turn
+  without it did not.
 - **Grain movement.** `textureApplication` 1 is Texturized: the grain lies
   still on the paper. 0 is Moving, where `textureMovement` 1 also lies still
   and 0 is dragged with the tip.
@@ -63,9 +75,23 @@ against the images and each file's own preview (`QuickLook/Thumbnail.png`,
   Moving: the whole image is 256√2 · `textureScale` across, whatever its
   pixels, times (tip diameter / 264)^(1 − `textureZoom`). The second fits to
   about 5%, and does not explain brushes with movement 0.
-- **Opacity** is `maxOpacity`. `paintOpacity` is only the opacity last chosen
-  with the brush in Procreate (as `paintSize` is its size): the previews,
-  drawn at full, pay it no mind, and one brush has it at 0.
+- **Laying the stroke.** Procreate mixes a stroke into the canvas in the
+  display's values (sRGB), not in light (its brushes' `blendGammaCorrect` is
+  off). Carnet mixed in light and its strokes looked faded until it changed;
+  here a stroke's cover already prints as sRGB darkness (`tipPrint`), so
+  nothing changed.
+- **Grain sampling.** A Moving grain is sampled at full size: averaged down
+  to a small tip, a fine grain went flat grey, and Linear Burn and the like
+  took nearly all of it (Inveresk drew thin lines). A Texturized grain is
+  still averaged down.
+- **Rendering modes.** The six combinations of `renderingMaxTransfer`,
+  `renderingModulatedTransfer` and `renderingRecursiveMixing` in the library
+  are Procreate's six rendering modes. The commonest (351 of 630: off, off,
+  on) is its default, Light Glaze, and builds up under close dabs; reading
+  it as a glaze that holds at each dab's level fitted the previews worse.
+- **Opacity** comes from a slider as Procreate's, from `minOpacity` to
+  `maxOpacity`, starting at `paintOpacity` (the previews, drawn at full, pay
+  it no mind; one brush has it at 0, which starts full here).
 - **Bleed** (`dynamicsPressureBleed`): light pressure lets through only what is
   dense enough, past a floor of bleed × (1 − pressure), with an edge
   1 − bleed wide (at least 0.05). A full-bleed brush lays crisp, solid stamps,
@@ -135,7 +161,7 @@ tip; a bar shape following the stroke; grain lying on the paper; grain dragged
 with the tip; the stand-in grain; size and opacity from pressure, in a glaze.
 (Not glazed, dabs that crowd run up to full, as in Procreate.)
 
-Not read: the brush's own size (the app's six sizes are used), wet mix
+Not read: wet mix
 (dilution, charge, attack, pull, grade), burnt edges, dual brushes, tapers,
 smoothing, colour dynamics, grain rotation, `shapeCount`, size and spacing
 jitter, and tilt, roll and speed dynamics. Platypus is a wet-mix brush with
@@ -143,8 +169,15 @@ burnt edges, so its body is more broken up here than in Procreate.
 
 Procreate's previews lean the Pencil (`previewTiltEnabled`) by
 `previewTiltAngleOffset`; with `shapeAzimuth` that turns the tip. Platypus's
-bristle bar lies about 33° off across its preview stroke, which is why it is
-smooth there; drawn upright with the bar square across, its dabs show.
+bristle bar lies about 33° off across its preview stroke.
+
+Still open: dual brushes. Gagebrook, Inveresk and Platypus each draw a
+second brush (`Sub01/`) with its own shape, grain, spacing and jitter, which
+Procreate keeps in a channel of its own and blends into the first when it
+shows the stroke. Gagebrook's chip-like flecks in Procreate look like its
+second brush's grain. Platypus's streaks along the motion may come from
+there or from its wet mix's pull. Dragging the grain less or more made
+little difference against the previews.
 
 ## Opening files from other apps
 

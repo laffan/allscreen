@@ -72,7 +72,27 @@ do {
     ]
     let tip = BrushTip(id: "A1", settings: platypus, hasShape: false, hasGrain: false)
     check(tip.name == "Platypus", "the brush's name")
-    check(abs(tip.spacing - 0.041) < 0.001, "spacing: the square root of plotSpacing (4.1%)")
+    check(abs(tip.spacing - 0.01414) < 0.0002, "spacing: plotSpacing to the 2/3 (1.4%)")
+    check(abs(BrushTip(id: "M", settings: ["plotSpacing": .number(0.4376)], hasShape: true, hasGrain: true).spacing - 0.5763) < 0.001,
+          "Meander's dashes: 58% of the tip apart")
+    // Procreate's sliders.
+    var sized = platypus
+    sized["maxSize"] = .number(2.26073); sized["minSize"] = .number(0); sized["paintSize"] = .number(0.290199)
+    check(abs(BrushTip.diameter(slider: 0.290199, settings: sized) - 347.7) < 0.5,
+          "Size: Platypus as left in Procreate, 348 px across (its strokes on an iPad)")
+    check(abs(BrushTip.diameter(slider: 1, settings: sized) - 530 * 2.26073) < 0.5, "at 100%, maxSize")
+    var huge = sized
+    huge["maxSize"] = .number(9.8)
+    check(BrushTip.diameter(slider: 1, settings: huge) == BrushTip.largestDiameter, "a larger one kept to the widest drawn")
+    check(abs(BrushTip.diameter(slider: 0, settings: sized) - 530 * 2.26073 * 0.01) < 0.01, "and at the slider's foot, 1%")
+    check(BrushTip.startingSliders(sized).size == Float(0.290199) && BrushTip.startingSliders(sized).opacity == 1,
+          "the sliders start where Procreate left them")
+    var faint = sized
+    faint["paintOpacity"] = .number(0); faint["minOpacity"] = .number(0.2); faint["maxOpacity"] = .number(0.8)
+    check(BrushTip.startingSliders(faint).opacity == 1, "an opacity left at none starts full")
+    check(abs(BrushTip.opacityLoad(slider: 0, settings: faint) - 0.25) < 1e-6
+          && abs(BrushTip.opacityLoad(slider: 1, settings: faint) - 1) < 1e-6,
+          "Opacity: from minOpacity to maxOpacity, as a share of the most")
     check(tip.azimuth && tip.shapeInvert && !tip.grainInvert, "its flags")
     check(abs(tip.grainMovement - 0.24) < 1e-6 && abs(tip.grainDepth - 0.966519) < 1e-6,
           "its grain: mostly rolling (Movement 76%), so dragged a little")
@@ -133,7 +153,7 @@ do {
     check(!tip.hasShape && !tip.hasGrain, "no images in the file: the round tip and the stand-in")
     let odd = BrushTip(id: "B", settings: ["plotSpacing": .number(-3), "shapeRoundness": .number(9),
                                             "grainDepth": .number(.nan)], hasShape: true, hasGrain: true)
-    check(odd.spacing == 0.01 && odd.roundness == 1 && odd.grainDepth == 0 && odd.name == "Brush",
+    check(odd.spacing == 0.003 && odd.roundness == 1 && odd.grainDepth == 0 && odd.name == "Brush",
           "settings out of range are brought in")
 
     func sample(_ x: Float, _ t: Double) -> StylusSample {

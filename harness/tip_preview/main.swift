@@ -2,7 +2,7 @@
 // Metal-capable Mac: one PNG a brush, Procreate's own preview of it over
 // the app's stroke at about the same size and path, to set side by side.
 //
-//   [TIP_STROKE=points.json] [TIP_LEAN=1] [TIP_SIZE=1]
+//   [TIP_STROKE=points.json] [TIP_LEAN=1] [TIP_SIZE=1] [TIP_GLAZE=1] [TIP_DRAG=k]
 //   tip_preview <default.metallib> <Procreate's images> <out folder> a.brush ...
 //
 // The images are only read; the brushes are kept in a folder of their own
@@ -99,25 +99,30 @@ func stroke(_ tip: BrushTip, radius: Float, lean: Float?) {
 for file in args.dropFirst(4) {
     for tip in (try? store.import(URL(fileURLWithPath: file))) ?? [] {
         let e = store.entry(tip.id)!
-        // The preview's tip: about 530 px across at previewSize 1. No one
-        // rule fits every brush (Meander's is 58 px, a third of this, as
-        // its maxSize is small; Cressy's, at maxSize 9.8, is near this).
-        // TIP_SIZE: a share of it, to fit by eye.
+        // The preview's tip: Procreate's Size slider at previewSize
+        // (BrushTip.diameter). No one rule fits every preview (Meander's
+        // is 61 px, this 71; Platypus's is between this and 530 x
+        // previewSize). TIP_SIZE: a share of it, to fit by eye.
         let scale = Float(ProcessInfo.processInfo.environment["TIP_SIZE"] ?? "") ?? 1
-        let size = Float(e.settings["previewSize"]?.number ?? 0.3) * 530 * scale
+        let size = BrushTip.diameter(slider: Float(e.settings["previewSize"]?.number ?? 0.3), settings: e.settings) * scale
         _ = canvas()
         renderer.clear()
         _ = canvas()
         clock += 5
         let t0 = CACurrentMediaTime()
-        // Procreate leans the Pencil for its preview (previewTiltEnabled),
-        // previewTiltAngleOffset round from the canvas's x, clockwise as
-        // the canvas is drawn (Platypus's bar lies so). TIP_LEAN=1: the
-        // other way.
+        // Procreate leans the Pencil for its preview (previewTiltEnabled):
+        // previewTiltAngleOffset round from the canvas's up, anticlockwise
+        // as the canvas is drawn (Platypus's bar lies so, about 57° from
+        // the stroke). TIP_LEAN=1: the other way.
         let sign: Float = ProcessInfo.processInfo.environment["TIP_LEAN"] == "1" ? 1 : -1
         let lean = e.settings["previewTiltEnabled"] == .flag(true)
-            ? sign * Float(e.settings["previewTiltAngleOffset"]?.number ?? 0) : nil
-        stroke(tip, radius: max(size / 2, 2), lean: lean)
+            ? sign * Float(e.settings["previewTiltAngleOffset"]?.number ?? 0) - .pi / 2 : nil
+        // TIP_GLAZE=1: the rendering modes' glaze read the other way.
+        var drawn = tip
+        if ProcessInfo.processInfo.environment["TIP_GLAZE"] == "1" { drawn.maxTransfer.toggle() }
+        // TIP_DRAG: a Moving grain dragged that share as far.
+        if let k = ProcessInfo.processInfo.environment["TIP_DRAG"].flatMap(Float.init) { drawn.grainMovement *= k }
+        stroke(drawn, radius: max(size / 2, 2), lean: lean)
         let image = canvas()
         let ms = (CACurrentMediaTime() - t0) * 1000
         let c = CGContext(data: nil, width: width, height: height * 2 + 8, bitsPerComponent: 8, bytesPerRow: 0,

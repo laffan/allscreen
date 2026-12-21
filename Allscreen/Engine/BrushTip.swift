@@ -9,8 +9,11 @@
 // its own (as the file holds them); what each does is read from the
 // Procreate Handbook's description of the Brush Studio where it says,
 // and otherwise inferred:
-//   plotSpacing      Spacing, stored squared (a brush at 5% stores 0.0025),
-//                    as other readers of the format take it
+//   plotSpacing      Spacing: dabs plotSpacing^(2/3) of the tip's width
+//                    apart. Measured, not read: Meander's dashes (0.44 ->
+//                    0.61 of its tip) and the faint ripple in Platypus's
+//                    own preview (0.0017 -> about 1.5%); Procreate's
+//                    strokes show no dab rhythm at small spacings
 //   shapeRotation    Rotation, -1 (against the stroke) .. 1 (Follow Stroke)
 //   shapeAngle       the shape's own turn, radians
 //   shapeAzimuth     Azimuth: the shape follows the Pencil's lean instead
@@ -57,8 +60,12 @@
 // preview (QuickLook/Thumbnail.png, 264 ppi) matched against its grain
 // image at every size (docs/imported-brushes.md has the numbers). In both
 // images white is the paint; shapeInverted and textureInverted turn that.
-// The brush's size and its size range (paintSize, minSize, maxSize) are
-// not used: the tip comes in the app's six sizes, as every tool does.
+// The brush's size and opacity come from sliders as Procreate's
+// (BrushTip.diameter, BrushTip.opacityLoad): Size runs from minSize to
+// maxSize, 530 reference pixels across at a size of 1 (Procreate's
+// previews, and Platypus's strokes on an iPad at its paintSize, fit it);
+// Opacity from minOpacity to maxOpacity. paintSize and paintOpacity, the
+// sliders as last left in Procreate, are where they start.
 
 import Foundation
 
@@ -208,7 +215,7 @@ public struct BrushTip: Codable, Equatable {
         let scale = max(num("textureScale", 1), 0)
         let root2 = Float(2).squareRoot()
         self.init(id: id, name: name,
-                  spacing: plot.squareRoot(),
+                  spacing: powf(plot, 2.0 / 3.0),
                   sizePressure: num("dynamicsPressureSize", 0),
                   opacity: opacity,
                   opacityPressure: num("dynamicsPressureOpacity", 0),
@@ -247,6 +254,40 @@ public struct BrushTip: Codable, Equatable {
         return path
     }
 
+    // MARK: - Procreate's sliders
+
+    /// Reference pixels across at a Size of 1 (Procreate's sizes run from
+    /// minSize to maxSize on that scale).
+    public static let sizeBase: Float = 530
+    /// The widest tip drawn, reference pixels.
+    public static let largestDiameter: Float = 1600
+
+    /// Where a brush's Size and Opacity sliders start: as last left in
+    /// Procreate (an opacity of none, which would draw nothing, is full).
+    public static func startingSliders(_ settings: [String: BrushSetting]) -> (size: Float, opacity: Float) {
+        let size = Float(settings["paintSize"]?.number ?? 0.3)
+        let opacity = Float(settings["paintOpacity"]?.number ?? 1)
+        return (min(max(size.isFinite ? size : 0.3, 0.01), 1), opacity > 0.005 && opacity.isFinite ? min(opacity, 1) : 1)
+    }
+
+    /// The tip's width (reference pixels) at Size `slider` (0...1): from
+    /// the brush's minSize to its maxSize, as Procreate's slider runs.
+    public static func diameter(slider: Float, settings: [String: BrushSetting]) -> Float {
+        let lo = max(Float(settings["minSize"]?.number ?? 0), 0)
+        let hi = max(Float(settings["maxSize"]?.number ?? 1), lo)
+        let s = min(max(slider.isFinite ? slider : 0.3, 0.01), 1)
+        return min(max(sizeBase * (lo + (hi - lo) * s), 1), largestDiameter)
+    }
+
+    /// The tool's load (the share of `opacity`, maxOpacity, it draws at) at
+    /// Opacity `slider` (0...1): from minOpacity to maxOpacity.
+    public static func opacityLoad(slider: Float, settings: [String: BrushSetting]) -> Float {
+        let hi = min(max(Float(settings["maxOpacity"]?.number ?? 1), 0), 1)
+        let lo = min(max(Float(settings["minOpacity"]?.number ?? 0), 0), hi)
+        let s = min(max(slider.isFinite ? slider : 1, 0), 1)
+        return hi > 0 ? (lo + (hi - lo) * s) / hi : 0
+    }
+
     /// The tip's width (reference pixels) that a grain set to follow it is
     /// at its own size for.
     public static let grainFollowSize: Float = 264
@@ -261,7 +302,7 @@ public struct BrushTip: Codable, Equatable {
 
     private mutating func clamp() {
         func c(_ v: Float, _ lo: Float, _ hi: Float) -> Float { v.isFinite ? min(max(v, lo), hi) : lo }
-        spacing = c(spacing, 0.01, 2)
+        spacing = c(spacing, 0.003, 2)
         sizePressure = c(sizePressure, 0, 1)
         opacity = c(opacity, 0, 1)
         opacityPressure = c(opacityPressure, 0, 1)

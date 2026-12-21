@@ -2724,7 +2724,12 @@ SPL_INLINE TipFrame tipFrame(CarnetDab d, CarnetToolParams T, CarnetTipParams P)
     float2 dir = f2(dot(d.dir, tx), dot(d.dir, ty));
     float2 azimuth = f2(dot(d.azimuth, tx), dot(d.azimuth, ty));
     float heading = atan2(dir.y, dir.x);
-    float lean = length(azimuth) > 1e-3f ? atan2(azimuth.y, azimuth.x) : heading;
+    // Azimuth: the shape turns with the Pencil's lean a quarter turn on
+    // from the stroke's frame, as Procreate lays it (the same hand gives a
+    // flat tip across both down and sideways strokes there, as the user's
+    // strokes in both apps showed; a tip that follows the stroke lies along
+    // it, as Meander's dashes do in its preview).
+    float lean = length(azimuth) > 1e-3f ? atan2(azimuth.y, azimuth.x) + 1.5707963f : heading;
     float a = P.angle + (P.azimuth > 0.5f ? lean : clamp(P.rotation, -1.0f, 1.0f) * heading)
             + saturate(P.scatter) * 3.14159265f * (2.0f * h01(h) - 1.0f);
     f.ax = tx * cos(a) + ty * sin(a);
@@ -2783,9 +2788,14 @@ SPL_INLINE float tipShapeLevel(TipFrame f, CarnetTipParams P)
     return max(log2(across / max(2.0f * f.r, 1.0f)), 0.0f);
 }
 
+// A Moving grain is sampled at full size, as Procreate does: averaged
+// down, a fine grain turns flat grey, and blends such as Linear Burn,
+// which only let its light through, then take nearly all of it (the
+// close dabs smooth what it picks at). A Texturized grain, sampled once
+// where each pixel lies, is averaged down.
 SPL_INLINE float tipGrainLevel(CarnetTipParams P)
 {
-    return max(-log2(max(P.grainScale, 0.01f)), 0.0f);
+    return P.texturized > 0.5f ? max(-log2(max(P.grainScale, 0.01f)), 0.0f) : 0.0f;
 }
 
 // The stand-in grain (no image): paper-scale specks, about half light and

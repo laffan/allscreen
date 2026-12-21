@@ -401,23 +401,32 @@ void largeImages()
         if (std::abs(y - 40) > 6) rim = std::max(rim, density(e, 100, y));
     check(rim == 0.0f, "and leaves no outline of its square");
 
-    // Single-pixel checks drawn at a quarter size average to their mean:
-    // an even tone, not the moire of picking one pixel in four.
-    Engine g;
-    setup(g, 200, 80, 18);
-    g.tipGrain = checker(512, 1);
-    g.tipParams.hasGrain = 1;
-    g.tipParams.grainDepth = 1;
-    g.tipParams.grainSize = f2(512, 512);
-    g.tipParams.grainScale = 0.23f;
-    g.tip(tap(f2(100, 40)));
-    float lo = 1e9f, hi = 0;
-    for (int y = 34; y < 46; ++y)
-        for (int x = 92; x < 108; ++x) { lo = std::min(lo, density(g, x, y)); hi = std::max(hi, density(g, x, y)); }
-    float half = inkAt(g, 0.5f);
-    std::printf("     fine grain drawn small: %.3f to %.3f, half cover %.3f\n", lo, hi, half);
-    check(hi - lo < 0.1f * half && std::abs(0.5f * (lo + hi) - half) < 0.1f * half,
-          "a fine grain drawn small is an even tone");
+    // Single-pixel checks drawn at a quarter size. A Texturized grain,
+    // sampled once where each pixel lies, averages to its mean: an even
+    // tone, not the moire of picking one pixel in four. A Moving grain is
+    // sampled at full size, as Procreate does, and keeps its contrast.
+    for (int moving = 0; moving < 2; ++moving) {
+        Engine g;
+        setup(g, 200, 80, 18);
+        g.tipGrain = checker(512, 1);
+        g.tipParams.hasGrain = 1;
+        g.tipParams.grainDepth = 1;
+        g.tipParams.texturized = moving ? 0.0f : 1.0f;
+        g.tipParams.grainSize = f2(512, 512);
+        g.tipParams.grainScale = 0.23f;
+        g.tip(tap(f2(100, 40)));
+        float lo = 1e9f, hi = 0;
+        for (int y = 34; y < 46; ++y)
+            for (int x = 92; x < 108; ++x) { lo = std::min(lo, density(g, x, y)); hi = std::max(hi, density(g, x, y)); }
+        float half = inkAt(g, 0.5f);
+        std::printf("     fine grain drawn small (%s): %.3f to %.3f, half cover %.3f\n",
+                    moving ? "moving" : "texturized", lo, hi, half);
+        if (moving)
+            check(hi - lo > 0.5f * half, "a fine Moving grain drawn small keeps its contrast");
+        else
+            check(hi - lo < 0.1f * half && std::abs(0.5f * (lo + hi) - half) < 0.1f * half,
+                  "a fine Texturized grain drawn small is an even tone");
+    }
 }
 
 // Procreate's own arithmetic, as its shaders have it.

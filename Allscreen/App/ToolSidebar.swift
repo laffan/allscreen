@@ -203,9 +203,10 @@ final class ScrubControl: UIControl {
 /// settings saved with other sizes take the nearest.
 enum BrushSize {
     /// Each size's width (px across) for a tool: the brushes 20 to 150,
-    /// the pencil 4 to 25, an imported brush 8 to 150 (some are pens, some
-    /// are broad), the marker 8 to 60 (a fine poster marker's 1.5 mm
-    /// to a broad one's 10 mm), each step about half again the last.
+    /// the pencil 4 to 25, the marker 8 to 60 (a fine poster marker's
+    /// 1.5 mm to a broad one's 10 mm), each step about half again the
+    /// last. (An imported brush has Procreate's Size slider instead,
+    /// BrushTip.diameter; its list is only where it starts with none.)
     static func diameters(_ kind: ToolKind) -> [Float] {
         switch kind {
         case .pencil: return [4, 6, 8, 12, 17, 25]

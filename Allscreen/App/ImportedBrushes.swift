@@ -60,6 +60,12 @@ final class ImportedBrushes: @unchecked Sendable {
         /// Its images' file names in its folder, nil for none.
         var shape: String?
         var grain: String?
+        /// Its Size and Opacity sliders (0...1, as Procreate's) as last set
+        /// here; nil: where the file left them (BrushTip.startingSliders).
+        var size: Float?
+        var opacity: Float?
+        var sizeSlider: Float { size ?? BrushTip.startingSliders(settings).size }
+        var opacitySlider: Float { opacity ?? BrushTip.startingSliders(settings).opacity }
         /// It names an image of Procreate's that has not been found.
         var lacksShape: Bool { shape == nil && BrushTip.named("bundledShapePath", in: settings) != nil }
         var lacksGrain: Bool { grain == nil && BrushTip.named("bundledGrainPath", in: settings) != nil }
@@ -104,6 +110,17 @@ final class ImportedBrushes: @unchecked Sendable {
             try? fm.removeItem(at: place(id))
         }
         changed([id])
+    }
+
+    /// Keeps a brush's Size and Opacity sliders (nil: as they were).
+    func setSliders(_ id: String, size: Float? = nil, opacity: Float? = nil) {
+        locked {
+            guard var e = entries[id] else { return }
+            if let v = size { e.size = min(max(v, 0.01), 1) }
+            if let v = opacity { e.opacity = min(max(v, 0), 1) }
+            entries[id] = e
+            try? save(e)
+        }
     }
 
     func rename(_ id: String, to name: String) {
