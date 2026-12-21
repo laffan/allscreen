@@ -23,7 +23,7 @@ import Metal
 import UIKit
 import UniformTypeIdentifiers
 
-final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegate {
+final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegate, UIGestureRecognizerDelegate {
     /// The brushes imported (their ids, in order), once the sheet is gone.
     var onImported: (([String]) -> Void)?
 
@@ -70,6 +70,8 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
     private let sizeSlider = VerticalSlider(title: "Size")
     private let opacitySlider = VerticalSlider(title: "Opacity")
     private let clearButton = UIButton(configuration: .plain())
+    /// One for the paper and each slider (claimTouches).
+    private var touchClaims: [UIGestureRecognizer] = []
     // The foot.
     private let status = UILabel()
     private let cancelButton = UIButton(configuration: .gray())
@@ -243,6 +245,8 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
             pv.frame = paperFrame.bounds
             pv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             paperFrame.addSubview(pv)
+            pv.keepsTouches = true
+            claimTouches(of: pv)
             paper = pv
             renderer = r
         }
@@ -259,6 +263,7 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
         sizeSlider.accessibilityHint = "Slide up for a larger brush, down for a smaller one, as in Procreate."
         opacitySlider.accessibilityHint = "Slide up for more opaque paint, down for less."
         for s in [sizeSlider, opacitySlider] {
+            claimTouches(of: s)
             s.addTarget(self, action: #selector(slid), for: .valueChanged)
             s.addTarget(self, action: #selector(slidingEnded), for: .editingDidEnd)
             s.translatesAutoresizingMaskIntoConstraints = false
@@ -582,6 +587,39 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
     private func clearPaper() {
         renderer?.clear()
         paperEmpty = true
+    }
+
+    /// Keeps the sheet from taking `v`'s touches. A form sheet has a pull-down
+    /// pan on a view that holds the sheet's, which took a stroke on the paper
+    /// (or a slider's drag) as soon as it moved, and dragged the sheet; the
+    /// sheet can't be dismissed (isModalInPresentation) but still follows the
+    /// drag. This recognizer begins at touch down (a long press of no length)
+    /// and makes every recognizer above `v` wait for it to fail, so they fail
+    /// once it begins. It leaves `v` its touches (cancelsTouchesInView off).
+    /// The paper and the sliders also refuse those recognizers outright
+    /// (gestureRecognizerShouldBegin), as a UISlider keeps a scroll view's pan
+    /// off its thumb.
+    private func claimTouches(of v: UIView) {
+        let g = UILongPressGestureRecognizer(target: nil, action: nil)
+        g.minimumPressDuration = 0
+        g.cancelsTouchesInView = false
+        g.delaysTouchesBegan = false
+        g.delaysTouchesEnded = false
+        g.delegate = self
+        v.addGestureRecognizer(g)
+        touchClaims.append(g)
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        guard touchClaims.contains(where: { $0 === g }), let v = g.view else { return false }
+        return v.isBelow(other)
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        // Not with the sheet's; with anything on the view itself.
+        guard touchClaims.contains(where: { $0 === g }), let v = g.view else { return false }
+        return !v.isBelow(other)
     }
 
     // MARK: - Libraries
@@ -1003,6 +1041,11 @@ final class VerticalSlider: UIControl {
     override func endTracking(_ t: UITouch?, with e: UIEvent?) { sendActions(for: .editingDidEnd) }
     override func cancelTracking(with e: UIEvent?) { sendActions(for: .editingDidEnd) }
 
+    /// A drag along the slider is the slider's, not the sheet's.
+    override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        isBelow(g) ? false : super.gestureRecognizerShouldBegin(g)
+    }
+
     override func accessibilityIncrement() {
         value += 0.05
         sendActions(for: .valueChanged)
@@ -1061,4 +1104,13 @@ final class BriefNote: UIView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+}
+
+extension UIView {
+    /// Whether `g` is on a view that holds this one, short of the window: a
+    /// sheet's pull-down pan, say, which should not take this view's touches.
+    func isBelow(_ g: UIGestureRecognizer) -> Bool {
+        guard let v = g.view, v !== self, !(v is UIWindow) else { return false }
+        return isDescendant(of: v)
+    }
 }
