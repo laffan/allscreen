@@ -11,9 +11,14 @@
 //   Brushes/<uuid>/grain.*         the grain image, if there is one
 //   Brushes/<uuid>/shape2.*, grain2.*  a dual brush's second brush's
 //   Brushes/<uuid>/thumbnail.png   Procreate's own picture of it
-//   Brushes/order.json             the menu's order
+//   Brushes/order.json             the sidebar's order
+//   Brushes/libraries.json         where each texture library came from
 //   ProcreateLibrary/<folder>/...  Procreate's images, as the user added
 //                                  them (Add Texture Library...)
+//
+// A brush is added first to the Import Brush sheet (`staged`), where it is
+// tried and given a picture (`art`, a TipArt); only those the sheet then
+// imports are among the sidebar's brushes (`all`), the rest are deleted.
 //
 // The app holds none of Procreate's images itself: they are its maker's.
 
@@ -68,6 +73,12 @@ final class ImportedBrushes: @unchecked Sendable {
         /// here; nil: where the file left them (BrushTip.startingSliders).
         var size: Float?
         var opacity: Float?
+        /// Added in the Import Brush sheet and not imported yet (nil: imported).
+        var staged: Bool?
+        /// Its picture in the sidebar: a TipArt's name (nil: none chosen;
+        /// brushes imported before there were pictures show the first).
+        var art: String?
+        var isStaged: Bool { staged == true }
         var sizeSlider: Float { size ?? BrushTip.startingSliders(settings).size }
         var opacitySlider: Float { opacity ?? BrushTip.startingSliders(settings).opacity }
         /// It names an image of Procreate's that has not been found.
@@ -126,8 +137,11 @@ final class ImportedBrushes: @unchecked Sendable {
 
     // MARK: - The brushes
 
-    /// In the menu's order.
-    func all() -> [BrushTip] { locked { order.compactMap { entries[$0]?.tip } } }
+    /// The imported brushes, in the sidebar's order.
+    func all() -> [BrushTip] { locked { order.compactMap { id in entries[id].flatMap { $0.isStaged ? nil : $0.tip } } } }
+    /// The brushes added in the Import Brush sheet and not imported yet,
+    /// in the order they were added.
+    func staged() -> [BrushTip] { locked { order.compactMap { id in entries[id].flatMap { $0.isStaged ? $0.tip : nil } } } }
     func tip(_ id: String) -> BrushTip? { locked { entries[id]?.tip } }
     func entry(_ id: String) -> Entry? { locked { entries[id] } }
 
@@ -158,6 +172,55 @@ final class ImportedBrushes: @unchecked Sendable {
         }
     }
 
+    /// Gives a brush its picture in the sidebar (a TipArt's name).
+    func setArt(_ id: String, _ art: String?) {
+        locked {
+            guard var e = entries[id] else { return }
+            e.art = art
+            entries[id] = e
+            try? save(e)
+        }
+        changed([])
+    }
+
+    /// The Import Brush sheet's Import: the staged brushes in `keep` are
+    /// imported, after those there are; the other staged brushes are
+    /// deleted. Returns the ids imported, in order.
+    @discardableResult
+    func importStaged(keeping keep: Set<String>) -> [String] {
+        var gone: [String] = []
+        let kept: [String] = locked {
+            var kept: [String] = []
+            for id in order {
+                guard var e = entries[id], e.isStaged else { continue }
+                if keep.contains(id) {
+                    e.staged = nil
+                    entries[id] = e
+                    try? save(e)
+                    kept.append(id)
+                } else {
+                    entries.removeValue(forKey: id)
+                    try? fm.removeItem(at: place(id))
+                    gone.append(id)
+                }
+            }
+            order.removeAll { entries[$0] == nil }
+            saveOrder()
+            return kept
+        }
+        changed(gone)
+        return kept
+    }
+
+    /// The imported brushes in this order (as the sidebar's list was put).
+    func setOrder(_ ids: [String]) {
+        locked {
+            let known = ids.filter { entries[$0] != nil }
+            order = known + order.filter { !known.contains($0) }
+            saveOrder()
+        }
+    }
+
     func rename(_ id: String, to name: String) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
@@ -172,16 +235,17 @@ final class ImportedBrushes: @unchecked Sendable {
     }
 
     /// Adds the brushes a .brush or .brushset file holds, after those there
-    /// are. A brush already here (the same settings and images) is not
-    /// added again; it is among those returned.
-    func `import`(_ url: URL, source: String? = nil) throws -> [BrushTip] {
+    /// are: `staged`, to the Import Brush sheet. A brush already here (the
+    /// same settings and images) is not added again; it is among those
+    /// returned (imported already, or staged: see `entry`).
+    func `import`(_ url: URL, source: String? = nil, staged: Bool = false) throws -> [BrushTip] {
         let data = try Self.reading(url) { try Data(contentsOf: $0, options: .mappedIfSafe) }
-        let tips = try self.import(data, source: source ?? url.lastPathComponent)
+        let tips = try self.import(data, source: source ?? url.lastPathComponent, staged: staged)
         changed(tips.map(\.id))
         return tips
     }
 
-    private func `import`(_ data: Data, source: String) throws -> [BrushTip] {
+    private func `import`(_ data: Data, source: String, staged: Bool) throws -> [BrushTip] {
         var list: UnsafeMutablePointer<brush_file>?
         let count = data.withUnsafeBytes { b in
             brush_read_all(b.bindMemory(to: UInt8.self).baseAddress, b.count, &list)
@@ -201,7 +265,7 @@ final class ImportedBrushes: @unchecked Sendable {
                              grain: bytes(b.second_grain, b.second_grain_len)) : nil
             tips.append(try add(settings: Self.settings(b.values, b.count), shape: bytes(b.shape, b.shape_len),
                                 grain: bytes(b.grain, b.grain_len), thumbnail: bytes(b.thumb, b.thumb_len),
-                                dual: b.dual != 0, second: second, source: source))
+                                dual: b.dual != 0, second: second, source: source, staged: staged))
         }
         return tips
     }
@@ -247,7 +311,7 @@ final class ImportedBrushes: @unchecked Sendable {
     }
 
     private func add(settings: [String: BrushSetting], shape: Data?, grain: Data?, thumbnail: Data?,
-                     dual: Bool, second: SecondData?, source: String) throws -> BrushTip {
+                     dual: Bool, second: SecondData?, source: String, staged: Bool) throws -> BrushTip {
         try locked {
             if var same = order.compactMap({ entries[$0] }).first(where: { e in
                 guard matches(e.settings, settings), shape == nil || own(e, e.shape) == shape,
@@ -278,6 +342,7 @@ final class ImportedBrushes: @unchecked Sendable {
             do {
                 var e = Entry(tip: BrushTip(id: id, settings: settings, hasShape: shape != nil, hasGrain: grain != nil),
                               settings: settings, source: source, dual: dual)
+                if staged { e.staged = true }
                 if let d = shape { try d.write(to: at.appendingPathComponent("shape.png")); e.shape = "shape.png" }
                 if let d = grain { try d.write(to: at.appendingPathComponent("grain.png")); e.grain = "grain.png" }
                 if let d = thumbnail { try d.write(to: at.appendingPathComponent("thumbnail.png")) }
@@ -363,14 +428,68 @@ final class ImportedBrushes: @unchecked Sendable {
     /// Whether the user has added Procreate's images.
     var hasLibrary: Bool { locked { !files().isEmpty } }
 
+    /// A texture library: a folder of images the user added.
+    struct Library: Equatable {
+        var name: String
+        var images: Int
+        /// Where it was copied from can be found again (Reconnect copies
+        /// it afresh without asking where it is).
+        var hasSource: Bool
+    }
+
+    /// The texture libraries added, by name.
+    func libraries() -> [Library] {
+        locked {
+            var counts: [String: Int] = [:]
+            for paths in files().values {
+                for path in paths {
+                    guard let top = path.split(separator: "/").first.map(String.init) else { continue }
+                    counts[top, default: 0] += 1
+                }
+            }
+            let folders = ((try? fm.contentsOfDirectory(atPath: library.path)) ?? []).filter { name in
+                var dir: ObjCBool = false
+                return !name.hasPrefix(".")
+                    && fm.fileExists(atPath: library.appendingPathComponent(name).path, isDirectory: &dir) && dir.boolValue
+            }
+            let known = sources()
+            return folders.sorted { $0.localizedStandardCompare($1) == .orderedAscending }.map {
+                Library(name: $0, images: counts[$0] ?? 0, hasSource: known[$0] != nil)
+            }
+        }
+    }
+
+    /// Takes a texture library away. Brushes keep the images they found
+    /// in it (each holds its own copies); those that lack one go on
+    /// lacking it.
+    func removeLibrary(_ name: String) {
+        guard !name.isEmpty, !name.contains("/"), name != "." && name != ".." else { return }
+        locked {
+            try? fm.removeItem(at: library.appendingPathComponent(name, isDirectory: true))
+            libraryFiles = nil
+            var known = sources()
+            known[name] = nil
+            saveSources(known)
+        }
+        changed([])
+    }
+
+    /// The folder `name` was copied from, if it can still be found.
+    func source(of name: String) -> URL? {
+        guard let data = locked({ sources()[name] }) else { return nil }
+        return Self.resolve(bookmark: data)
+    }
+
     /// Copies the images in `picked` (a folder the user chose) into the
-    /// library, in a folder of its name, then gives the brushes that named
-    /// them theirs. Returns how many images it took. Off the main thread:
-    /// Procreate's library is several hundred megabytes.
+    /// library, in a folder of its name (or `name`: a library connected
+    /// again), then gives the brushes that named them theirs. Returns how
+    /// many images it took. Off the main thread: Procreate's library is
+    /// several hundred megabytes.
     @discardableResult
-    func addLibrary(_ picked: URL, progress: (Double) -> Void = { _ in }) throws -> Int {
+    func addLibrary(_ picked: URL, as name: String? = nil, progress: (Double) -> Void = { _ in }) throws -> Int {
         let access = picked.startAccessingSecurityScopedResource()
         defer { if access { picked.stopAccessingSecurityScopedResource() } }
+        let name = name ?? picked.lastPathComponent
         let root = picked.standardizedFileURL.path
         let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey]
         var found: [(url: URL, path: String, size: Int64)] = []
@@ -390,11 +509,10 @@ final class ImportedBrushes: @unchecked Sendable {
         values.isExcludedFromBackup = true
         try? kept.setResourceValues(values)
         let total = found.reduce(Int64(0)) { $0 + $1.size }
-        if let free = try? library.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-            .volumeAvailableCapacityForImportantUsage, free > 0, free < total + (200 << 20) {
+        if let free = Self.freeSpace(at: library), free > 0, free < total + (200 << 20) {
             throw Failure.noRoom(needed: total + (200 << 20))
         }
-        let into = library.appendingPathComponent(picked.lastPathComponent, isDirectory: true)
+        let into = library.appendingPathComponent(name, isDirectory: true)
         var done: Int64 = 0
         for f in found {
             try autoreleasepool {
@@ -410,9 +528,56 @@ final class ImportedBrushes: @unchecked Sendable {
             done += f.size
             progress(total > 0 ? Double(done) / Double(total) : 1)
         }
+        if let mark = Self.bookmark(picked) {
+            locked {
+                var known = sources()
+                known[name] = mark
+                saveSources(known)
+            }
+        }
         findAllImages()
+        changed([])
         return found.count
     }
+
+    // Where each library came from, as bookmarks (by its name).
+    private var sourcesFile: URL { folder.appendingPathComponent("libraries.json") }
+
+    private func sources() -> [String: Data] {
+        (try? Data(contentsOf: sourcesFile)).flatMap { try? JSONDecoder().decode([String: Data].self, from: $0) } ?? [:]
+    }
+
+    private func saveSources(_ s: [String: Data]) {
+        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? JSONEncoder().encode(s).write(to: sourcesFile, options: .atomic)
+    }
+
+    #if os(Linux)
+    // The harness's type-check: Linux's Foundation keeps no bookmarks and
+    // tells no free space for important use.
+    private static func bookmark(_ url: URL) -> Data? { nil }
+    private static func resolve(bookmark: Data) -> URL? { nil }
+    private static func freeSpace(at url: URL) -> Int64? { nil }
+    #else
+    /// The room there is for what the user asked to keep.
+    private static func freeSpace(at url: URL) -> Int64? {
+        try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            .volumeAvailableCapacityForImportantUsage
+    }
+
+    /// A folder the user chose, kept so it can be opened again later (the
+    /// document picker's folders can be, while they are where they were).
+    private static func bookmark(_ url: URL) -> Data? {
+        try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+    }
+
+    private static func resolve(bookmark: Data) -> URL? {
+        var stale = false
+        guard let url = try? URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil,
+                                 bookmarkDataIsStale: &stale) else { return nil }
+        return url
+    }
+    #endif
 
     /// Looks again for the images brushes name and lack.
     func findAllImages() {

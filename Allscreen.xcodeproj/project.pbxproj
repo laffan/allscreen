@@ -12,7 +12,7 @@
 		4E551943381EE753AFD9A99A /* CanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 624329FAC2E21455963B6E81 /* CanvasView.swift */; };
 		7E1A2B3C4D5E6F708192A3B4 /* ToolSidebar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D5FC1A23E806F9B1C3D4E66 /* ToolSidebar.swift */; };
 		72F241DAAF5938DA5588EED6 /* ImportedBrushes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DCB657200A564B9C643BE30 /* ImportedBrushes.swift */; };
-		72340B6F66B0E99B0F5DD66A /* ImportedPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 462C99EF4A4AAADECE84C10E /* ImportedPanel.swift */; };
+		72340B6F66B0E99B0F5DD66A /* ImportBrushSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 462C99EF4A4AAADECE84C10E /* ImportBrushSheet.swift */; };
 		439B288BF2D7AD22A4C56BC6 /* Palettes.swift in Sources */ = {isa = PBXBuildFile; fileRef = C27539E5890BCA659235A438 /* Palettes.swift */; };
 		B192BDC6250063016967D619 /* Stampbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = B472E1DDC9243C2FF819D827 /* Stampbox.swift */; };
 		C6E9823569AA2C7AE58B544D /* Guides.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBB7DEB650DD45523E9939D1 /* Guides.swift */; };
@@ -53,7 +53,7 @@
 		624329FAC2E21455963B6E81 /* CanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CanvasView.swift"; sourceTree = "<group>"; };
 		6D5FC1A23E806F9B1C3D4E66 /* ToolSidebar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ToolSidebar.swift"; sourceTree = "<group>"; };
 		0DCB657200A564B9C643BE30 /* ImportedBrushes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ImportedBrushes.swift"; sourceTree = "<group>"; };
-		462C99EF4A4AAADECE84C10E /* ImportedPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ImportedPanel.swift"; sourceTree = "<group>"; };
+		462C99EF4A4AAADECE84C10E /* ImportBrushSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ImportBrushSheet.swift"; sourceTree = "<group>"; };
 		C27539E5890BCA659235A438 /* Palettes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Palettes.swift"; sourceTree = "<group>"; };
 		B472E1DDC9243C2FF819D827 /* Stampbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Stampbox.swift"; sourceTree = "<group>"; };
 		EBB7DEB650DD45523E9939D1 /* Guides.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Guides.swift"; sourceTree = "<group>"; };
@@ -144,7 +144,7 @@
 				624329FAC2E21455963B6E81 /* CanvasView.swift */,
 				6D5FC1A23E806F9B1C3D4E66 /* ToolSidebar.swift */,
 				0DCB657200A564B9C643BE30 /* ImportedBrushes.swift */,
-				462C99EF4A4AAADECE84C10E /* ImportedPanel.swift */,
+				462C99EF4A4AAADECE84C10E /* ImportBrushSheet.swift */,
 				C27539E5890BCA659235A438 /* Palettes.swift */,
 				B472E1DDC9243C2FF819D827 /* Stampbox.swift */,
 				EBB7DEB650DD45523E9939D1 /* Guides.swift */,
@@ -275,7 +275,7 @@
 				4E551943381EE753AFD9A99A /* CanvasView.swift in Sources */,
 				7E1A2B3C4D5E6F708192A3B4 /* ToolSidebar.swift in Sources */,
 				72F241DAAF5938DA5588EED6 /* ImportedBrushes.swift in Sources */,
-				72340B6F66B0E99B0F5DD66A /* ImportedPanel.swift in Sources */,
+				72340B6F66B0E99B0F5DD66A /* ImportBrushSheet.swift in Sources */,
 				439B288BF2D7AD22A4C56BC6 /* Palettes.swift in Sources */,
 				B192BDC6250063016967D619 /* Stampbox.swift in Sources */,
 				C6E9823569AA2C7AE58B544D /* Guides.swift in Sources */,

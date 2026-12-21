@@ -112,6 +112,39 @@ check(updated.id == old.id && loaded?.tip.name == "Custom" && loaded?.sizeSlider
 check(loaded?.tip.dynamics?.overall.value(0.25) == 0.5 && loaded?.tip.second?.dynamics?.sizeInput(0.25) == 0.5,
       "both tips gain pressure curves")
 
+// The Import Brush sheet: brushes wait there (staged), out of the
+// sidebar's, until Import keeps the checked ones, each with its picture,
+// and deletes the rest; Cancel deletes them all.
+let sheetFolder = work.appendingPathComponent("Sheet", isDirectory: true)
+let sheet = ImportedBrushes(folder: sheetFolder, library: kept)
+let waiting = try sheet.import(samples.appendingPathComponent("sample.brushset"), staged: true)
+check(waiting.count >= 2 && sheet.all().isEmpty && sheet.staged().map(\.id) == waiting.map(\.id),
+      "added to the sheet, not imported")
+sheet.setArt(waiting[0].id, "quill")
+let took = sheet.importStaged(keeping: [waiting[0].id])
+check(took == [waiting[0].id] && sheet.all().map(\.id) == took && sheet.staged().isEmpty, "Import keeps the checked")
+check(waiting.dropFirst().allSatisfy { sheet.entry($0.id) == nil
+        && !fm.fileExists(atPath: sheetFolder.appendingPathComponent($0.id).path) }, "and deletes the rest")
+let reopened = ImportedBrushes(folder: sheetFolder, library: kept)
+check(reopened.entry(took[0])?.art == "quill" && reopened.entry(took[0])?.isStaged == false
+      && reopened.all().map(\.id) == took, "imported with its picture, there when opened again")
+let twice = try reopened.import(samples.appendingPathComponent("sample.brushset"), staged: true)
+check(twice.contains { $0.id == took[0] } && reopened.staged().count == waiting.count - 1,
+      "one imported already is not added to the sheet again")
+reopened.importStaged(keeping: [])
+check(reopened.staged().isEmpty && reopened.all().map(\.id) == took, "Cancel deletes the sheet's brushes")
+let later = try reopened.import(samples.appendingPathComponent("sample.brush"))
+reopened.setOrder([later[0].id, took[0]])
+check(ImportedBrushes(folder: sheetFolder, library: kept).all().map(\.id) == [later[0].id, took[0]],
+      "put in order, and kept so")
+
+// The texture libraries: listed, and removed (brushes keep what they found).
+check(store.libraries().map(\.name) == ["Mine"] && store.libraries().first?.images == 5, "a library listed, its images counted")
+store.removeLibrary("Mine")
+check(store.libraries().isEmpty && !store.hasLibrary && store.resolve("Platypus_Shape.png") == nil, "removed")
+check(naming.allSatisfy { store.entry($0.id).map { !$0.lacksShape && !$0.lacksGrain } ?? true },
+      "brushes keep the images they found in it")
+
 // Your own, with the real library (read where it is, never copied here).
 if let real = ProcessInfo.processInfo.environment["LIBRARY"], !real.isEmpty, args.count > 2 {
     let own = ImportedBrushes(folder: work.appendingPathComponent("Own"), library: URL(fileURLWithPath: real, isDirectory: true))

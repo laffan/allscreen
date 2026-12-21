@@ -14,9 +14,13 @@ bundledShapePath = "Procreate_Library/Platypus_Shape.png"
 bundledGrainPath = "Procreate_Library/Sandpiper_Grain.png"
 ```
 
-**Add Texture Library…** copies a folder of those images that the user has
-into `Application Support/ProcreateLibrary/`, left out of backups. Brushes
-imported before it find their images then. `.gitignore` ignores
+**Add Texture Library** (in the Import Brush sheet) copies a folder of those
+images that the user has into `Application Support/ProcreateLibrary/<its
+name>/`, left out of backups, and keeps a bookmark of the folder in
+`Brushes/libraries.json` so **Reconnect** can copy it afresh without asking
+where it is. Brushes added before it find their images then; **Remove**
+deletes the copy, and brushes keep the images they found (each holds its
+own). `.gitignore` ignores
 `ProcreateLibrary/` and `Procreate_Library/`; for the harness, give a path
 outside the repository (`LIBRARY=`).
 
@@ -35,14 +39,20 @@ How a name finds its file (`ImportedBrushes.resolve`):
 | Zip and bplist reader | `Allscreen/Engine/BrushCodec.c` |
 | Settings to the engine's terms | `Allscreen/Engine/BrushTip.swift` |
 | The library of brushes and images | `Allscreen/App/ImportedBrushes.swift` |
-| The sidebar's menu | `Allscreen/App/ImportedPanel.swift` |
+| The Import Brush sheet (add, try, give a tip, import) | `Allscreen/App/ImportBrushSheet.swift` |
+| The imported brushes in the sidebar | `CanvasViewController` (`rebuildImportedButtons`) |
+| The tips' pictures (`TipArt`) | `Allscreen/App/ToolSidebar.swift`, `art/extract_tips.py` |
 | How a dab is drawn (`tipFrame` .. `tipLay`) | `Allscreen/Shaders/CarnetCore.h` |
 | `k_tip`; `k_invert` for the inverted brush | `Allscreen/Shaders/Kernels.metal` |
 | The stroke's amount (`TEX_TIP_AMOUNT`), its serial | `Allscreen/Engine/Renderer.swift` |
 | The brush in stroke files (version 19) | `Allscreen/Engine/StrokeDocument.swift` |
 
 A brush is a folder in `Application Support/Brushes/`: `brush.json` (the tip
-and every setting the file held), `thumbnail.png`, and the images. The tip is
+and every setting the file held, its sliders, its picture `art` and, while it
+waits in the Import Brush sheet, `staged`), `thumbnail.png`, and the images.
+A staged brush is drawn as an imported one is (the sheet's paper uses the same
+engine) but is not among the sidebar's; Import clears `staged` on the checked
+ones and deletes the rest. The tip is
 worked out again from the settings at each launch, so a better reading of them
 reaches brushes already imported. A drawing keeps the tip's numbers with each
 stroke and refers to the images by the brush's id.

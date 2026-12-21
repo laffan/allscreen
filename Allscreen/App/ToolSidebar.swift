@@ -1345,6 +1345,46 @@ enum ToolArt {
     }
 }
 
+/// The pictures an imported brush can be given in the Import Brush sheet
+/// (Allscreen/Assets.xcassets/Tips, cut from the sheets in art/sheets/tips by
+/// art/extract_tips.py): each at five sizes, smallest first, drawn as the
+/// tools' are (ToolArt.strip), the part that takes the color (the hairs,
+/// the felt, the point, the stick) in the brush's. The names are kept with
+/// the brushes (ImportedBrushes.Entry.art): never change one.
+enum TipArt: String, CaseIterable {
+    case round, calligraphy, fan, quill, steelpen, clickpen, ballpoint, marker, charcoal
+
+    /// What VoiceOver calls it.
+    var title: String {
+        switch self {
+        case .round: return "Round brush"
+        case .calligraphy: return "Calligraphy brush"
+        case .fan: return "Fan brush"
+        case .quill: return "Quill pen"
+        case .steelpen: return "Steel pen"
+        case .clickpen: return "Click pen"
+        case .ballpoint: return "Ballpoint"
+        case .marker: return "Marker"
+        case .charcoal: return "Charcoal"
+        }
+    }
+
+    static let sizes = 5
+
+    /// The size picture whose tip goes with a brush's Size slider (0...1).
+    static func index(slider: Float) -> Int {
+        min(max(Int((slider * Float(sizes)).rounded(.down)), 0), sizes - 1)
+    }
+
+    func name(size index: Int) -> String { "tip-\(rawValue)-\(min(max(index, 0), Self.sizes - 1))" }
+
+    /// A brush's picture: the one it was given; a brush imported before
+    /// there were pictures, the round brush.
+    static func of(_ e: ImportedBrushes.Entry?) -> TipArt {
+        e?.art.flatMap { TipArt(rawValue: $0) } ?? .round
+    }
+}
+
 /// The brushes used last, newest first: each row the tool's picture with
 /// its name and settings under it. Tapping a row picks it and closes.
 final class RecentBrushesViewController: UIViewController {
