@@ -235,21 +235,17 @@ constexpr sampler tipTiled(filter::linear, mip_filter::linear, address::repeat);
 
 // One dab at x (carnet::tipDab), the brush's images sampled (no image: the
 // round tip or the stand-in grain).
-static float tipDabValue(float2 x, CarnetDab d, constant CarnetUniforms& U, constant CarnetTipParams& P,
-                         texture2d<float, access::sample> shape, texture2d<float, access::sample> grain,
-                         thread carnet::TipFrame& f)
+static float tipDabValue(float2 x, carnet::TipFrame f, float shapeLevel, constant CarnetUniforms& U,
+                         constant CarnetTipParams& P, texture2d<float, access::sample> shape,
+                         texture2d<float, access::sample> grain)
 {
-    // Clamped to its edge, not to zero: an inverted shape's zero is paint.
     CarnetTipParams tp = P;
-    // Most of a tile is past any one dab: left before the tip's turn is
-    // worked out.
-    float2 rel = x - d.pos;
-    float reach = carnet::tipReach(U.tool, tp);
-    if (dot(rel, rel) > reach * reach) return 0.0f;
-    f = carnet::tipFrame(d, U.tool, tp);
     float3 l = carnet::tipLocal(x, f, tp);
     if (l.z <= 0.0f) return 0.0f;
-    float s = tp.hasShape > 0.5f ? shape.sample(tipInside, l.xy, level(carnet::tipShapeLevel(f, tp))).x : 1.0f;
+    float s = tp.hasShape > 0.5f ? shape.sample(tipInside, l.xy, level(shapeLevel)).x : 1.0f;
+    // tipDab rejects an empty shape before mixing in grain. Avoid the
+    // texture fetch as well, particularly for sparse, inverted stamps.
+    if (tp.hasShape > 0.5f && (tp.shapeInvert > 0.5f ? s >= 1.0f : s <= 0.0f)) return 0.0f;
     float g = tp.hasGrain > 0.5f && tp.texturized < 0.5f
         ? grain.sample(tipTiled, carnet::tipGrainUV(x, f, tp), level(carnet::tipGrainLevel(tp))).x : 0.5f;
     if ((tp.dynamics < 2.0f || tp.dualMode == CARNET_TIP_NORMAL) && tp.wetMix > 0.0f && tp.hasGrain > 0.5f && tp.texturized < 0.5f && tp.grainMovement > 0.0f) {
@@ -276,12 +272,25 @@ kernel void k_tip(constant CarnetUniforms& U                [[buffer(BUF_UNIFORM
                   uint2 tid [[thread_position_in_threadgroup]])
 {
     uint2 bin = bins[tg.x];
+    CarnetTipParams tp = P;
+    bool dual = tp.dualMode > 0.5f, second = dual && tp.secondPass > 0.5f;
+    // Every pixel in the tile sees the same stamp transforms. One lane
+    // per set bit prepares the angle, pressure response and mip level.
+    // Even the lanes outside a partial edge tile must reach the barrier.
+    threadgroup carnet::TipFrame frames[32];
+    threadgroup float levels[32];
+    uint lane = tid.y * CARNET_TILE_SIZE + tid.x;
+    if (lane < 32u && (bin.y & (1u << lane)) != 0u) {
+        CarnetTipParams brush = second ? P2 : P;
+        carnet::TipFrame frame = carnet::tipFrame(dabs[lane], U.tool, brush);
+        frames[lane] = frame;
+        levels[lane] = carnet::tipShapeLevel(frame, brush);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
     int2 p = tilePixel(bin.x, tid);
     if (!insideCanvas(p, U)) return;
     float2 x = carnet::toF2(p) + 0.5f;
     uint2 c = carnet::toU2(p);
-    CarnetTipParams tp = P;
-    bool dual = tp.dualMode > 0.5f, second = dual && tp.secondPass > 0.5f;
     // One serial guards both amounts. In a dual stroke the upper
     // half of the second texture holds pigment separately from coverage.
     uint packed = amount.read(c).x;
@@ -297,16 +306,23 @@ kernel void k_tip(constant CarnetUniforms& U                [[buffer(BUF_UNIFORM
     if (second) {
         CarnetTipParams tp2 = P2;
         for (uint mask = bin.y; mask != 0; mask &= mask - 1u) {
-            float a = tipDabValue(x, dabs[ctz(mask)], U, P2, shape2, grain2, f);
+            if (now >= 1.0f) break;
+            uint i = ctz(mask);
+            f = frames[i];
+            float a = tipDabValue(x, f, levels[i], U, P2, shape2, grain2);
             if (a > 0.0f) now = carnet::tipAmount(now, a, f.transfer, tp2);
         }
     } else {
         for (uint mask = bin.y; mask != 0; mask &= mask - 1u) {
-            float a = tipDabValue(x, dabs[ctz(mask)], U, P, shape, grain, f);
+            // A wet mask can still gain pigment at full coverage.
+            if (now >= 1.0f && !wetMask) break;
+            uint i = ctz(mask);
+            f = frames[i];
+            float a = tipDabValue(x, f, levels[i], U, P, shape, grain);
             if (a > 0.0f) {
                 float next = carnet::tipAmount(now, a, f.transfer, tp);
                 if (wetMask && next > 0.0f) {
-                    float pigment = saturate(dabs[ctz(mask)].ds);
+                    float pigment = saturate(dabs[i].ds);
                     float share = saturate(a * f.transfer / next);
                     strength = mix(strength, pigment, share);
                 }
@@ -389,7 +405,9 @@ kernel void k_invert(constant CarnetUniforms& U                [[buffer(BUF_UNIF
         carnet::TipFrame f;
         for (uint mask = bin.y; mask != 0; mask &= mask - 1u) {
             CarnetDab d = dabs[ctz(mask)];
-            keep *= carnet::tipEraseKeep(tipDabValue(x, d, U, P, shape, grain, f) * saturate(P.opacity), d, f);
+            f = carnet::tipFrame(d, U.tool, P);
+            float a = tipDabValue(x, f, carnet::tipShapeLevel(f, P), U, P, shape, grain);
+            keep *= carnet::tipEraseKeep(a * saturate(P.opacity), d, f);
         }
     } else {
         for (uint mask = bin.y; mask != 0; mask &= mask - 1u) {

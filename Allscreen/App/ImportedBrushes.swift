@@ -11,6 +11,7 @@
 //   Brushes/<uuid>/grain.*         the grain image, if there is one
 //   Brushes/<uuid>/shape2.*, grain2.*  a dual brush's second brush's
 //   Brushes/<uuid>/thumbnail.png   Procreate's own picture of it
+//   Brushes/<uuid>.brushset        temporary archive for untried tips
 //   Brushes/order.json             the sidebar's order
 //   Brushes/libraries.json         where each texture library came from
 //   ProcreateLibrary/<folder>/...  Procreate's images, as the user added
@@ -41,12 +42,14 @@ final class ImportedBrushes: @unchecked Sendable {
 
     enum Failure: LocalizedError {
         case noBrushes
+        case damagedBrush
         case noImages
         case noRoom(needed: Int64)
 
         var errorDescription: String? {
             switch self {
             case .noBrushes: return "The file holds no Procreate brush."
+            case .damagedBrush: return "The brushset contains a damaged brush or texture."
             case .noImages: return "The folder holds no images."
             case .noRoom(let needed):
                 return "The library needs \(ByteCountFormatter.string(fromByteCount: needed, countStyle: .file)) of free space."
@@ -75,9 +78,16 @@ final class ImportedBrushes: @unchecked Sendable {
         var opacity: Float?
         /// Added in the Import Brush sheet and not imported yet (nil: imported).
         var staged: Bool?
+        /// A user can uncheck a brush even after choosing a picture.
+        var checked: Bool?
         /// Its picture in the sidebar: a TipArt's name (nil: none chosen;
         /// brushes imported before there were pictures show the first).
         var art: String?
+        /// The set and section shown in the Import Brush sheet.
+        var setName: String?
+        var section: String?
+        /// While pending, embedded image names refer to the archive.
+        var pending: Pending?
         var isStaged: Bool { staged == true }
         var sizeSlider: Float { size ?? BrushTip.startingSliders(settings).size }
         var opacitySlider: Float { opacity ?? BrushTip.startingSliders(settings).opacity }
@@ -119,6 +129,7 @@ final class ImportedBrushes: @unchecked Sendable {
     /// Guards what follows: strokes are redrawn on queues of their own.
     private let lock = NSRecursiveLock()
     private var entries: [String: Entry] = [:]
+    private var indexing = Set<UUID>()
     private var order: [String] = []
     /// The library's files by name (lowercased), as paths from `library`.
     private var libraryFiles: [String: [String]]?
@@ -149,7 +160,8 @@ final class ImportedBrushes: @unchecked Sendable {
 
     func delete(_ id: String) {
         locked {
-            guard entries.removeValue(forKey: id) != nil else { return }
+            guard let removed = entries.removeValue(forKey: id) else { return }
+            if let pending = removed.pending { releaseArchive(pending.archive) }
             order.removeAll { $0 == id }
             saveOrder()
             try? fm.removeItem(at: place(id))
@@ -177,35 +189,60 @@ final class ImportedBrushes: @unchecked Sendable {
         locked {
             guard var e = entries[id] else { return }
             e.art = art
+            if e.isStaged { e.checked = art != nil }
+            entries[id] = e
+            try? save(e)
+            if !e.isStaged { changed([]) }
+        }
+    }
+
+    func setChecked(_ id: String, _ checked: Bool) {
+        locked {
+            guard var e = entries[id], e.isStaged else { return }
+            e.checked = checked
             entries[id] = e
             try? save(e)
         }
-        changed([])
     }
 
     /// The Import Brush sheet's Import: the staged brushes in `keep` are
     /// imported, after those there are; the other staged brushes are
     /// deleted. Returns the ids imported, in order.
     @discardableResult
-    func importStaged(keeping keep: Set<String>) -> [String] {
+    func importStaged(keeping keep: Set<String>) throws -> [String] {
         var gone: [String] = []
-        let kept: [String] = locked {
-            var kept: [String] = []
-            for id in order {
-                guard var e = entries[id], e.isStaged else { continue }
-                if keep.contains(id) {
+        let kept: [String] = try locked {
+            let waiting = order.filter { entries[$0]?.isStaged == true }
+            let archives = Set(waiting.compactMap { entries[$0]?.pending?.archive })
+            let kept = waiting.filter(keep.contains)
+            // A failed extraction must leave the sheet and its unchecked
+            // brushes intact so the user can retry or change the selection.
+            for id in kept { try prepare(id) }
+            var saved: [String] = []
+            do {
+                for id in kept {
+                    guard var e = entries[id] else { continue }
                     e.staged = nil
-                    entries[id] = e
-                    try? save(e)
-                    kept.append(id)
-                } else {
-                    entries.removeValue(forKey: id)
-                    try? fm.removeItem(at: place(id))
-                    gone.append(id)
+                    e.checked = nil
+                    try save(e)
+                    saved.append(id)
                 }
+            } catch {
+                for id in saved { if let e = entries[id] { try? save(e) } }
+                throw error
+            }
+            for id in kept {
+                entries[id]?.staged = nil
+                entries[id]?.checked = nil
+            }
+            gone = waiting.filter { !keep.contains($0) }
+            for id in gone {
+                entries.removeValue(forKey: id)
+                try? fm.removeItem(at: place(id))
             }
             order.removeAll { entries[$0] == nil }
             saveOrder()
+            for archive in archives { releaseArchive(archive) }
             return kept
         }
         changed(gone)
@@ -234,47 +271,161 @@ final class ImportedBrushes: @unchecked Sendable {
         changed([])
     }
 
-    /// Adds the brushes a .brush or .brushset file holds, after those there
-    /// are: `staged`, to the Import Brush sheet. A brush already here (the
-    /// same settings and images) is not added again; it is among those
-    /// returned (imported already, or staged: see `entry`).
+    /// A staged set shares a local archive until Import or Cancel. Its
+    /// indices are valid only for that immutable copy, never a later pick.
+    struct Pending: Codable {
+        var archive: UUID
+        var index: Int32
+    }
+
+    private struct Manifest: Decodable {
+        var name: String?
+        var brushes: [String]
+    }
+
+    private func archiveURL(_ id: UUID) -> URL {
+        folder.appendingPathComponent(id.uuidString + ".brushset")
+    }
+
+    private func releaseArchive(_ id: UUID) {
+        if !indexing.contains(id), !entries.values.contains(where: { $0.pending?.archive == id }) {
+            try? fm.removeItem(at: archiveURL(id))
+        }
+    }
+
+    /// The catalog borrows pointers into the mapping only inside this
+    /// closure. In particular no pointer into a picker URL survives it.
+    private static func withCatalog<T>(_ url: URL, _ body: (OpaquePointer) throws -> T) throws -> T {
+        let data = try Data(contentsOf: url, options: .alwaysMapped)
+        return try data.withUnsafeBytes { buffer in
+            guard let catalog = brush_open(buffer.bindMemory(to: UInt8.self).baseAddress, buffer.count)
+            else { throw Failure.noBrushes }
+            defer { brush_close(catalog) }
+            return try body(catalog)
+        }
+    }
+
+    /// ZIP order varies between exports. Ignore repeated and absent IDs,
+    /// then append unlisted brushes in ZIP order for incomplete manifests.
+    private static func contents(_ catalog: OpaquePointer) -> (name: String?, indices: [Int32]) {
+        let indices = Array(0..<brush_count(catalog))
+        var length = 0
+        guard let p = brush_manifest(catalog, &length),
+              let manifest = try? PropertyListDecoder().decode(Manifest.self, from: Data(bytes: p, count: length))
+        else { return (nil, indices) }
+        var folders: [String: Int32] = [:]
+        for i in indices {
+            if let name = brush_folder(catalog, i) { folders[String(cString: name).lowercased()] = i }
+        }
+        let listed = manifest.brushes.compactMap { folders.removeValue(forKey: $0.lowercased()) }
+        let seen = Set(listed)
+        return (manifest.name, listed + indices.filter { !seen.contains($0) })
+    }
+
+    /// Stage just settings and thumbnails for a set. The file picker and
+    /// Open In both discard their copies when this call returns.
     func `import`(_ url: URL, source: String? = nil, staged: Bool = false) throws -> [BrushTip] {
-        let data = try Self.reading(url) { try Data(contentsOf: $0, options: .mappedIfSafe) }
-        let tips = try self.import(data, source: source ?? url.lastPathComponent, staged: staged)
+        let name = source ?? url.lastPathComponent
+        let tips = try Self.reading(url) { at in
+            try Self.withCatalog(at) { catalog -> [BrushTip] in
+                let contents = Self.contents(catalog)
+                let isSet = contents.indices.count > 1 || contents.name != nil || name.lowercased().hasSuffix(".brushset")
+                let title = isSet ? (contents.name ?? (name as NSString).deletingPathExtension) : nil
+                let archive = staged && isSet ? UUID() : nil
+                if let archive {
+                    try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+                    var copy = archiveURL(archive)
+                    do {
+                        try fm.copyItem(at: at, to: copy)
+                    } catch {
+                        try? fm.removeItem(at: copy)
+                        throw error
+                    }
+                    var values = URLResourceValues()
+                    values.isExcludedFromBackup = true
+                    try? copy.setResourceValues(values)
+                    locked { _ = indexing.insert(archive) }
+                }
+                var tips: [BrushTip] = []
+                var section: String?
+                defer {
+                    locked {
+                        saveOrder()
+                        if let archive {
+                            indexing.remove(archive)
+                            releaseArchive(archive)
+                        }
+                    }
+                }
+                for index in contents.indices {
+                    try autoreleasepool {
+                        guard let file = brush_read_at(catalog, index, archive == nil ? 1 : 0) else { return }
+                        defer { brush_free_all(file, 1) }
+                        let b = file.pointee
+                        let settings = Self.settings(b.values, b.count)
+                        // Some publishers use a dashed-line brush with a
+                        // folder name as a section divider inside the set.
+                        if contents.indices.count > 1, b.dual == 0, b.shape_len > 0, b.grain_len == 0,
+                           settings["bundledGrainPath"] == .text("Brush-Preset-Blank.png"),
+                           case .text(let label)? = settings["name"], label.hasPrefix("📁 ") {
+                            section = label.dropFirst().trimmingCharacters(in: .whitespacesAndNewlines)
+                            return
+                        }
+                        let pending = archive.map { Pending(archive: $0, index: index) }
+                        let tip = try add(b, settings: settings, source: name, staged: staged,
+                                          setName: title, section: section, pending: pending)
+                        tips.append(tip)
+                    }
+                }
+                guard !tips.isEmpty else { throw Failure.noBrushes }
+                return tips
+            }
+        }
         changed(tips.map(\.id))
         return tips
     }
 
-    private func `import`(_ data: Data, source: String, staged: Bool) throws -> [BrushTip] {
-        var list: UnsafeMutablePointer<brush_file>?
-        let count = data.withUnsafeBytes { b in
-            brush_read_all(b.bindMemory(to: UInt8.self).baseAddress, b.count, &list)
-        }
-        defer { brush_free_all(list, count) }
-        guard let list = list, count > 0 else { throw Failure.noBrushes }
-        var tips: [BrushTip] = []
-        for i in 0..<Int(count) {
-            let b = list[i]
-            func bytes(_ p: UnsafeMutablePointer<UInt8>?, _ n: Int) -> Data? {
-                guard let p = p, n > 0 else { return nil }
-                return Data(bytes: p, count: n)
-            }
-            let second = b.second_count > 0
-                ? SecondData(settings: Self.settings(b.second_values, b.second_count),
-                             shape: bytes(b.second_shape, b.second_shape_len),
-                             grain: bytes(b.second_grain, b.second_grain_len)) : nil
-            tips.append(try add(settings: Self.settings(b.values, b.count), shape: bytes(b.shape, b.shape_len),
-                                grain: bytes(b.grain, b.grain_len), thumbnail: bytes(b.thumb, b.thumb_len),
-                                dual: b.dual != 0, second: second, source: source, staged: staged))
-        }
-        return tips
+    private static func bytes(_ p: UnsafeMutablePointer<UInt8>?, _ n: Int) -> Data? {
+        guard let p, n > 0 else { return nil }
+        return Data(bytes: p, count: n)
     }
 
-    /// A second brush as its file holds it.
-    private struct SecondData {
-        var settings: [String: BrushSetting]
-        var shape: Data?
-        var grain: Data?
+    /// Only fixed, app-owned names reach the filesystem. Keep the two
+    /// tips' images separate even if the brush names the same preset.
+    private static func embedded(_ b: brush_file) -> [String: Data] {
+        var files: [String: Data] = [:]
+        files["shape.png"] = bytes(b.shape, b.shape_len)
+        files["grain.png"] = bytes(b.grain, b.grain_len)
+        files["shape2.png"] = bytes(b.second_shape, b.second_shape_len)
+        files["grain2.png"] = bytes(b.second_grain, b.second_grain_len)
+        return files
+    }
+
+    private func embedded(_ pending: Pending) throws -> [String: Data] {
+        try Self.withCatalog(archiveURL(pending.archive)) { catalog in
+            guard let file = brush_read_at(catalog, pending.index, 1) else { throw Failure.damagedBrush }
+            defer { brush_free_all(file, 1) }
+            return Self.embedded(file.pointee)
+        }
+    }
+
+    private func writeImages(_ files: [String: Data], for id: String) throws {
+        for (file, data) in files {
+            try data.write(to: place(id).appendingPathComponent(file), options: .atomic)
+        }
+    }
+
+    /// Extract both tips together, either for the first trial stroke or
+    /// when keeping a checked brush that hasn't been tried.
+    func prepare(_ id: String) throws {
+        try locked {
+            guard var e = entries[id], let pending = e.pending else { return }
+            try writeImages(embedded(pending), for: id)
+            e.pending = nil
+            try save(e)
+            entries[id] = e
+            releaseArchive(pending.archive)
+        }
     }
 
     private static func settings(_ values: UnsafeMutablePointer<brush_value>?, _ count: Int32) -> [String: BrushSetting] {
@@ -310,43 +461,66 @@ final class ImportedBrushes: @unchecked Sendable {
             }
     }
 
-    private func add(settings: [String: BrushSetting], shape: Data?, grain: Data?, thumbnail: Data?,
-                     dual: Bool, second: SecondData?, source: String, staged: Bool) throws -> BrushTip {
+    private func add(_ b: brush_file, settings: [String: BrushSetting], source: String, staged: Bool,
+                     setName: String?, section: String?, pending: Pending?) throws -> BrushTip {
         try locked {
-            if var same = order.compactMap({ entries[$0] }).first(where: { e in
-                guard matches(e.settings, settings), shape == nil || own(e, e.shape) == shape,
-                      grain == nil || own(e, e.grain) == grain else { return false }
-                guard let sub = e.second else { return true }
-                guard let second else { return false }
-                return matches(sub.settings, second.settings)
-                    && (second.shape == nil || own(e, sub.shape) == second.shape)
-                    && (second.grain == nil || own(e, sub.grain) == second.grain)
-            }) {
+            let second = b.second_count > 0
+                ? Second(settings: Self.settings(b.second_values, b.second_count),
+                         shape: b.second_shape_len > 0 ? "shape2.png" : nil,
+                         grain: b.second_grain_len > 0 ? "grain2.png" : nil) : nil
+            let hasImages = b.shape_len > 0 || b.grain_len > 0 || b.second_shape_len > 0 || b.second_grain_len > 0
+            let pending = hasImages ? pending : nil
+            var files = Self.embedded(b)
+            // Settings are inexpensive to compare. Only inflate for a
+            // possible duplicate, since different brushes may share them.
+            for id in order {
+                guard var same = entries[id], matches(same.settings, settings) else { continue }
+                if let sub = same.second {
+                    guard let second, matches(sub.settings, second.settings) else { continue }
+                }
+                if let pending, files.isEmpty { files = try embedded(pending) }
+                let old = try same.pending.map { try embedded($0) } ?? [:]
+                func match(_ name: String, _ file: String?) -> Bool {
+                    guard let data = files[name] else { return true }
+                    guard let file else { return false }
+                    return (old[file] ?? own(same, file)) == data
+                }
+                guard match("shape.png", same.shape), match("grain.png", same.grain) else { continue }
+                if let sub = same.second {
+                    guard match("shape2.png", sub.shape), match("grain2.png", sub.grain) else { continue }
+                }
                 if same.settings == settings && same.second?.settings == second?.settings {
-                    return findImages(for: same.tip.id) ?? same.tip
+                    return findImages(for: id) ?? same.tip
                 }
                 let name = same.tip.name
-                if same.second == nil, let s = second { try keepSecond(s, in: &same) }
+                if same.second == nil, let second {
+                    try writeImages(files.filter { $0.key.hasSuffix("2.png") }, for: id)
+                    same.second = second
+                    same.dual = true
+                }
                 same.settings = settings
-                if let s = second { same.second?.settings = s.settings }
-                same.tip = Self.tip(same.tip.id, same)
+                if let second { same.second?.settings = second.settings }
+                same.tip = Self.tip(id, same)
                 same.tip.name = name
                 same.tip.second?.name = name
                 try save(same)
-                entries[same.tip.id] = same
-                return findImages(for: same.tip.id) ?? same.tip
+                entries[id] = same
+                return findImages(for: id) ?? same.tip
             }
             let id = UUID().uuidString
             let at = place(id)
             try fm.createDirectory(at: at, withIntermediateDirectories: true)
             do {
-                var e = Entry(tip: BrushTip(id: id, settings: settings, hasShape: shape != nil, hasGrain: grain != nil),
-                              settings: settings, source: source, dual: dual)
+                var e = Entry(tip: BrushTip(id: id, settings: settings, hasShape: b.shape_len > 0, hasGrain: b.grain_len > 0),
+                              settings: settings, source: source, dual: b.dual != 0, second: second,
+                              shape: b.shape_len > 0 ? "shape.png" : nil, grain: b.grain_len > 0 ? "grain.png" : nil)
+                if second != nil { e.tip = Self.tip(id, e) }
                 if staged { e.staged = true }
-                if let d = shape { try d.write(to: at.appendingPathComponent("shape.png")); e.shape = "shape.png" }
-                if let d = grain { try d.write(to: at.appendingPathComponent("grain.png")); e.grain = "grain.png" }
-                if let d = thumbnail { try d.write(to: at.appendingPathComponent("thumbnail.png")) }
-                if let s = second { try keepSecond(s, in: &e) }
+                e.setName = setName
+                e.section = section
+                e.pending = pending
+                if pending == nil { try writeImages(files, for: id) }
+                if let d = Self.bytes(b.thumb, b.thumb_len) { try d.write(to: at.appendingPathComponent("thumbnail.png")) }
                 try save(e)
                 entries[id] = e
             } catch {
@@ -354,23 +528,12 @@ final class ImportedBrushes: @unchecked Sendable {
                 throw error
             }
             order.append(id)
-            saveOrder()
             return findImages(for: id) ?? entries[id]!.tip
         }
     }
 
-    /// Keeps a second brush's images in `e`'s folder, and it with `e`.
-    private func keepSecond(_ s: SecondData, in e: inout Entry) throws {
-        let at = place(e.tip.id)
-        var kept = Second(settings: s.settings)
-        if let d = s.shape { try d.write(to: at.appendingPathComponent("shape2.png")); kept.shape = "shape2.png" }
-        if let d = s.grain { try d.write(to: at.appendingPathComponent("grain2.png")); kept.grain = "grain2.png" }
-        e.second = kept
-        e.tip = Self.tip(e.tip.id, e)
-    }
-
-    private func own(_ e: Entry, _ file: String?) -> Data? {
-        file.flatMap { try? Data(contentsOf: place(e.tip.id).appendingPathComponent($0)) }
+    private func own(_ e: Entry, _ file: String) -> Data? {
+        try? Data(contentsOf: place(e.tip.id).appendingPathComponent(file))
     }
 
     // MARK: - Images
@@ -385,7 +548,7 @@ final class ImportedBrushes: @unchecked Sendable {
     func images(_ id: String) -> (shape: TipImage?, grain: TipImage?) {
         let isSecond = id.hasSuffix(BrushTip.secondSuffix)
         let first = isSecond ? String(id.dropLast(BrushTip.secondSuffix.count)) : id
-        guard let e = entry(first) else { return (nil, nil) }
+        guard (try? prepare(first)) != nil, let e = entry(first) else { return (nil, nil) }
         let at = place(first)
         guard let tip = isSecond ? e.tip.second : e.tip else { return (nil, nil) }
         let shape = isSecond ? e.second?.shape : e.shape, grain = isSecond ? e.second?.grain : e.grain
@@ -664,7 +827,8 @@ final class ImportedBrushes: @unchecked Sendable {
 
     private func load() {
         let decoder = JSONDecoder()
-        for id in (try? fm.contentsOfDirectory(atPath: folder.path)) ?? [] {
+        let children = (try? fm.contentsOfDirectory(atPath: folder.path)) ?? []
+        for id in children where !id.hasSuffix(".brushset") {
             guard let data = try? Data(contentsOf: place(id).appendingPathComponent("brush.json")),
                   var e = try? decoder.decode(Entry.self, from: data), e.tip.id == id else { continue }
             // Read afresh, as this version takes the settings.
@@ -673,6 +837,11 @@ final class ImportedBrushes: @unchecked Sendable {
             e.tip.name = name
             e.tip.second?.name = name
             entries[id] = e
+        }
+        // A force quit between saving the last brush and releasing its
+        // staging file must not leave a large archive here forever.
+        for file in children where file.hasSuffix(".brushset") {
+            if let id = UUID(uuidString: (file as NSString).deletingPathExtension) { releaseArchive(id) }
         }
         let saved = (try? Data(contentsOf: orderFile)).flatMap { try? decoder.decode([String].self, from: $0) } ?? []
         order = saved.filter { entries[$0] != nil }

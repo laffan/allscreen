@@ -51,6 +51,21 @@ typedef struct {
     size_t second_grain_len;
 } brush_file;
 
+/// A directory over borrowed bytes. Keep data alive until brush_close.
+/// Only live, primary brushes have indices. The manifest, when present,
+/// gives their display order by folder name (without a trailing slash).
+typedef struct brush_catalog brush_catalog;
+brush_catalog *brush_open(const uint8_t *data, size_t n);
+void brush_close(brush_catalog *catalog);
+int brush_count(const brush_catalog *catalog);
+const char *brush_folder(const brush_catalog *catalog, int index);
+const uint8_t *brush_manifest(const brush_catalog *catalog, size_t *length);
+
+/// Read one indexed brush. With images == 0 the settings and thumbnail
+/// are still read, but shape and grain have lengths only (both tips).
+/// The returned brush is owned by the caller. Free with brush_free_all(b, 1).
+brush_file *brush_read_at(const brush_catalog *catalog, int index, int images);
+
 /// Every brush in a .brush or .brushset file's bytes, in the order the
 /// archive lists them. Returns how many were read (0: not a brush file,
 /// or damaged; *out is then NULL). Free with brush_free_all.

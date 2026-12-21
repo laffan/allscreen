@@ -23,7 +23,8 @@ import Metal
 import UIKit
 import UniformTypeIdentifiers
 
-final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegate, UIGestureRecognizerDelegate {
+final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegate, UIGestureRecognizerDelegate,
+                                        UITableViewDataSource, UITableViewDelegate {
     /// The brushes imported (their ids, in order), once the sheet is gone.
     var onImported: (([String]) -> Void)?
 
@@ -54,7 +55,10 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
     private let copyLabel = UILabel()
     private let copyBar = ThinBar()
     private let addBrushesButton = UIButton(configuration: .gray())
-    private let brushRows = UIStackView()
+    private let table = UITableView(frame: .zero, style: .plain)
+    private let controls = UITableViewCell(style: .default, reuseIdentifier: nil)
+    private var sections: [(title: String?, brushes: [BrushTip])] = []
+    private(set) var finishing = false
     private let brushNote = UILabel()
     // The square.
     private let stage = UIView()
@@ -116,11 +120,14 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
         buildSidebar()
         buildStage()
         buildFoot()
-        NotificationCenter.default.addObserver(self, selector: #selector(storeChanged),
+        NotificationCenter.default.addObserver(self, selector: #selector(storeChanged(_:)),
                                                name: ImportedBrushes.didChange, object: nil)
         // The brushes left here when the app last closed with the sheet up.
         let waiting = store.staged()
-        checked = Set(waiting.filter { store.entry($0.id)?.art != nil }.map(\.id))
+        checked = Set(waiting.filter {
+            guard let e = store.entry($0.id) else { return false }
+            return e.checked ?? (e.art != nil)
+        }.map(\.id))
         reload()
         if let first = waiting.first { select(first.id) }
     }
@@ -143,12 +150,10 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
         style(addBrushesButton, "Add Brushes", symbol: "plus")
         addBrushesButton.accessibilityHint = "Adds Procreate brushes (.brush or .brushset files) to try here before importing them."
         addBrushesButton.addAction(UIAction { [weak self] _ in self?.pickBrushes() }, for: .touchUpInside)
-        for list in [libraryRows, brushRows] {
-            list.axis = .vertical
-            list.spacing = 2
-        }
-        for (label, text) in [(libraryNote, "Procreate's own brushes name images from its texture library. Add that folder once (Procreate's export of it, or the folder you extracted)."),
-                              (brushNote, "Add .brush or .brushset files. They wait here to be tried: check those to keep, give each a tip, then Import.")] {
+        libraryRows.axis = .vertical
+        libraryRows.spacing = 2
+        for (label, text) in [(libraryNote, "Embedded textures load automatically. If a brush needs a Procreate preset, add your texture library here."),
+                              (brushNote, "Add .brush or .brushset files to try them. Check the brushes to keep, give each a tip, then tap Import.")] {
             label.text = text
             label.numberOfLines = 0
             label.font = .systemFont(ofSize: 13)
@@ -166,29 +171,75 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
         copyRow.isHidden = true
 
         let column = UIStackView(arrangedSubviews: [addLibraryButton, libraryRows, copyRow, libraryNote,
-                                                    addBrushesButton, brushRows, brushNote])
+                                                    addBrushesButton, brushNote])
         column.axis = .vertical
         column.spacing = 10
         column.setCustomSpacing(28, after: libraryNote)
         column.translatesAutoresizingMaskIntoConstraints = false
-        let scroll = UIScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.alwaysBounceVertical = true
-        sidebar.addSubview(scroll)
-        scroll.addSubview(column)
+        // Keep the controls and brushes on one scroll surface. A large
+        // set only creates rows and decodes thumbnails as they come into view.
+        controls.selectionStyle = .none
+        controls.backgroundColor = .clear
+        controls.contentView.addSubview(column)
+        table.translatesAutoresizingMaskIntoConstraints = false
+        table.backgroundColor = .clear
+        table.separatorStyle = .none
+        table.rowHeight = UITableView.automaticDimension
+        table.estimatedRowHeight = 92
+        table.dataSource = self
+        table.delegate = self
+        table.register(BrushRow.self, forCellReuseIdentifier: "Brush")
+        sidebar.addSubview(table)
         NSLayoutConstraint.activate([
             sidebar.topAnchor.constraint(equalTo: view.topAnchor),
             sidebar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             sidebar.widthAnchor.constraint(equalToConstant: Self.sidebarWidth),
-            scroll.topAnchor.constraint(equalTo: sidebar.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor),
-            scroll.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor),
-            column.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 18),
-            column.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -18),
-            column.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor, constant: 14),
-            column.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -14),
+            table.topAnchor.constraint(equalTo: sidebar.topAnchor),
+            table.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor),
+            table.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor),
+            table.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor),
+            column.topAnchor.constraint(equalTo: controls.contentView.topAnchor, constant: 18),
+            column.bottomAnchor.constraint(equalTo: controls.contentView.bottomAnchor, constant: -10),
+            column.leadingAnchor.constraint(equalTo: controls.contentView.leadingAnchor, constant: 14),
+            column.trailingAnchor.constraint(equalTo: controls.contentView.trailingAnchor, constant: -14),
         ])
+    }
+
+    func numberOfSections(in tableView: UITableView) -> Int { sections.count + 1 }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        section == 0 ? 1 : sections[section - 1].brushes.count
+    }
+
+    func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        section == 0 ? nil : sections[section - 1].title
+    }
+
+    func tableView(_ tableView: UITableView, cellForRowAt path: IndexPath) -> UITableViewCell {
+        guard path.section > 0 else { return controls }
+        let row = tableView.dequeueReusableCell(withIdentifier: "Brush", for: path) as! BrushRow
+        let tip = sections[path.section - 1].brushes[path.row]
+        let id = tip.id
+        let e = store.entry(id)
+        row.show(name: tip.name, thumbnail: Self.thumbnail(id, store, width: 120),
+                 art: e?.art.flatMap { TipArt(rawValue: $0) }, lacking: Self.lacking(e))
+        row.isChecked = checked.contains(id)
+        row.isChosen = id == selected
+        row.onCheck = { [weak self] in self?.toggleCheck(id) }
+        row.onChoose = { [weak self] in self?.select(id) }
+        return row
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt path: IndexPath) {
+        tableView.deselectRow(at: path, animated: false)
+        if path.section > 0 { select(sections[path.section - 1].brushes[path.row].id) }
+    }
+
+    private func refreshRows() {
+        let rows = (table.indexPathsForVisibleRows ?? []).filter { $0.section > 0 }
+        if !rows.isEmpty { table.reconfigureRows(at: rows) }
+        showTips()
+        showFoot(store.staged())
     }
 
     private func buildStage() {
@@ -388,19 +439,16 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
         let ids = Set(brushes.map(\.id))
         checked.formIntersection(ids)
         if let s = selected, !ids.contains(s) { selected = nil }
-        for v in brushRows.arrangedSubviews { v.removeFromSuperview() }
+        sections.removeAll(keepingCapacity: true)
         for tip in brushes {
             let e = store.entry(tip.id)
-            let row = BrushRow(name: tip.name, thumbnail: Self.thumbnail(tip.id, store, width: 120),
-                               art: e?.art.flatMap { TipArt(rawValue: $0) }, lacking: Self.lacking(e))
-            row.isChecked = checked.contains(tip.id)
-            row.isChosen = tip.id == selected
-            row.onCheck = { [weak self] in self?.toggleCheck(tip.id) }
-            row.onChoose = { [weak self] in self?.select(tip.id) }
-            brushRows.addArrangedSubview(row)
+            let parts = [e?.setName, e?.section].compactMap { $0 }.filter { !$0.isEmpty }
+            let title = parts.isEmpty ? nil : parts.joined(separator: " · ")
+            if sections.isEmpty || sections.last?.title != title { sections.append((title, [])) }
+            sections[sections.count - 1].brushes.append(tip)
         }
-        brushRows.isHidden = brushes.isEmpty
         brushNote.isHidden = !brushes.isEmpty
+        table.reloadData()
         showTips()
         showFoot(brushes)
     }
@@ -471,7 +519,17 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
         importButton.configuration?.title = keep.count > 1 ? "Import \(keep.count)" : "Import"
     }
 
-    @objc private func storeChanged() { reload() }
+    @objc private func storeChanged(_ note: Notification) {
+        guard !finishing else { return }
+        // Adding a library while trying a brush replaces fallback textures
+        // immediately, including on the preview paper.
+        let changed = note.userInfo?["ids"] as? [String] ?? []
+        if let id = selected, changed.contains(id) {
+            renderer?.forgetTip(id)
+            pushTool()
+        }
+        reload()
+    }
 
     // MARK: - The brushes
 
@@ -504,6 +562,10 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
         reload()
         if let first = added.first, selected == nil || !added.contains(where: { $0.id == selected }) {
             select(first.id)
+            if let section = sections.firstIndex(where: { $0.brushes.contains { $0.id == first.id } }),
+               let index = sections[section].brushes.firstIndex(where: { $0.id == first.id }) {
+                table.scrollToRow(at: IndexPath(row: index, section: section + 1), at: .none, animated: false)
+            }
         }
         var lines: [String] = []
         if !already.isEmpty {
@@ -523,15 +585,25 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
     /// show its.
     private func select(_ id: String) {
         guard store.entry(id) != nil else { return }
+        do {
+            try store.prepare(id)
+        } catch {
+            showBrushError(error)
+            return
+        }
+        // Trying every brush in a large set must not keep hundreds of
+        // full-size Metal textures alive in the paper renderer.
+        if let previous = selected, previous != id { renderer?.forgetTip(previous) }
         selected = id
         renderer?.prepareTip(id)
-        reload()
+        refreshRows()
         pushTool()
     }
 
     private func toggleCheck(_ id: String) {
         if checked.contains(id) { checked.remove(id) } else { checked.insert(id) }
-        reload()
+        store.setChecked(id, checked.contains(id))
+        refreshRows()
     }
 
     private func tipTapped(_ art: TipArt) {
@@ -539,7 +611,7 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
         store.setArt(id, art.rawValue)
         // Given a tip, it is one to import.
         checked.insert(id)
-        reload()
+        refreshRows()
     }
 
     /// The paper's tool: the brush being tried, at its sliders.
@@ -702,7 +774,7 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
     private func pickBrushes() {
         guard presentedViewController == nil else { return }
         picking = .brushes
-        // By extension: on an iPad with Procreate the types are its own.
+        // Info.plist also imports Procreate's types on iPads without it.
         let types = ["brush", "brushset"].compactMap { UTType(filenameExtension: $0) }
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
         picker.delegate = self
@@ -723,10 +795,40 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
 
     private func importTapped() {
         guard importButton.isEnabled else { return }
-        let ids = store.importStaged(keeping: checked)
-        let done = onImported
-        closePaper()
-        dismiss(animated: true) { done?(ids) }
+        finish(keeping: checked)
+    }
+
+    private func showBrushError(_ error: Error) {
+        let alert = UIAlertController(title: "Could not read brush", message: error.localizedDescription, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        present(alert, animated: true)
+    }
+
+    private func finish(keeping keep: Set<String>) {
+        guard !finishing else { return }
+        finishing = true
+        view.isUserInteractionEnabled = false
+        status.text = keep.isEmpty ? "Discarding brushes…" : "Importing brushes…"
+        importButton.configuration?.showsActivityIndicator = true
+        let store = self.store
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try store.importStaged(keeping: keep) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .success(let ids):
+                    let done = self.onImported
+                    self.closePaper()
+                    self.dismiss(animated: true) { if !ids.isEmpty { done?(ids) } }
+                case .failure(let error):
+                    self.finishing = false
+                    self.view.isUserInteractionEnabled = true
+                    self.importButton.configuration?.showsActivityIndicator = false
+                    self.reload()
+                    self.showBrushError(error)
+                }
+            }
+        }
     }
 
     private func cancelTapped() {
@@ -742,9 +844,7 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
         alert.addAction(UIAlertAction(title: "Keep Editing", style: .cancel))
         alert.addAction(UIAlertAction(title: "Discard", style: .destructive) { [weak self] _ in
             guard let self else { return }
-            self.store.importStaged(keeping: [])
-            self.closePaper()
-            self.dismiss(animated: true)
+            self.finish(keeping: [])
         })
         present(alert, animated: true)
     }
@@ -775,7 +875,11 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
         }
     }
 
-    private static let thumbnails = NSCache<NSString, UIImage>()
+    private static let thumbnails: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 64
+        return cache
+    }()
 
     /// Procreate's picture of the brush (white on clear, so it takes its
     /// view's color), `width` points across.
@@ -783,7 +887,7 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
         let key = "\(id) \(Int(width))" as NSString
         if let image = thumbnails.object(forKey: key) { return image }
         guard let whole = UIImage(contentsOfFile: store.thumbnailURL(id).path), whole.size.width > 0 else { return nil }
-        let size = CGSize(width: width, height: max((width * whole.size.height / whole.size.width).rounded(), 8))
+        let size = CGSize(width: width, height: min(max((width * whole.size.height / whole.size.width).rounded(), 8), width))
         let format = UIGraphicsImageRendererFormat.preferred()
         format.opaque = false
         let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
@@ -849,72 +953,79 @@ private final class LibraryRow: UIView {
 /// A brush added in the sheet: its check circle, Procreate's picture of it,
 /// its name, and its tip (or that it has none) and what images it lacks.
 /// Tapping it (not its circle) tries it.
-private final class BrushRow: UIView {
+private final class BrushRow: UITableViewCell {
     var onCheck: (() -> Void)?
     var onChoose: (() -> Void)?
     var isChecked = false { didSet { showCheck() } }
-    var isChosen = false { didSet { backgroundColor = isChosen ? UIColor(white: 0.32, alpha: 1) : .clear } }
+    var isChosen = false { didSet { row.backgroundColor = isChosen ? UIColor(white: 0.32, alpha: 1) : .clear } }
+    private let row = UIStackView()
     private let check = UIButton(configuration: .plain())
+    private let text = ActivatingStack()
+    private let picture = UIImageView()
+    private let title = UILabel()
+    private let detail = UILabel()
+    private let warn = UILabel()
 
-    init(name: String, thumbnail: UIImage?, art: TipArt?, lacking: String?) {
-        super.init(frame: .zero)
-        layer.cornerRadius = 8
-        layer.cornerCurve = .continuous
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        selectionStyle = .none
+        backgroundColor = .clear
+        row.layer.cornerRadius = 8
+        row.layer.cornerCurve = .continuous
         check.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 6, bottom: 8, trailing: 6)
         check.configuration?.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 20, weight: .regular)
         check.addAction(UIAction { [weak self] _ in self?.onCheck?() }, for: .touchUpInside)
         check.setContentHuggingPriority(.required, for: .horizontal)
-        let picture = UIImageView(image: thumbnail)
         picture.tintColor = .white
         picture.contentMode = .scaleAspectFit
         picture.translatesAutoresizingMaskIntoConstraints = false
-        let title = UILabel()
-        title.text = name
         title.font = .systemFont(ofSize: 15, weight: .medium)
         title.textColor = .white
-        let detail = UILabel()
-        detail.text = art.map { "Tip: \($0.title)" } ?? "No tip yet"
+        title.numberOfLines = 0
         detail.font = .systemFont(ofSize: 12)
-        detail.textColor = art == nil ? UIColor.systemOrange : UIColor(white: 0.62, alpha: 1)
-        let text = ActivatingStack(arrangedSubviews: [title, picture, detail])
+        warn.numberOfLines = 0
+        warn.font = .systemFont(ofSize: 12)
+        warn.textColor = .systemYellow
         text.axis = .vertical
         text.alignment = .leading
         text.spacing = 3
-        if let lacking {
-            let warn = UILabel()
-            warn.text = lacking
-            warn.numberOfLines = 0
-            warn.font = .systemFont(ofSize: 12)
-            warn.textColor = .systemYellow
-            text.addArrangedSubview(warn)
-        }
-        let row = UIStackView(arrangedSubviews: [check, text])
+        for view in [title, picture, detail, warn] { text.addArrangedSubview(view) }
         row.axis = .horizontal
         row.alignment = .center
         row.spacing = 4
+        row.addArrangedSubview(check)
+        row.addArrangedSubview(text)
+        row.isLayoutMarginsRelativeArrangement = true
+        row.layoutMargins = UIEdgeInsets(top: 8, left: 0, bottom: 8, right: 10)
         row.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(row)
+        contentView.addSubview(row)
         NSLayoutConstraint.activate([
-            row.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
-            row.leadingAnchor.constraint(equalTo: leadingAnchor),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            row.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 1),
+            row.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -1),
+            row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14),
+            row.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14),
             picture.widthAnchor.constraint(lessThanOrEqualToConstant: 160),
             picture.heightAnchor.constraint(lessThanOrEqualToConstant: 36),
         ])
-        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
         // VoiceOver: the circle, then the brush (activating it tries it).
         text.isAccessibilityElement = true
-        text.accessibilityLabel = name
-        text.accessibilityValue = [detail.text, lacking].compactMap { $0 }.joined(separator: ", ")
         text.accessibilityHint = "Tries the brush on the paper."
         text.onActivate = { [weak self] in self?.onChoose?() }
-        showCheck()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    @objc private func tapped() { onChoose?() }
+    func show(name: String, thumbnail: UIImage?, art: TipArt?, lacking: String?) {
+        title.text = name
+        picture.image = thumbnail
+        picture.isHidden = thumbnail == nil
+        detail.text = art.map { "Tip: \($0.title)" } ?? "No tip yet"
+        detail.textColor = art == nil ? UIColor.systemOrange : UIColor(white: 0.62, alpha: 1)
+        warn.text = lacking
+        warn.isHidden = lacking == nil
+        text.accessibilityLabel = name
+        text.accessibilityValue = [detail.text, lacking].compactMap { $0 }.joined(separator: ", ")
+    }
 
     private func showCheck() {
         check.configuration?.image = UIImage(systemName: isChecked ? "checkmark.circle.fill" : "circle")

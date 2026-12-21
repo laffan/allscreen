@@ -29,8 +29,8 @@
 			<string>Alternate</string>
 			<key>LSItemContentTypes</key>
 			<array>
-				<string>io.natelaffan.procreate-brush</string>
-				<string>io.natelaffan.procreate-brushset</string>
+				<string>si.savage.procreate.brush</string>
+				<string>si.savage.procreate.brushset</string>
 			</array>
 		</dict>
 	</array>
@@ -59,20 +59,17 @@
 				</array>
 			</dict>
 		</dict>
-		<!-- Procreate's brushes. Its own identifiers for them are not
-		     published; these are ours, by extension. On an iPad with
-		     Procreate its types (if it exports any) come first, and these
-		     entries may need its identifiers added to them
-		     (docs/imported-brushes.md). -->
+		<!-- Import the identifiers Procreate exports, including on
+		     iPads where Procreate isn't installed. -->
 		<dict>
 			<key>UTTypeIdentifier</key>
-			<string>io.natelaffan.procreate-brush</string>
+			<string>si.savage.procreate.brush</string>
 			<key>UTTypeDescription</key>
 			<string>Procreate Brush</string>
 			<key>UTTypeConformsTo</key>
 			<array>
 				<string>public.data</string>
-				<string>public.zip-archive</string>
+				<string>public.content</string>
 			</array>
 			<key>UTTypeTagSpecification</key>
 			<dict>
@@ -88,13 +85,13 @@
 		</dict>
 		<dict>
 			<key>UTTypeIdentifier</key>
-			<string>io.natelaffan.procreate-brushset</string>
+			<string>si.savage.procreate.brushset</string>
 			<key>UTTypeDescription</key>
 			<string>Procreate Brush Set</string>
 			<key>UTTypeConformsTo</key>
 			<array>
 				<string>public.data</string>
-				<string>public.zip-archive</string>
+				<string>public.content</string>
 			</array>
 			<key>UTTypeTagSpecification</key>
 			<dict>

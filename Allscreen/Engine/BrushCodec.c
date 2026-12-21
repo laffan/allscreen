@@ -28,7 +28,7 @@ typedef struct {
     const uint8_t *name;
     size_t name_len;
     uint32_t method;
-    uint32_t csize, usize;
+    uint32_t csize, usize, crc;
     uint32_t local;     // offset of the local header
 } zip_entry;
 
@@ -64,6 +64,7 @@ static int zip_open(const uint8_t *data, size_t n, zip_dir *z)
         if (p + 46 > end || le32(data + p) != 0x02014b50u) break;
         zip_entry *e = &z->entries[z->count];
         e->method = le16(data + p + 10);
+        e->crc = le32(data + p + 16);
         e->csize = le32(data + p + 20);
         e->usize = le32(data + p + 24);
         size_t nl = le16(data + p + 28), xl = le16(data + p + 30), cl = le16(data + p + 32);
@@ -122,6 +123,7 @@ static uint8_t *zip_read(const zip_dir *z, const zip_entry *e, size_t *len)
         free(out);
         return NULL;
     }
+    if (crc32(0, out, e->usize) != e->crc) { free(out); return NULL; }
     *len = e->usize;
     return out;
 }
@@ -402,68 +404,141 @@ static int is_reset(const zip_dir *z, const char *prefix)
     return zip_find(z, above, "Brush.archive") != NULL;
 }
 
-int brush_read_all(const uint8_t *data, size_t n, brush_file **out)
+struct brush_catalog {
+    zip_dir zip;
+    char **folders;
+    int count;
+    uint8_t *manifest;
+    size_t manifest_len;
+};
+
+void brush_close(brush_catalog *c)
 {
-    *out = NULL;
-    zip_dir z;
-    if (!data || !zip_open(data, n, &z)) return 0;
+    if (!c) return;
+    for (int i = 0; i < c->count; ++i) free(c->folders[i]);
+    free(c->folders);
+    free(c->manifest);
+    free(c->zip.entries);
+    free(c);
+}
+
+brush_catalog *brush_open(const uint8_t *data, size_t n)
+{
+    brush_catalog *c = calloc(1, sizeof *c);
+    if (!c || !data || !zip_open(data, n, &c->zip)) { free(c); return NULL; }
+    const zip_dir *z = &c->zip;
+    c->folders = calloc(z->count, sizeof *c->folders);
+    if (!c->folders) { brush_close(c); return NULL; }
+    const zip_entry *manifest = zip_find(z, "", "brushset.plist");
+    if (manifest && manifest->usize <= (4u << 20))
+        c->manifest = zip_read(z, manifest, &c->manifest_len);
+
     const char *archive = "Brush.archive";
     size_t al = strlen(archive);
-    brush_file *list = NULL;
-    int count = 0;
-    for (int i = 0; i < z.count; ++i) {
-        const zip_entry *e = &z.entries[i];
+    for (int i = 0; i < z->count; ++i) {
+        const zip_entry *e = &z->entries[i];
         if (e->name_len < al || memcmp(e->name + e->name_len - al, archive, al) != 0) continue;
-        if (e->name_len > al && e->name[e->name_len - al - 1] != '/') continue;
-        if (is_sub(e->name, e->name_len)) continue;
         size_t pl = e->name_len - al;
-        if (pl >= 512) continue;
+        if (pl >= 512 || (pl && e->name[pl - 1] != '/') || memchr(e->name, 0, pl)) continue;
+        if (is_sub(e->name, e->name_len)) continue;
         char prefix[512];
         memcpy(prefix, e->name, pl);
         prefix[pl] = 0;
-        if (is_reset(&z, prefix)) continue;
-        size_t len;
-        uint8_t *bytes = zip_read(&z, e, &len);
-        if (!bytes) continue;
-        brush_file b;
-        memset(&b, 0, sizeof b);
-        int ok = read_archive(bytes, len, &b);
-        free(bytes);
-        if (!ok) { free(b.values); continue; }
-        b.shape = zip_read(&z, zip_find(&z, prefix, "Shape.png"), &b.shape_len);
-        b.grain = zip_read(&z, zip_find(&z, prefix, "Grain.png"), &b.grain_len);
-        b.thumb = zip_read(&z, zip_find(&z, prefix, "QuickLook/Thumbnail.png"), &b.thumb_len);
-        char sub[600];
-        memcpy(sub, prefix, pl);
-        memcpy(sub + pl, "Sub01/", 7);
-        const zip_entry *second = zip_find(&z, sub, "Brush.archive");
-        b.dual = second != NULL;
-        // The second brush: its settings, and its own images if it has any.
-        uint8_t *sb = second ? zip_read(&z, second, &len) : NULL;
-        if (sb) {
-            brush_file s;
-            memset(&s, 0, sizeof s);
-            if (read_archive(sb, len, &s) && s.count > 0) {
-                b.second_values = s.values;
-                b.second_count = s.count;
-                b.second_shape = zip_read(&z, zip_find(&z, sub, "Shape.png"), &b.second_shape_len);
-                b.second_grain = zip_read(&z, zip_find(&z, sub, "Grain.png"), &b.second_grain_len);
-            } else {
-                free(s.values);
-            }
-            free(sb);
-        }
-        brush_file *grown = realloc(list, sizeof(brush_file) * (size_t)(count + 1));
-        if (!grown) {
-            free(b.values); free(b.shape); free(b.grain); free(b.thumb);
-            free(b.second_values); free(b.second_shape); free(b.second_grain);
-            break;
-        }
-        list = grown;
-        list[count++] = b;
+        if (is_reset(z, prefix)) continue;
+        // Keep the exact directory name. Never use it as a filesystem path.
+        if (pl) prefix[pl - 1] = 0;
+        char *folder = malloc(pl + 1);
+        if (!folder) { brush_close(c); return NULL; }
+        strcpy(folder, prefix);
+        c->folders[c->count++] = folder;
     }
-    free(z.entries);
-    *out = list;
+    if (!c->count) { brush_close(c); return NULL; }
+    return c;
+}
+
+int brush_count(const brush_catalog *c) { return c ? c->count : 0; }
+
+const char *brush_folder(const brush_catalog *c, int index)
+{
+    return c && index >= 0 && index < c->count ? c->folders[index] : NULL;
+}
+
+const uint8_t *brush_manifest(const brush_catalog *c, size_t *length)
+{
+    *length = c ? c->manifest_len : 0;
+    return c ? c->manifest : NULL;
+}
+
+static int read_tip(const zip_dir *z, const char *prefix, brush_file *b)
+{
+    size_t len;
+    uint8_t *bytes = zip_read(z, zip_find(z, prefix, "Brush.archive"), &len);
+    if (!bytes) return 0;
+    int ok = read_archive(bytes, len, b) && b->count > 0;
+    free(bytes);
+    return ok;
+}
+
+// A missing image may be a named preset. A damaged embedded image must
+// never silently turn into a preset or a plain tip.
+static int image_entry(const zip_dir *z, const char *prefix, const char *name,
+                       int images, uint8_t **out, size_t *len)
+{
+    const zip_entry *e = zip_find(z, prefix, name);
+    if (!e) return 1;
+    if (!e->usize || e->usize > BRUSH_ENTRY_MAX || (e->method != 0 && e->method != 8)) return 0;
+    *len = e->usize;
+    if (images) *out = zip_read(z, e, len);
+    return !images || *out != NULL;
+}
+
+brush_file *brush_read_at(const brush_catalog *c, int index, int images)
+{
+    const char *folder = brush_folder(c, index);
+    if (!folder) return NULL;
+    const zip_dir *z = &c->zip;
+    brush_file *b = calloc(1, sizeof *b);
+    if (!b) return NULL;
+    char prefix[520];
+    strcpy(prefix, folder);
+    if (*prefix) strcat(prefix, "/");
+    if (!read_tip(z, prefix, b)
+        || !image_entry(z, prefix, "Shape.png", images, &b->shape, &b->shape_len)
+        || !image_entry(z, prefix, "Grain.png", images, &b->grain, &b->grain_len)) goto fail;
+    b->thumb = zip_read(z, zip_find(z, prefix, "QuickLook/Thumbnail.png"), &b->thumb_len);
+
+    strcat(prefix, "Sub01/");
+    if (zip_find(z, prefix, "Brush.archive")) {
+        brush_file s = {0};
+        int ok = read_tip(z, prefix, &s);
+        b->dual = 1;
+        b->second_values = s.values;
+        b->second_count = s.count;
+        if (!ok || !image_entry(z, prefix, "Shape.png", images, &b->second_shape, &b->second_shape_len)
+                || !image_entry(z, prefix, "Grain.png", images, &b->second_grain, &b->second_grain_len)) goto fail;
+    }
+    return b;
+fail:
+    brush_free_all(b, 1);
+    return NULL;
+}
+
+int brush_read_all(const uint8_t *data, size_t n, brush_file **out)
+{
+    *out = NULL;
+    brush_catalog *c = brush_open(data, n);
+    if (!c) return 0;
+    brush_file *list = calloc(c->count, sizeof *list);
+    int count = 0;
+    for (int i = 0; list && i < c->count; ++i) {
+        brush_file *b = brush_read_at(c, i, 1);
+        if (!b) continue;
+        list[count++] = *b;
+        free(b);
+    }
+    brush_close(c);
+    if (!count) free(list);
+    else *out = list;
     return count;
 }
 

@@ -101,6 +101,31 @@ do {
     check(BrushTip(id: pen.id, name: pen.name, numbers: Array(pen.numbers.prefix(36))).dynamics == nil,
           "a legacy stroke keeps the old response")
 
+    // Fine Engraver Triple stores the three spots along the source x axis.
+    // Orientation 4 puts that row across the stroke before Follow Stroke.
+    let turns: [Float] = [0, 0, .pi, .pi / 2, -.pi / 2, 0]
+    check(turns.enumerated().allSatisfy { index, turn in
+        let settings: [String: BrushSetting] = ["shapeOrientation": .number(Double(index)),
+            "shapeRotation": .number(1), "shapeAngle": .number(0.2)]
+        let nib = BrushTip(id: "nib", settings: settings, hasShape: true, hasGrain: false)
+        return abs(nib.angle - (0.2 + turn)) < 1e-6 && nib.rotation == 1
+            && BrushTip(id: nib.id, name: nib.name, numbers: nib.numbers) == nib
+    }, "source orientation adds to the user angle exactly once across replay")
+    var dots: [String: BrushSetting] = ["shapeOrientation": .number(4), "shapeRotation": .number(1),
+        "plotSpacing": .number(0), "dynamicsPressureBleed": .number(1), "dynamicsPressureSize": .number(0.17)]
+    let triple = BrushTip(id: "dots", settings: dots, hasShape: true, hasGrain: true)
+    let bleed = triple.dynamics!.bleed
+    check(triple.dynamics?.count == 1 && bleed.value(0) == 0 && bleed.value(StrokeEngine.pressureCurve(0.24)) > 0.55
+          && abs(bleed.value(1) - 0.668) < 1e-5
+          && BrushTip(id: triple.id, name: triple.name, numbers: triple.numbers) == triple,
+          "a single multi-spot stamp retains its bleed response on replay")
+    dots["dynamicsPressureBleedCurve"] = .text("{0,0}{1,1}{0.5,0.9}")
+    let customBleed = BrushTip(id: "custom", settings: dots, hasShape: true, hasGrain: true)
+    check(customBleed.dynamics?.bleed.value(0.5) == 0.9, "an explicit bleed curve takes precedence")
+    dots["shapeAzimuth"] = .flag(true)
+    let tilted = BrushTip(id: "tilted", settings: dots, hasShape: true, hasGrain: true)
+    check(tilted.angle == .pi / 2, "Pencil azimuth uses the opposite quarter turn")
+
     var dynamic = custom
     dynamic["shapeFlipXJitter"] = .flag(true)
     dynamic["renderingRecursiveMixing"] = .flag(true)
@@ -115,6 +140,48 @@ do {
           "speed response follows document scale")
     check(BrushTip(id: fast.id, name: fast.name, numbers: fast.numbers) == fast && fd.flipX && fd.recursive
           && fd.roundnessMinimum == 0.7, "version 2 retains motion, roundness and flags")
+    let grid = CanvasTiles(width: 1200, height: 1200, side: 16)
+    var stamp = stamps[0]
+    stamp.pos = SIMD2(600, 600)
+    stamp.pressure = 0.8
+    stamp.reservoir = 0.42
+    stamp.dir = SIMD2(1, 0)
+    var nib = fast
+    nib.azimuth = false
+    nib.angle = .pi / 2
+    nib.rotation = 1
+    nib.roundness = 0.45
+    nib.scatter = 0
+    let box = grid.stampContact(stamp, radius: 200, tip: nib)
+    check(box.width < 140 && box.height >= 320 && box.height < 330,
+          "a narrow rotated stamp visits a smaller rectangle")
+    let q = nib.roundness * (fd.roundnessMinimum + (1 - fd.roundnessMinimum) * stamp.reservoir)
+    var covers = true
+    for scatter: Float in [0, 0.03, 0.5] {
+        nib.scatter = scatter
+        for i in -12...12 {
+            let theta = Float(i) * .pi / 12
+            stamp.dir = SIMD2(cos(theta), sin(theta))
+            let rect = grid.stampContact(stamp, radius: 200, tip: nib)
+            for delta: Float in [-1, 0, 1] {
+                let a = nib.angle + theta + delta * scatter * .pi
+                let x = 160 * (abs(cos(a)) + q * abs(sin(a)))
+                let y = 160 * (abs(sin(a)) + q * abs(cos(a)))
+                covers = covers && Float(rect.x0) <= 599 - x && Float(rect.x1) >= 601 + x
+                    && Float(rect.y0) <= 599 - y && Float(rect.y1) >= 601 + y
+            }
+        }
+    }
+    check(covers, "all rotated stamp corners and their composite margin stay inside scheduled tiles")
+    nib.scatter = 0
+    nib.azimuth = true
+    check(grid.stampContact(stamp, radius: 200, tip: nib).width > 320,
+          "Pencil azimuth allows any stamp orientation")
+    nib.azimuth = false
+    stamp.turn = .pi / 2
+    check(grid.stampContact(stamp, radius: 200, tip: nib).width > 320,
+          "a rotated pattern copy allows any stamp orientation")
+
     var previous = response.numbers
     previous[0] = 1
     previous[5] = 1

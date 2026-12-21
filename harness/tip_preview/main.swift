@@ -3,6 +3,7 @@
 // the app's stroke at about the same size and path, to set side by side.
 //
 //   [TIP_STROKE=points.json] [TIP_LEAN=1] [TIP_SIZE=1] [TIP_GLAZE=1] [TIP_DRAG=k]
+//   [TIP_SAVED=1] use the imported sliders for every brush in a set
 //   tip_preview <default.metallib> <Procreate's images> <out folder> a.brush ...
 //
 // The images are only read; the brushes are kept in a folder of their own
@@ -32,7 +33,9 @@ view.isPaused = true
 view.autoResizeDrawable = false
 // Procreate's previews are 1060 x 324 at 264 ppi, as this canvas is.
 let comparison = ProcessInfo.processInfo.environment["TIP_COMPARE"]
-let width = comparison == nil ? 1060 : 2732, height = comparison == nil ? 324 : 2048
+let benchNames = ProcessInfo.processInfo.environment["TIP_BENCH"]
+let small = comparison == nil && benchNames == nil
+let width = small ? 1060 : 2732, height = small ? 324 : 2048
 view.drawableSize = CGSize(width: width, height: height)
 var clock = CACurrentMediaTime()
 
@@ -68,8 +71,8 @@ let previewStroke: [PreviewPoint]? = ProcessInfo.processInfo.environment["TIP_ST
     try? JSONDecoder().decode([PreviewPoint].self, from: Data(contentsOf: URL(fileURLWithPath: $0)))
 }
 
-func stroke(_ tip: BrushTip, radius: Float, lean: Float?) {
-    var t = ToolState(kind: .imported, radius: radius, load: 1, water: 0, color: SIMD3(0.005, 0.005, 0.006))
+func stroke(_ tip: BrushTip, radius: Float, lean: Float?, load: Float) {
+    var t = ToolState(kind: .imported, radius: radius, load: load, water: 0, color: SIMD3(0.005, 0.005, 0.006))
     t.tip = tip
     renderer.tool = t
     if let pts = previewStroke, pts.count > 1 {
@@ -183,69 +186,164 @@ func compare(_ mode: String) throws {
     if !series { save(mode) }
 }
 
+// Two 240 Hz stylus samples per refresh. Wait for the GPU after each
+// frame so the times represent this stroke, without queued work.
+func benchmark(_ tip: BrushTip, entry e: ImportedBrushes.Entry) {
+    renderer.offscreen = true
+    renderer.newSeed = { StrokeEngine.seed(for: .imported) }
+    var gpu: [Double] = [], cpu: [Double] = []
+    var buffer: MTLCommandBuffer?
+    renderer.willCommit = { buffer = $0 }
+    func frame(_ measured: Bool) {
+        buffer = nil
+        let start = CACurrentMediaTime()
+        renderer.draw(in: view, at: clock)
+        let elapsed = 1000 * (CACurrentMediaTime() - start)
+        guard let cb = buffer else { return }
+        cb.waitUntilCompleted()
+        precondition(cb.status == .completed)
+        if measured {
+            gpu.append(1000 * (cb.gpuEndTime - cb.gpuStartTime))
+            cpu.append(elapsed)
+        }
+    }
+    renderer.prepareTip(tip.id)
+    frame(false)
+    for slider in [e.sizeSlider, max(e.sizeSlider, 0.75)] {
+        var brush = tip
+        if let second = e.second {
+            brush.second?.sizeScale = BrushTip.secondScale(slider: slider, first: e.settings, second: second.settings)
+        }
+        let diameter = BrushTip.diameter(slider: slider, settings: e.settings)
+        var tool = ToolState(kind: .imported, radius: diameter / 2,
+                             load: BrushTip.opacityLoad(slider: e.opacitySlider, settings: e.settings), color: .zero)
+        tool.tip = brush
+        renderer.tool = tool
+        gpu = []
+        cpu = []
+        for pass in 0..<4 {
+            renderer.clear()
+            clock += 0.5
+            frame(false)
+            let start = clock
+            let samples = 80
+            func sample(_ i: Int) -> StylusSample {
+                let u = Float(i) / Float(samples)
+                return StylusSample(position: SIMD2(320 + u * 2048, 1024 + 180 * sin(2 * Float.pi * u)),
+                                    force: 0.22 + 0.44 * sin(Float.pi * u), altitude: 1,
+                                    azimuth: SIMD2(0.6, 0.8), timestamp: start + Double(i) / 240)
+            }
+            renderer.strokeBegan(sample(0))
+            for i in stride(from: 2, through: samples, by: 2) {
+                renderer.strokeMoved(sample(i - 1))
+                if i == samples { renderer.strokeEnded(sample(i)) } else { renderer.strokeMoved(sample(i)) }
+                clock = start + Double(i) / 240
+                frame(pass != 0)
+            }
+        }
+        func p95(_ times: [Double]) -> Double { times.sorted()[times.count * 95 / 100] }
+        precondition(!gpu.isEmpty)
+        print(String(format: "%@ %.0f px, %d frames, GPU mean %.3f p95 %.3f ms, CPU mean %.3f p95 %.3f ms",
+                     tip.name, diameter, gpu.count, gpu.reduce(0,+) / Double(gpu.count), p95(gpu),
+                     cpu.reduce(0,+) / Double(cpu.count), p95(cpu)))
+    }
+    renderer.willCommit = nil
+    renderer.forgetTip(tip.id)
+}
+
+if let names = benchNames {
+    let requested = Set(names.split(separator: ",").map(String.init))
+    var found = Set<String>()
+    for file in args.dropFirst(4) {
+        for tip in try store.import(URL(fileURLWithPath: file), staged: true) where requested.contains(tip.name) {
+            try store.prepare(tip.id)
+            benchmark(tip, entry: store.entry(tip.id)!)
+            found.insert(tip.name)
+        }
+    }
+    try? FileManager.default.removeItem(at: work)
+    precondition(found == requested, "Unmatched brushes: \(requested.subtracting(found))")
+    exit(0)
+}
+
 if let comparison {
     try compare(comparison)
     try? FileManager.default.removeItem(at: work)
     exit(0)
 }
 
+// Use the sheet's path even for large sets. Keep one brush's images
+// resident at a time and use the same seed across comparison runs.
+renderer.newSeed = { StrokeEngine.seed(for: .imported) }
 for file in args.dropFirst(4) {
-    for tip in (try? store.import(URL(fileURLWithPath: file))) ?? [] {
-        let e = store.entry(tip.id)!
-        // The preview's tip: Procreate's Size slider at previewSize
-        // (BrushTip.diameter). No one rule fits every preview (Meander's
-        // is 61 px, this 71; Platypus's is between this and 530 x
-        // previewSize). TIP_SIZE: a share of it, to fit by eye.
-        let scale = Float(ProcessInfo.processInfo.environment["TIP_SIZE"] ?? "") ?? 1
-        let slider = Float(e.settings["previewSize"]?.number ?? 0.3)
-        let size = BrushTip.diameter(slider: slider, settings: e.settings) * scale
-        _ = canvas()
-        renderer.clear()
-        _ = canvas()
-        clock += 5
-        let t0 = CACurrentMediaTime()
-        // Procreate leans the Pencil for its preview (previewTiltEnabled):
-        // previewTiltAngleOffset round from the canvas's up, anticlockwise
-        // as the canvas is drawn (Platypus's bar lies so, about 57° from
-        // the stroke). TIP_LEAN=1: the other way.
-        let sign: Float = ProcessInfo.processInfo.environment["TIP_LEAN"] == "1" ? 1 : -1
-        let lean = e.settings["previewTiltEnabled"] == .flag(true)
-            ? sign * Float(e.settings["previewTiltAngleOffset"]?.number ?? 0) - .pi / 2 : nil
-        // TIP_GLAZE=1: the rendering modes' glaze read the other way.
-        var drawn = tip
-        if let sub = e.second {
-            drawn.second?.sizeScale = BrushTip.secondScale(slider: slider, first: e.settings, second: sub.settings)
-        }
-        if ProcessInfo.processInfo.environment["TIP_GLAZE"] == "1" { drawn.maxTransfer.toggle() }
-        // TIP_DRAG: a Moving grain dragged that share as far.
-        if let k = ProcessInfo.processInfo.environment["TIP_DRAG"].flatMap(Float.init) { drawn.grainMovement *= k }
-        stroke(drawn, radius: max(size / 2, 2), lean: lean)
-        let image = canvas()
-        let ms = (CACurrentMediaTime() - t0) * 1000
-        let c = CGContext(data: nil, width: width, height: height * 2 + 8, bitsPerComponent: 8, bytesPerRow: 0,
-                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
-        c.setFillColor(gray: 1, alpha: 1)
-        c.fill(CGRect(x: 0, y: 0, width: width, height: height * 2 + 8))
-        c.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-        if let s = CGImageSourceCreateWithURL(store.thumbnailURL(tip.id) as CFURL, nil),
-           let thumb = CGImageSourceCreateImageAtIndex(s, 0, nil) {
-            // White on clear: its alpha as black paint.
-            let r = CGRect(x: 0, y: height + 8, width: width, height: height)
-            c.saveGState()
-            c.beginTransparencyLayer(auxiliaryInfo: nil)
-            c.draw(thumb, in: r)
-            c.setBlendMode(.sourceIn)
-            c.setFillColor(gray: 0, alpha: 1)
-            c.fill(r)
-            c.endTransparencyLayer()
-            c.restoreGState()
-        }
-        let url = out.appendingPathComponent(tip.name.replacingOccurrences(of: "/", with: "-") + ".png")
-        let d = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil)!
-        CGImageDestinationAddImage(d, c.makeImage()!, nil)
-        _ = CGImageDestinationFinalize(d)
-        print(String(format: "%@: tip %.0f px, spacing %.1f%%, drawn in %.0f ms%@", tip.name, size, tip.spacing * 100, ms,
-                     e.lacksShape || e.lacksGrain ? " (an image not found)" : ""))
+    let tips = try store.import(URL(fileURLWithPath: file), staged: true)
+    for tip in tips {
+        try store.prepare(tip.id)
+        defer { renderer.forgetTip(tip.id) }
+        autoreleasepool { preview(tip) }
     }
 }
 try? FileManager.default.removeItem(at: work)
+
+func preview(_ tip: BrushTip) {
+    let e = store.entry(tip.id)!
+    // The preview's tip: Procreate's Size slider at previewSize
+    // (BrushTip.diameter). No one rule fits every preview (Meander's
+    // is 61 px, this 71; Platypus's is between this and 530 x
+    // previewSize). TIP_SIZE: a share of it, to fit by eye.
+    let scale = Float(ProcessInfo.processInfo.environment["TIP_SIZE"] ?? "") ?? 1
+    // Some brushsets store zero for previewSize, including broad washes.
+    // The sheet uses the paint sliders, which are a better fallback.
+    let saved = ProcessInfo.processInfo.environment["TIP_SAVED"] == "1"
+    let preview = Float(e.settings["previewSize"]?.number ?? 0)
+    let slider = saved || preview <= 0 ? e.sizeSlider : preview
+    let load = saved ? BrushTip.opacityLoad(slider: e.opacitySlider, settings: e.settings) : 1
+    let size = BrushTip.diameter(slider: slider, settings: e.settings) * scale
+    _ = canvas()
+    renderer.clear()
+    _ = canvas()
+    clock += 5
+    let t0 = CACurrentMediaTime()
+    // Procreate leans the Pencil for its preview (previewTiltEnabled):
+    // previewTiltAngleOffset round from the canvas's up, anticlockwise
+    // as the canvas is drawn (Platypus's bar lies so, about 57° from
+    // the stroke). TIP_LEAN=1: the other way.
+    let sign: Float = ProcessInfo.processInfo.environment["TIP_LEAN"] == "1" ? 1 : -1
+    let lean = e.settings["previewTiltEnabled"] == .flag(true)
+        ? sign * Float(e.settings["previewTiltAngleOffset"]?.number ?? 0) - .pi / 2 : nil
+    // TIP_GLAZE=1: the rendering modes' glaze read the other way.
+    var drawn = tip
+    if let sub = e.second {
+        drawn.second?.sizeScale = BrushTip.secondScale(slider: slider, first: e.settings, second: sub.settings)
+    }
+    if ProcessInfo.processInfo.environment["TIP_GLAZE"] == "1" { drawn.maxTransfer.toggle() }
+    // TIP_DRAG: a Moving grain dragged that share as far.
+    if let k = ProcessInfo.processInfo.environment["TIP_DRAG"].flatMap(Float.init) { drawn.grainMovement *= k }
+    stroke(drawn, radius: max(size / 2, saved ? 0.5 : 2), lean: lean, load: load)
+    let image = canvas()
+    let ms = (CACurrentMediaTime() - t0) * 1000
+    let c = CGContext(data: nil, width: width, height: height * 2 + 8, bitsPerComponent: 8, bytesPerRow: 0,
+                      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    c.setFillColor(gray: 1, alpha: 1)
+    c.fill(CGRect(x: 0, y: 0, width: width, height: height * 2 + 8))
+    c.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+    if let s = CGImageSourceCreateWithURL(store.thumbnailURL(tip.id) as CFURL, nil),
+       let thumb = CGImageSourceCreateImageAtIndex(s, 0, nil) {
+        // White on clear: its alpha as black paint.
+        let r = CGRect(x: 0, y: height + 8, width: width, height: height)
+        c.saveGState()
+        c.beginTransparencyLayer(auxiliaryInfo: nil)
+        c.draw(thumb, in: r)
+        c.setBlendMode(.sourceIn)
+        c.setFillColor(gray: 0, alpha: 1)
+        c.fill(r)
+        c.endTransparencyLayer()
+        c.restoreGState()
+    }
+    let url = out.appendingPathComponent(tip.name.replacingOccurrences(of: "/", with: "-") + ".png")
+    let d = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil)!
+    CGImageDestinationAddImage(d, c.makeImage()!, nil)
+    _ = CGImageDestinationFinalize(d)
+    print(String(format: "%@: tip %.0f px, spacing %.1f%%, drawn in %.0f ms%@", tip.name, size, tip.spacing * 100, ms,
+                 e.lacksShape || e.lacksGrain ? " (an image not found)" : ""))
+}

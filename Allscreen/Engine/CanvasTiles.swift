@@ -29,6 +29,39 @@ struct CanvasTiles {
                  tipJitter: Float = 0) -> PixelRect {
         let (centre, extent) = contactBox(dab, kind: kind, radius: radius, pencilHardness: pencilHardness,
                                           tipJitter: tipJitter)
+        return clipped(centre, extent)
+    }
+
+    /// Prepared tip stamps have already been scattered to their actual
+    /// centres. Bound the rotated rectangle, including pressure squash,
+    /// instead of visiting the enclosing square for every dab.
+    func stampContact(_ d: Dab, radius: Float, tip: BrushTip) -> PixelRect {
+        let r = max(0.5, radius * min(max(d.pressure, 0), 1))
+        var q = min(max(tip.roundness, 0.05), 1)
+        if let dynamics = tip.dynamics, dynamics.version >= 2 {
+            let p = min(max(d.reservoir, 0), 1)
+            q *= max(0.05, dynamics.roundnessMinimum + (1 - dynamics.roundnessMinimum) * p)
+        }
+        let diagonal = (1 + q * q).squareRoot()
+        var extent = SIMD2<Float>(repeating: diagonal)
+        // Use the full diagonal for azimuth or wide random rotations.
+        // For small scatter each corner moves by at most radius * angle.
+        // On a leftward horizontal stroke atan2 may yield either sign
+        // of pi on the GPU. Partial turns can give different bounds.
+        let ambiguous = d.dir.x < 0 && d.dir.y == 0 && tip.rotation != 0 && abs(tip.rotation) != 1
+        // Pattern copies rotate or mirror the whole frame after scatter.
+        if d.turn == 0, !tip.azimuth && tip.scatter < 0.15 && abs(tip.angle) < 100,
+           !ambiguous, d.dir.x != 0 || d.dir.y != 0 {
+            let angle = tip.angle + tip.rotation * atan2f(d.dir.y, d.dir.x)
+            let x = abs(cosf(angle)), y = abs(sinf(angle))
+            let extra = diagonal * Float.pi * tip.scatter
+            extent = SIMD2(min(diagonal, x + q * y + extra), min(diagonal, y + q * x + extra))
+        }
+        // Allow for Metal fast math and a one-pixel composite margin.
+        return clipped(d.pos, extent * r + SIMD2(repeating: 2 + r * 0.002))
+    }
+
+    private func clipped(_ centre: SIMD2<Float>, _ extent: SIMD2<Float>) -> PixelRect {
         return PixelRect(x0: max(0, Int(floor(centre.x - extent.x))),
                          y0: max(0, Int(floor(centre.y - extent.y))),
                          x1: min(width, Int(ceil(centre.x + extent.x)) + 1),
@@ -149,6 +182,11 @@ struct DabBins {
     private var masks: [UInt32]
     private var tiles: [Int] = []
     init(capacity: Int) { masks = Array(repeating: 0, count: capacity) }
+
+    /// Keep a single mutable access to the bins for the whole rectangle.
+    mutating func insert(_ rect: PixelRect, grid: CanvasTiles, bit: UInt32) {
+        grid.forEachTile(rect) { insert(tile: $0, bit: bit) }
+    }
 
     mutating func insert(tile: Int, bit: UInt32) {
         if masks[tile] == 0 { tiles.append(tile) }

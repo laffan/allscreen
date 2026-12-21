@@ -5713,7 +5713,7 @@ final class CanvasViewController: UIViewController {
         // nor, unless it is a brush for it, while the Import Brush sheet is.)
         let brush = first.ext == "brush" || first.ext == "brushset"
         guard renderer != nil, !opening, !importing, !(presentedViewController is UIAlertController),
-              brush || importSheet?.presentingViewController == nil else {
+              importSheet?.finishing != true, brush || importSheet?.presentingViewController == nil else {
             if !importing { showImportProgress(first.name, .waiting, 0) }
             guard !incomingRetry else { return }
             incomingRetry = true
