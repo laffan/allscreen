@@ -428,9 +428,7 @@ final class ImportBrushViewController: UIViewController, UIDocumentPickerDelegat
             opacitySlider.value = e.opacitySlider
         }
         paper?.drawingDisabled = entry == nil
-        paperHint.text = entry == nil
-            ? "Add a brush, then choose it to try it here."
-            : "Try “\(entry?.tip.name ?? "")” here with the Pencil or a finger."
+        paperHint.text = entry.map { "Try “\($0.tip.name)” here with the Pencil or a finger." }
     }
 
     private func showFoot(_ brushes: [BrushTip]) {

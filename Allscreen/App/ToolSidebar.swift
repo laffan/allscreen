@@ -1095,29 +1095,35 @@ enum ToolArt {
     /// the left (the screen's edge). `selected` marks its place on the
     /// paper; `inverted` (the brush erases) paints that and leaves the
     /// stroke bare. A brush whose file had no preview has its name there.
+    /// A preset's (`mark`: how wide its brush's marks are, in points) is as
+    /// thick as that makes it (see thickness), and lighter the lower its
+    /// `opacity`.
     static func preview(_ id: String, name: String, width: CGFloat, inset: CGFloat, color: SIMD3<Float>,
-                        selected: Bool, inverted: Bool) -> UIImage {
+                        selected: Bool, inverted: Bool, mark: CGFloat? = nil, opacity: CGFloat = 1) -> UIImage {
         let paint = UIColor(red: CGFloat(color.x), green: CGFloat(color.y), blue: CGFloat(color.z), alpha: 1)
-        let size = CGSize(width: width, height: previewHeight)
+        let stroke = stroke(of: id, width: width, mark: mark)
+        let size = CGSize(width: width, height: stroke?.size.height ?? previewHeight)
+        // The faintest still shows on the paper.
+        let seen = 0.25 + 0.75 * min(max(opacity, 0), 1)
         return UIGraphicsImageRenderer(size: size, format: previewFormat).image { ctx in
             if selected || inverted {
                 // Rounded at its right end; the left is off the screen.
-                let mark = CGRect(x: -20, y: 3, width: 20 + width - inset + 4, height: size.height - 6)
+                let place = CGRect(x: -20, y: 3, width: 20 + width - inset + 4, height: size.height - 6)
                 (inverted ? paint : UIColor.systemBlue.withAlphaComponent(0.16)).setFill()
-                UIBezierPath(roundedRect: mark, cornerRadius: 8).fill()
+                UIBezierPath(roundedRect: place, cornerRadius: 8).fill()
             }
-            if let stroke = stroke(of: id, width: width) {
+            if let stroke {
                 let at = CGRect(origin: CGPoint(x: -inset, y: 0), size: size)
                 if inverted {
-                    stroke.draw(in: at, blendMode: .destinationOut, alpha: 1)
+                    stroke.draw(in: at, blendMode: .destinationOut, alpha: seen)
                 } else {
-                    stroke.withTintColor(paint, renderingMode: .alwaysOriginal).draw(in: at)
+                    stroke.withTintColor(paint, renderingMode: .alwaysOriginal).draw(in: at, blendMode: .normal, alpha: seen)
                 }
             } else {
                 let style = NSMutableParagraphStyle()
                 style.alignment = .center
                 let text = NSAttributedString(string: name, attributes: [
-                    .font: UIFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: paint, .paragraphStyle: style,
+                    .font: UIFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: paint.withAlphaComponent(seen), .paragraphStyle: style,
                 ])
                 let room = CGRect(x: 4, y: 6, width: width - inset - 4, height: size.height - 12)
                 let fits: NSStringDrawingOptions = [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
@@ -1137,14 +1143,24 @@ enum ToolArt {
         return format
     }()
 
+    /// How thick a preset's stroke is drawn for marks `mark` points across:
+    /// as they are up to 7 points, then as the square root, so the largest
+    /// (hundreds of points) fit and four times the size is twice as thick.
+    private static func thickness(_ mark: CGFloat) -> CGFloat {
+        max(min(mark, (mark * 7).squareRoot(), previewHeight), 1)
+    }
+
     /// The right end of Procreate's preview of an imported brush, as a
     /// template `width` points wide, its last mark against the right; nil if
     /// its file had none. The previews all have the same frame, made
     /// previewHeight tall here, so a fine brush stays fine beside a broad
     /// one. The stroke is centred up and down; one its frame cut off fades
-    /// out there.
-    private static func stroke(of id: String, width: CGFloat) -> UIImage? {
-        if let image = strokes.object(forKey: id as NSString) { return image }
+    /// out there. For a preset (`mark`) it is made as thick as its marks
+    /// are, and as tall as that takes; lengthwise it always runs off the
+    /// left, and shows more than its tapered end.
+    private static func stroke(of id: String, width: CGFloat, mark: CGFloat?) -> UIImage? {
+        let key = (mark.map { "\(id) \(Int(($0 * 2).rounded()))" } ?? id) as NSString
+        if let image = strokes.object(forKey: key) { return image }
         guard let whole = UIImage(contentsOfFile: ImportedBrushes.shared.thumbnailURL(id).path)?.cgImage,
               whole.width > 0, whole.height > 0 else { return nil }
         // Where its marks are, a pixel to a point.
@@ -1155,29 +1171,45 @@ enum ToolArt {
                       space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue)?
                 .draw(whole, in: CGRect(x: 0, y: 0, width: w, height: h))
         }
-        guard let end = (0..<w).last(where: { x in (0..<h).contains { alpha[$0 * w + x] > 8 } }) else { return nil }
-        let first = max(end + 1 - Int(width), 0)
-        let rows = (0..<h).filter { y in (first...end).contains { alpha[y * w + $0] > 8 } }
-        guard let top = rows.first, let last = rows.last else { return nil }
+        // Its marks in a column, top to bottom.
+        func marks(_ x: Int) -> ClosedRange<Int>? {
+            guard let top = (0..<h).first(where: { alpha[$0 * w + x] > 8 }),
+                  let last = (0..<h).last(where: { alpha[$0 * w + x] > 8 }) else { return nil }
+            return top...last
+        }
+        let columns = (0..<w).map(marks)
+        guard let end = columns.lastIndex(where: { $0 != nil }), let start = columns.firstIndex(where: { $0 != nil }) else { return nil }
+        func shown(_ across: CGFloat) -> [ClosedRange<Int>] {
+            columns[max(end + 1 - Int(across.rounded(.up)), 0)...end].compactMap { $0 }
+        }
+        var scale = CGSize(width: 1, height: 1)
+        if let mark {
+            let thick = shown(width).map(\.count).sorted()
+            scale.height = thickness(mark) / CGFloat(thick[(thick.count - 1) * 9 / 10])
+            scale.width = min(max(scale.height, width / CGFloat(end + 1 - start)), 1.4)
+        }
+        let rows = shown(width / scale.width)
+        guard let top = rows.map(\.lowerBound).min(), let last = rows.map(\.upperBound).max() else { return nil }
         let cutTop = top == 0, cutFoot = last == h - 1
-        let down = cutTop || cutFoot ? 0 : (h - top - last - 1) / 2
-        let size = CGSize(width: width, height: previewHeight)
-        let image = UIGraphicsImageRenderer(size: size, format: previewFormat).image { ctx in
+        let tall = mark == nil ? previewHeight : max((CGFloat(last + 1 - top) * scale.height).rounded(.up) + 14, 40)
+        let y = mark == nil && (cutTop || cutFoot) ? 0 : (tall - CGFloat(top + last + 1) * scale.height) / 2
+        let frame = CGRect(x: width - CGFloat(end + 1) * scale.width, y: y,
+                           width: CGFloat(w) * scale.width, height: CGFloat(h) * scale.height)
+        let image = UIGraphicsImageRenderer(size: CGSize(width: width, height: tall), format: previewFormat).image { ctx in
             let g = ctx.cgContext
             g.interpolationQuality = .high
-            UIImage(cgImage: whole).draw(in: CGRect(x: width - CGFloat(end + 1), y: CGFloat(down),
-                                                    width: CGFloat(w), height: CGFloat(h)))
-            let fade: CGFloat = 14
+            UIImage(cgImage: whole).draw(in: frame)
+            let fade = 14 * scale.height
             guard cutTop || cutFoot,
                   let clear = CGGradient(colorsSpace: nil, colors: [UIColor.black.cgColor, UIColor.clear.cgColor] as CFArray,
                                          locations: [0, 1]) else { return }
             g.setBlendMode(.destinationOut)
-            if cutTop { g.drawLinearGradient(clear, start: .zero, end: CGPoint(x: 0, y: fade), options: []) }
+            if cutTop { g.drawLinearGradient(clear, start: CGPoint(x: 0, y: frame.minY), end: CGPoint(x: 0, y: frame.minY + fade), options: []) }
             if cutFoot {
-                g.drawLinearGradient(clear, start: CGPoint(x: 0, y: size.height), end: CGPoint(x: 0, y: size.height - fade), options: [])
+                g.drawLinearGradient(clear, start: CGPoint(x: 0, y: frame.maxY), end: CGPoint(x: 0, y: frame.maxY - fade), options: [])
             }
         }.withRenderingMode(.alwaysTemplate)
-        strokes.setObject(image, forKey: id as NSString)
+        strokes.setObject(image, forKey: key)
         return image
     }
 
@@ -1446,12 +1478,16 @@ enum ToolArt {
 /// a seam (Assets.xcassets/Paper, cut by Carnet's harness/paper_strip.cpp).
 final class PaperStrip: UIView {
     private let sheet = UIImage(named: "paper-strip")
+    private let start: CGFloat
     private let middle = UIView()
     private let top = UIImageView(), foot = UIImageView()
     private var drawn: CGFloat = 0
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    /// `start`: how far down the picture the sheet begins, so two sheets
+    /// in sight aren't torn alike.
+    init(from start: CGFloat = 0) {
+        self.start = start
+        super.init(frame: .zero)
         isUserInteractionEnabled = false
         middle.clipsToBounds = true
         for v in [middle, top, foot] { addSubview(v) }
@@ -1470,14 +1506,14 @@ final class PaperStrip: UIView {
             let y = v === top ? 0 : height - torn.size.height
             v.frame = CGRect(origin: CGPoint(x: 0, y: y), size: torn.size)
             v.image = UIGraphicsImageRenderer(size: torn.size).image { _ in
-                for at in Self.repeats(of: sheet, from: y, to: y + torn.size.height) { sheet.draw(at: CGPoint(x: 0, y: at - y)) }
+                for at in repeats(of: sheet, from: y, to: y + torn.size.height) { sheet.draw(at: CGPoint(x: 0, y: at - y)) }
                 torn.draw(at: .zero, blendMode: .destinationIn, alpha: 1)
             }
         }
         let from = top.frame.maxY, to = max(foot.frame.minY, from)
         middle.frame = CGRect(x: 0, y: from, width: sheet.size.width, height: to - from)
         for v in middle.subviews { v.removeFromSuperview() }
-        for at in Self.repeats(of: sheet, from: from, to: to) {
+        for at in repeats(of: sheet, from: from, to: to) {
             let v = UIImageView(image: sheet)
             v.frame.origin = CGPoint(x: 0, y: at - from)
             middle.addSubview(v)
@@ -1485,9 +1521,9 @@ final class PaperStrip: UIView {
     }
 
     /// Where the repeats of the picture that show between two heights start.
-    private static func repeats(of sheet: UIImage, from: CGFloat, to: CGFloat) -> [CGFloat] {
+    private func repeats(of sheet: UIImage, from: CGFloat, to: CGFloat) -> [CGFloat] {
         let tall = sheet.size.height
-        return Array(stride(from: (from / tall).rounded(.down) * tall, to: to, by: tall))
+        return Array(stride(from: ((from + start) / tall).rounded(.down) * tall - start, to: to, by: tall))
     }
 }
 

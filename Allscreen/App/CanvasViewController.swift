@@ -65,6 +65,11 @@ final class CanvasViewController: UIViewController {
     private let importedSection = BarView()
     private let importedList = JiggleList(axis: .vertical, inset: .zero)
     private var importedButtons: [String: UIButton] = [:]
+    /// Their presets (+ in their settings), under them on a sheet of paper
+    /// of their own: each a stroke of its brush at its size and opacity.
+    private let importedPresetSection = BarView()
+    private let importedPresetList = JiggleList(axis: .vertical, inset: .zero)
+    private var importedPresetButtons: [(preset: ImportedBrushes.Preset, button: UIButton)] = []
     private var currentImportedTip: BrushTip?
     /// The Import Brush sheet, while it is up.
     private weak var importSheet: ImportBrushViewController?
@@ -156,15 +161,18 @@ final class CanvasViewController: UIViewController {
     private var brushActive: Bool { !moveMode && !cutMode && !stampMode && !textMode }
     /// The current paper, for the pencil and ink presets to lie on.
     // The sidebar runs on a rail of its own from the top bar's bottom edge
-    // to the bottom of the screen, slid up and down by its handle (right of
-    // the presets' +); nil offset: centred, as it starts. Nothing else is
-    // laid out from it.
+    // to the bottom of the screen, slid up and down by dragging it; nil
+    // offset: centred, as it starts. Nothing else is laid out from it.
     private let sidebarClip = PassThroughView()
-    private let sidebarHandle = UIView()
+    /// Move, Zoom and the rest under the tools (how far the sidebar slides
+    /// goes by it, see clampedSidebarOffset).
+    private let viewTray = UIView()
+    /// Slides the sidebar, from anywhere on it but a setting.
+    private let sidebarPan = UIPanGestureRecognizer()
     private var sidebarArea: UILayoutGuide?
     private var sidebarOffset: CGFloat?
     private var sidebarTop: NSLayoutConstraint?
-    private var handleDragStart: CGFloat = 0
+    private var sidebarDragStart: CGFloat = 0
     private static let sidebarOffsetKey = "SidebarTop"
     /// The brushes used last, in a list from the clock beside the presets' +.
     private var recentBrushes: [ToolPreset] = []
@@ -1077,7 +1085,6 @@ final class CanvasViewController: UIViewController {
         addConfig.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)
         addPresetButton.configuration = addConfig
         addPresetButton.accessibilityLabel = "Save preset"
-        addPresetButton.accessibilityHint = "Saves the brush and its settings; its presets show under its picture."
         addPresetButton.addAction(UIAction { [weak self] _ in self?.savePreset() }, for: .touchUpInside)
         addPresetButton.translatesAutoresizingMaskIntoConstraints = false
         addPresetButton.heightAnchor.constraint(equalToConstant: 34).isActive = true
@@ -1111,28 +1118,8 @@ final class CanvasViewController: UIViewController {
         buildGuideTray()
         buildSelectTray()
 
-        // Under the tools: the handle that slides the sidebar, then Move,
-        // Zoom and the brushes used last.
+        // Under the tools: Move, Zoom and the brushes used last.
         let presetsPanel = makeSidebarPanel()
-        // A grey handle, in the middle: drag it to slide the whole sidebar
-        // up or down (tools can go out of sight under the top bar; the
-        // handle always shows). A double tap centres the sidebar again.
-        let grip = UIImageView(image: UIImage(systemName: "line.3.horizontal",
-                                              withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)))
-        grip.tintColor = UIColor(white: 0.5, alpha: 1)
-        grip.translatesAutoresizingMaskIntoConstraints = false
-        sidebarHandle.addSubview(grip)
-        sidebarHandle.isAccessibilityElement = true
-        sidebarHandle.accessibilityLabel = "Sidebar handle"
-        sidebarHandle.accessibilityHint = "Drag up or down to slide the sidebar. Double tap to centre it."
-        sidebarHandle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(sidebarHandleDragged(_:))))
-        let recentre = UITapGestureRecognizer(target: self, action: #selector(sidebarHandleDoubleTapped))
-        recentre.numberOfTapsRequired = 2
-        sidebarHandle.addGestureRecognizer(recentre)
-        sidebarHandle.translatesAutoresizingMaskIntoConstraints = false
-        let addRow = UIView()
-        addRow.translatesAutoresizingMaskIntoConstraints = false
-        addRow.addSubview(sidebarHandle)
         // Under Move and Zoom: the brushes used last.
         recentBrushButton.setImage(UIImage(systemName: "clock.arrow.circlepath",
                                            withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)),
@@ -1142,16 +1129,8 @@ final class CanvasViewController: UIViewController {
         recentBrushButton.addTarget(self, action: #selector(recentBrushesTapped), for: .touchUpInside)
         recentBrushButton.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            addRow.heightAnchor.constraint(equalToConstant: 28),
-            sidebarHandle.centerXAnchor.constraint(equalTo: addRow.centerXAnchor),
-            sidebarHandle.widthAnchor.constraint(equalToConstant: 44),
-            sidebarHandle.topAnchor.constraint(equalTo: addRow.topAnchor),
-            sidebarHandle.bottomAnchor.constraint(equalTo: addRow.bottomAnchor),
-            grip.centerXAnchor.constraint(equalTo: sidebarHandle.centerXAnchor),
-            grip.centerYAnchor.constraint(equalTo: sidebarHandle.centerYAnchor),
             recentBrushButton.widthAnchor.constraint(equalToConstant: 36),
             recentBrushButton.heightAnchor.constraint(equalToConstant: Self.recentBrushRowHeight),
-            addRow.widthAnchor.constraint(equalToConstant: Self.sidebarWidth),
         ])
         // Move, Zoom, Guides and the recent brushes in a tray of their own, as the
         // brush settings are, so they show over a light page or background.
@@ -1162,7 +1141,6 @@ final class CanvasViewController: UIViewController {
         viewTrayStack.layoutMargins = UIEdgeInsets(top: 6, left: 0, bottom: 4, right: 0)
         viewTrayStack.isLayoutMarginsRelativeArrangement = true
         viewTrayStack.translatesAutoresizingMaskIntoConstraints = false
-        let viewTray = UIView()
         viewTray.backgroundColor = BarView.fill
         viewTray.layer.cornerRadius = Self.toolCorner
         viewTray.layer.cornerCurve = .continuous
@@ -1176,24 +1154,19 @@ final class CanvasViewController: UIViewController {
             viewTrayStack.leadingAnchor.constraint(equalTo: viewTray.leadingAnchor),
             viewTrayStack.trailingAnchor.constraint(equalTo: viewTray.trailingAnchor),
         ])
-        let navStack = UIStackView(arrangedSubviews: [addRow, viewTray])
-        navStack.axis = .vertical
-        navStack.alignment = .center
-        navStack.spacing = 8
-        navStack.setCustomSpacing(10, after: addRow)
-        navStack.translatesAutoresizingMaskIntoConstraints = false
-        presetsPanel.contentView.addSubview(navStack)
+        presetsPanel.contentView.addSubview(viewTray)
         palette.contentView.addSubview(toolList)
 
         // The sections, one above the other, centred top to bottom in the
         // space between the top bar and the bottom of the screen. When they
-        // are taller than that space, the handle slides them.
-        // Under them, the imported brushes.
-        let sidebar = UIStackView(arrangedSubviews: [palette, presetsPanel, importedSection])
+        // are taller than that space, dragging any of them slides them all.
+        // Under them, the imported brushes and their presets.
+        let sidebar = UIStackView(arrangedSubviews: [palette, presetsPanel, importedSection, importedPresetSection])
         sidebar.axis = .vertical
         sidebar.spacing = 8
         sidebar.setCustomSpacing(4, after: presetsPanel)
         sidebar.setCustomSpacing(4, after: importedSection)
+        sidebar.setCustomSpacing(4, after: importedPresetSection)
         sidebar.alignment = .leading
         sidebar.translatesAutoresizingMaskIntoConstraints = false
         // Clipped at the top bar's bottom edge, so what slides up goes out
@@ -1203,6 +1176,11 @@ final class CanvasViewController: UIViewController {
         view.addSubview(sidebarClip)
         sidebarClip.addSubview(sidebar)
         sidebarView = sidebar
+        // A finger or the Pencil slides it, from any part of it (a tap
+        // still picks a tool, and a hold puts them in order).
+        sidebarPan.addTarget(self, action: #selector(sidebarDragged(_:)))
+        sidebarPan.delegate = self
+        sidebar.addGestureRecognizer(sidebarPan)
         // The page's angle rides just above the sidebar's top, but never
         // under the top bar (over Move, if the sidebar has slid that high).
         var turnConfig = UIButton.Configuration.plain()
@@ -1224,7 +1202,7 @@ final class CanvasViewController: UIViewController {
         view.addLayoutGuide(area)
         sidebarArea = area
 
-        // The sidebar's top: where the handle left it, or centred (see
+        // The sidebar's top: where it was dragged to, or centred (see
         // layoutSidebar). Not required, so it can never pull on anything.
         let top = sidebar.topAnchor.constraint(equalTo: sidebarClip.topAnchor, constant: 12)
         top.priority = UILayoutPriority(999)
@@ -1257,15 +1235,10 @@ final class CanvasViewController: UIViewController {
 
             presetsPanel.widthAnchor.constraint(equalTo: palette.widthAnchor),
             importedSection.widthAnchor.constraint(equalTo: palette.widthAnchor),
-            importedList.topAnchor.constraint(equalTo: importedSection.contentView.topAnchor, constant: Self.paperMargin),
-            importedList.bottomAnchor.constraint(equalTo: importedSection.contentView.bottomAnchor, constant: -Self.paperMargin),
-            importedList.leadingAnchor.constraint(equalTo: importedSection.contentView.leadingAnchor),
-            importedList.trailingAnchor.constraint(equalTo: importedSection.contentView.trailingAnchor),
-            importedList.widthAnchor.constraint(equalToConstant: Self.sidebarWidth),
-            navStack.topAnchor.constraint(equalTo: presetsPanel.contentView.topAnchor, constant: 4),
-            navStack.bottomAnchor.constraint(equalTo: presetsPanel.contentView.bottomAnchor, constant: -4),
-            navStack.leadingAnchor.constraint(equalTo: presetsPanel.contentView.leadingAnchor),
-            navStack.trailingAnchor.constraint(equalTo: presetsPanel.contentView.trailingAnchor),
+            importedPresetSection.widthAnchor.constraint(equalTo: palette.widthAnchor),
+            viewTray.topAnchor.constraint(equalTo: presetsPanel.contentView.topAnchor, constant: 4),
+            viewTray.bottomAnchor.constraint(equalTo: presetsPanel.contentView.bottomAnchor, constant: -4),
+            viewTray.centerXAnchor.constraint(equalTo: presetsPanel.contentView.centerXAnchor),
         ])
         presets = ToolPreset.load()
         rebuildPresets()
@@ -1284,9 +1257,9 @@ final class CanvasViewController: UIViewController {
 
     // MARK: - Sliding the sidebar
 
-    /// Puts the sidebar's top where the handle left it (kept so the handle
-    /// shows), or, before it was moved, where the tools and presets are
-    /// centred in the space under the top bar.
+    /// Puts the sidebar's top where it was dragged to, or, before it was
+    /// moved, where the tools and presets are centred in the space under
+    /// the top bar.
     private func layoutSidebar() {
         guard let top = sidebarTop, let area = sidebarArea, let sidebar = sidebarView,
               sidebarClip.bounds.height > 0 else { return }
@@ -1295,8 +1268,7 @@ final class CanvasViewController: UIViewController {
         if let o = sidebarOffset {
             want = clampedSidebarOffset(o)
         } else {
-            // Centred; when taller than the space, from its top, but never
-            // so low that the handle goes off the bottom.
+            // Centred; when taller than the space, from its top.
             let content = sidebar.bounds.height
             var y = areaTop + max(0, (area.layoutFrame.height - content) / 2)
             // High enough to show an imported brush's settings, as they are
@@ -1311,27 +1283,30 @@ final class CanvasViewController: UIViewController {
         if abs(top.constant - want) > 0.5 { top.constant = want }
     }
 
-    /// The handle goes no lower than leaves it above the bottom of the
-    /// sidebar's space, and no higher than the top bar's bottom edge (the
-    /// tools above it go under the bar), or than shows the sidebar's foot
-    /// at the bottom of the space, whichever is higher up.
+    /// The sidebar goes down as far as keeps the tray of Move and Zoom above
+    /// the bottom of its space (or to its top, when the tools are taller
+    /// than that), and up as far as leaves that tray under the top bar, or
+    /// shows the sidebar's foot at the bottom of the space, whichever
+    /// is higher up.
     private func clampedSidebarOffset(_ offset: CGFloat) -> CGFloat {
         guard let sidebar = sidebarView, let area = sidebarArea, sidebarClip.bounds.height > 0 else { return offset }
-        let handle = sidebarHandle.convert(sidebarHandle.bounds, to: sidebar)
+        let tray = viewTray.convert(viewTray.bounds, to: sidebar)
+        let areaTop = area.layoutFrame.minY - sidebarClip.frame.minY
         let areaBottom = area.layoutFrame.maxY - sidebarClip.frame.minY
-        let lo = min(-handle.minY, areaBottom - sidebar.bounds.height)
-        let hi = areaBottom - handle.maxY - 6
-        return min(max(offset, lo), max(hi, lo))
+        let lo = min(areaTop - tray.minY, areaBottom - sidebar.bounds.height)
+        let hi = max(areaTop, areaBottom - tray.maxY - 6)
+        return min(max(offset, lo), hi)
     }
 
-    @objc private func sidebarHandleDragged(_ g: UIPanGestureRecognizer) {
+    @objc private func sidebarDragged(_ g: UIPanGestureRecognizer) {
         guard let top = sidebarTop else { return }
         switch g.state {
         case .began:
-            handleDragStart = top.constant
-            endReorder()
+            sidebarDragStart = top.constant
+            // A list being put in order stays so while it is slid itself.
+            if !allReorderLists.contains(where: { $0.isEditing && $0.bounds.contains(g.location(in: $0)) }) { endReorder() }
         case .changed:
-            sidebarOffset = clampedSidebarOffset(handleDragStart + g.translation(in: sidebarClip).y)
+            sidebarOffset = clampedSidebarOffset(sidebarDragStart + g.translation(in: sidebarClip).y)
             layoutSidebar()
         case .ended, .cancelled:
             if let o = sidebarOffset { UserDefaults.standard.set(Double(o), forKey: Self.sidebarOffsetKey) }
@@ -1340,13 +1315,15 @@ final class CanvasViewController: UIViewController {
         }
     }
 
-    @objc private func sidebarHandleDoubleTapped() {
-        UserDefaults.standard.removeObject(forKey: Self.sidebarOffsetKey)
-        sidebarOffset = nil
-        UIView.animate(withDuration: 0.25) {
-            self.layoutSidebar()
-            self.view.layoutIfNeeded()
+    /// Whether a touch may slide the sidebar: not on a setting, which it
+    /// slides instead, nor a resting palm.
+    private func slidesSidebar(_ touch: UITouch) -> Bool {
+        var v = touch.view
+        while let u = v, u !== sidebarView {
+            if u is ScrubControl { return false }
+            v = u.superview
         }
+        return touch.majorRadius - touch.majorRadiusTolerance < 55
     }
 
     /// A tool button's width; the settings tray under it is as wide.
@@ -1442,6 +1419,25 @@ final class CanvasViewController: UIViewController {
             b.configuration?.image = image.withRenderingMode(.alwaysOriginal)
             artHeights[button]?.constant = image.size.height
         }
+        // Their presets: the same at each one's size and opacity, the one
+        // the brush in use is set to marked as it is.
+        let inHand = brushActive && currentTool == .imported ? currentImportedTip.map {
+            ImportedBrushes.Preset(brush: $0.id, size: sizeScrub.value, opacity: loadScrub.value)
+        } : nil
+        for (preset, b) in importedPresetButtons {
+            let on = preset == inHand
+            let key = "preset \(steps(paint)) \(on && erasing) \(on)", button = ObjectIdentifier(b)
+            guard artHeights[button] != nil, artDrawn[button] != key,
+                  let e = ImportedBrushes.shared.entry(preset.brush) else { continue }
+            let mark = markWidth(radius: BrushTip.diameter(slider: preset.size, settings: e.settings) / 2)
+            let image = ToolArt.preview(preset.brush, name: "\(Self.percent(preset.size)) \(e.tip.name)", width: Self.sidebarWidth,
+                                        inset: on ? Self.strokeOut : Self.strokeIn, color: paint,
+                                        selected: on, inverted: on && erasing, mark: mark,
+                                        opacity: CGFloat(BrushTip.opacityLoad(slider: preset.opacity, settings: e.settings)))
+            artDrawn[button] = key
+            b.configuration?.image = image.withRenderingMode(.alwaysOriginal)
+            artHeights[button]?.constant = image.size.height
+        }
     }
 
     /// `color`, darkened as far as it takes to show on white paper (sRGB,
@@ -1504,7 +1500,7 @@ final class CanvasViewController: UIViewController {
     }
 
     private var allReorderLists: [JiggleList] {
-        [toolList, importedList] + Self.toolOrder.compactMap { presetLists[$0] }
+        [toolList, importedList, importedPresetList] + Self.toolOrder.compactMap { presetLists[$0] }
     }
 
     /// One section of the left sidebar (no tray: its icons sit on the gutter).
@@ -1821,6 +1817,10 @@ final class CanvasViewController: UIViewController {
     }
 
     private func savePreset() {
+        if brushActive, currentTool == .imported {
+            saveImportedPreset()
+            return
+        }
         guard brushActive, let preset = preset(of: currentTool) else { return }
         guard !presets.contains(preset) else { return }
         presets.append(preset)
@@ -2047,8 +2047,10 @@ final class CanvasViewController: UIViewController {
         dryTimeScrub.isHidden = kind != .ink
         dryButton.isHidden = kind != .ink
         stampScrub.isHidden = brush
-        // (Presets can't say which imported brush they are of.)
-        addPresetButton.isHidden = !brush || kind == .imported
+        addPresetButton.isHidden = !brush
+        addPresetButton.accessibilityHint = kind == .imported
+            ? "Saves the brush with its size and opacity; its presets show under the imported brushes."
+            : "Saves the brush and its settings; its presets show under its picture."
     }
 
     /// The imported brush's name at the head of its settings, in type small
@@ -5568,21 +5570,10 @@ final class CanvasViewController: UIViewController {
     /// The imported brushes under the presets: hold one to put them in
     /// order or delete one (the tray is put away meanwhile).
     private func buildImportedSection() {
-        importedSection.translatesAutoresizingMaskIntoConstraints = false
-        importedList.translatesAutoresizingMaskIntoConstraints = false
-        // One sheet of paper behind them all, and behind the settings.
-        let paper = PaperStrip()
-        paper.translatesAutoresizingMaskIntoConstraints = false
-        importedSection.contentView.addSubview(paper)
-        importedSection.contentView.addSubview(importedList)
-        NSLayoutConstraint.activate([
-            paper.topAnchor.constraint(equalTo: importedSection.contentView.topAnchor),
-            paper.bottomAnchor.constraint(equalTo: importedSection.contentView.bottomAnchor),
-            paper.leadingAnchor.constraint(equalTo: importedSection.contentView.leadingAnchor),
-            paper.trailingAnchor.constraint(equalTo: importedSection.contentView.trailingAnchor),
-        ])
-        importedList.stack.spacing = 0
-        importedList.stack.alignment = .center
+        // One sheet of paper behind them all, and behind the settings;
+        // another, torn from further down, behind their presets.
+        lay(importedList, on: PaperStrip(), in: importedSection)
+        lay(importedPresetList, on: PaperStrip(from: 234), in: importedPresetSection)
         importedList.isMovable = { [weak self] v in v !== self?.toolTray }
         importedList.willBeginEditing = { [weak self] in
             guard let self = self else { return }
@@ -5614,9 +5605,46 @@ final class CanvasViewController: UIViewController {
                 self.updateToolPalette()
             }
         }
+        importedPresetList.onMove = { [weak self] from, to in
+            guard let self = self, from < self.importedPresetButtons.count, to < self.importedPresetButtons.count else { return }
+            self.importedPresetButtons.insert(self.importedPresetButtons.remove(at: from), at: to)
+            ImportedBrushes.shared.setPresetOrder(self.importedPresetButtons.map(\.preset))
+        }
+        importedPresetList.onDelete = { [weak self] i in
+            guard let self = self, i < self.importedPresetButtons.count else { return }
+            ImportedBrushes.shared.deletePreset(self.importedPresetButtons[i].preset)
+            self.rebuildImportedPresets()
+        }
+        importedPresetList.onEditingChanged = { [weak self] on in
+            guard let self = self else { return }
+            self.reorderChanged(self.importedPresetList, editing: on)
+        }
         importedSection.isHidden = true
+        importedPresetSection.isHidden = true
         NotificationCenter.default.addObserver(self, selector: #selector(importedBrushesChanged(_:)),
                                                name: ImportedBrushes.didChange, object: nil)
+    }
+
+    /// A list of strokes on a sheet of paper that fills its section.
+    private func lay(_ list: JiggleList, on paper: PaperStrip, in section: BarView) {
+        list.stack.spacing = 0
+        list.stack.alignment = .center
+        section.translatesAutoresizingMaskIntoConstraints = false
+        for v in [paper, list] as [UIView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            section.contentView.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            paper.topAnchor.constraint(equalTo: section.contentView.topAnchor),
+            paper.bottomAnchor.constraint(equalTo: section.contentView.bottomAnchor),
+            paper.leadingAnchor.constraint(equalTo: section.contentView.leadingAnchor),
+            paper.trailingAnchor.constraint(equalTo: section.contentView.trailingAnchor),
+            list.topAnchor.constraint(equalTo: section.contentView.topAnchor, constant: Self.paperMargin),
+            list.bottomAnchor.constraint(equalTo: section.contentView.bottomAnchor, constant: -Self.paperMargin),
+            list.leadingAnchor.constraint(equalTo: section.contentView.leadingAnchor),
+            list.trailingAnchor.constraint(equalTo: section.contentView.trailingAnchor),
+            list.widthAnchor.constraint(equalToConstant: Self.sidebarWidth),
+        ])
     }
 
     /// A button for each imported brush, in their order (those there are
@@ -5652,8 +5680,54 @@ final class CanvasViewController: UIViewController {
             importedList.setItems(buttons)
         }
         importedSection.isHidden = buttons.isEmpty
+        rebuildImportedPresets()
         placeTray()
         updateToolPalette()
+    }
+
+    /// A button for each preset of the imported brushes, in their order
+    /// (drawn by refreshToolArt); their sheet shows only when there are any.
+    private func rebuildImportedPresets() {
+        for (_, b) in importedPresetButtons {
+            artHeights[ObjectIdentifier(b)] = nil
+            artDrawn[ObjectIdentifier(b)] = nil
+        }
+        importedPresetButtons = ImportedBrushes.shared.presets().map { preset in
+            let name = ImportedBrushes.shared.tip(preset.brush)?.name ?? ""
+            let b = makeArtButton(label: "\(name) preset, size \(Self.percent(preset.size)), opacity \(Self.percent(preset.opacity))")
+            b.configuration?.cornerStyle = .fixed
+            b.configuration?.background.cornerRadius = 0
+            b.accessibilityHint = "Hold to put the presets in order or delete them."
+            b.addAction(UIAction { [weak self] _ in self?.applyImportedPreset(preset) }, for: .touchUpInside)
+            return (preset, b)
+        }
+        importedPresetList.setItems(importedPresetButtons.map(\.button))
+        importedPresetSection.isHidden = importedPresetButtons.isEmpty
+        refreshToolArt()
+        view.setNeedsLayout()
+    }
+
+    private static func percent(_ v: Float) -> String { "\(Int((v * 100).rounded()))%" }
+
+    /// + in an imported brush's settings: the brush with its Size and
+    /// Opacity, among the presets under the imported brushes.
+    private func saveImportedPreset() {
+        guard let tip = currentImportedTip else { return }
+        let preset = ImportedBrushes.Preset(brush: tip.id, size: sizeScrub.value, opacity: loadScrub.value)
+        let added = ImportedBrushes.shared.addPreset(preset)
+        if added { rebuildImportedPresets() }
+        // Its place may be off the screen, below a long list of brushes.
+        view.layoutIfNeeded()
+        guard let b = importedPresetButtons.first(where: { $0.preset == preset })?.button, let area = sidebarArea,
+              !area.layoutFrame.contains(CGPoint(x: area.layoutFrame.midX, y: b.convert(b.bounds, to: view).midY)) else { return }
+        BriefNote.show(added ? "Preset saved under the imported brushes" : "Already saved under the imported brushes", in: view)
+    }
+
+    /// Takes up a preset: its brush, with its sliders as the preset has
+    /// them and its settings folded away.
+    private func applyImportedPreset(_ preset: ImportedBrushes.Preset) {
+        ImportedBrushes.shared.setSliders(preset.brush, size: preset.size, opacity: preset.opacity)
+        selectImported(preset.brush, showingSettings: false)
     }
 
     private func importedButtonTapped(_ id: String) {
@@ -5666,11 +5740,12 @@ final class CanvasViewController: UIViewController {
         selectImported(id)
     }
 
-    /// Takes up an imported brush, its settings showing.
-    private func selectImported(_ id: String) {
+    /// Takes up an imported brush, its settings showing (folded away for a
+    /// preset).
+    private func selectImported(_ id: String, showingSettings: Bool = true) {
         guard let tip = ImportedBrushes.shared.tip(id) else { return }
         currentImportedTip = tip
-        optionsCollapsed = false
+        optionsCollapsed = !showingSettings
         selectTool(.imported)
         renderer?.prepareTip(id)
     }
@@ -5701,8 +5776,10 @@ final class CanvasViewController: UIViewController {
             rebuildImportedButtons()
             return
         }
+        let presets = ImportedBrushes.shared.presets().contains { $0.brush == id }
         let alert = UIAlertController(title: "Delete “\(tip.name)”?",
-                                      message: "Drawings made with it redraw its strokes with a plain round tip.",
+                                      message: "Drawings made with it redraw its strokes with a plain round tip."
+                                          + (presets ? " Its presets are deleted too." : ""),
                                       preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in self?.rebuildImportedButtons() })
         alert.addAction(UIAlertAction(title: "Delete", style: .destructive) { _ in ImportedBrushes.shared.delete(id) })
@@ -6162,6 +6239,7 @@ extension CanvasViewController: UIGestureRecognizerDelegate {
     // A resting palm is not a finger: skip contacts far broader than a
     // fingertip.
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if g === sidebarPan { return slidesSidebar(touch) }
         // The stamp's own touches (on it, or the Pencil) are the stamp's.
         if stampMode && stampOverlay.claims(touch) { return false }
         // A palm resting while the Pencil draws does not slide the page.
@@ -6177,7 +6255,8 @@ extension CanvasViewController: UIGestureRecognizerDelegate {
             guard canvasView?.isDrawing != true, renderer?.isMoving != true else { return false }
             return g.numberOfTouches >= 2 || (!moveMode && !cutMode)
         }
-        if g === twistGesture { return canvasView?.isDrawing != true }
+        // The page doesn't turn, nor the sidebar slide, while the Pencil draws.
+        if g === twistGesture || g === sidebarPan { return canvasView?.isDrawing != true }
         return true
     }
 

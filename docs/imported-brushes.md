@@ -41,7 +41,7 @@ How a name finds its file (`ImportedBrushes.resolve`):
 | The library of brushes and images | `Allscreen/App/ImportedBrushes.swift` |
 | The Import Brush sheet (add, try, import) | `Allscreen/App/ImportBrushSheet.swift` |
 | The imported brushes in the sidebar | `CanvasViewController` (`rebuildImportedButtons`) |
-| The brushes in the sidebar (`ToolArt.preview`, `PaperStrip`) | `Allscreen/App/ToolSidebar.swift` |
+| The brushes and their presets in the sidebar (`ToolArt.preview`, `PaperStrip`) | `Allscreen/App/ToolSidebar.swift` |
 | How a dab is drawn (`tipFrame` .. `tipLay`) | `Allscreen/Shaders/CarnetCore.h` |
 | `k_tip`; `k_invert` for the inverted brush | `Allscreen/Shaders/Kernels.metal` |
 | The stroke's amount (`TEX_TIP_AMOUNT`), its serial | `Allscreen/Engine/Renderer.swift` |
@@ -70,6 +70,16 @@ lie on the paper under it. While it erases, its place is painted and the
 stroke bare. A brush without a thumbnail has its name there. The paper
 (`Assets.xcassets/Paper`) was cut by Carnet's `harness/paper_strip.cpp` with the
 paper's own shader; it repeats without a seam.
+
+**+** at the foot of a brush's settings keeps it with its Size and Opacity as a
+preset (not its color: `ImportedBrushes.Preset`, in `Brushes/presets.json`).
+The presets lie under the brushes on a sheet of paper of their own. Each is the
+brush's thumbnail made as thick as its marks at that size: true up to 7 points,
+then growing as the square root (`ToolArt.thickness`), since the largest marks
+are hundreds of points across; and lighter the lower its opacity. A tap takes
+the brush up with its sliders set so, its settings folded away; the preset the
+brush in hand is set to is marked. A hold puts them in order or deletes them, and
+a brush deleted takes its presets with it.
 
 ## Brush sets
 

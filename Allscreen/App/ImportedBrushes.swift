@@ -13,6 +13,7 @@
 //   Brushes/<uuid>/thumbnail.png   Procreate's own picture of it
 //   Brushes/<uuid>.brushset        temporary archive for untried tips
 //   Brushes/order.json             the sidebar's order
+//   Brushes/presets.json           sizes and opacities kept for them
 //   Brushes/libraries.json         where each texture library came from
 //   ProcreateLibrary/<folder>/...  Procreate's images, as the user added
 //                                  them (Add Texture Library...)
@@ -123,6 +124,25 @@ final class ImportedBrushes: @unchecked Sendable {
         return tip
     }
 
+    /// A brush with a Size and an Opacity kept for it (0...1, its sliders).
+    struct Preset: Codable, Equatable {
+        var brush: String
+        var size: Float
+        var opacity: Float
+
+        init(brush: String, size: Float, opacity: Float) {
+            self.brush = brush
+            self.size = min(max(size, 0.01), 1)
+            self.opacity = min(max(opacity, 0), 1)
+        }
+
+        /// The sliders read in whole percents: those that read the same are.
+        static func == (a: Preset, b: Preset) -> Bool {
+            func percent(_ v: Float) -> Int { Int((v * 100).rounded()) }
+            return a.brush == b.brush && percent(a.size) == percent(b.size) && percent(a.opacity) == percent(b.opacity)
+        }
+    }
+
     let folder: URL
     let library: URL
     private let fm = FileManager.default
@@ -131,6 +151,7 @@ final class ImportedBrushes: @unchecked Sendable {
     private var entries: [String: Entry] = [:]
     private var indexing = Set<UUID>()
     private var order: [String] = []
+    private var kept: [Preset] = []
     /// The library's files by name (lowercased), as paths from `library`.
     private var libraryFiles: [String: [String]]?
 
@@ -166,6 +187,12 @@ final class ImportedBrushes: @unchecked Sendable {
             for archive in Set(gone.compactMap(\.archive)) { releaseArchive(archive) }
             order.removeAll { entries[$0] == nil }
             saveOrder()
+            // Their presets are of no use without them.
+            let ids = Set(gone.map(\.id))
+            if kept.contains(where: { ids.contains($0.brush) }) {
+                kept.removeAll { ids.contains($0.brush) }
+                savePresets()
+            }
             for brush in gone { try? fm.removeItem(at: place(brush.id)) }
             return gone.map(\.id)
         }
@@ -261,6 +288,40 @@ final class ImportedBrushes: @unchecked Sendable {
         }
         changed([])
     }
+
+    // MARK: - Presets
+
+    /// The imported brushes' presets, in the sidebar's order.
+    func presets() -> [Preset] { locked { kept.filter { entries[$0.brush]?.isStaged == false } } }
+
+    /// Keeps a preset, after those there are; false if it is there already.
+    @discardableResult
+    func addPreset(_ preset: Preset) -> Bool {
+        locked {
+            guard entries[preset.brush] != nil, !kept.contains(preset) else { return false }
+            kept.append(preset)
+            savePresets()
+            return true
+        }
+    }
+
+    func deletePreset(_ preset: Preset) {
+        locked {
+            kept.removeAll { $0 == preset }
+            savePresets()
+        }
+    }
+
+    /// The presets in this order (as the sidebar's list was put).
+    func setPresetOrder(_ presets: [Preset]) {
+        locked {
+            let known = presets.filter { kept.contains($0) }
+            kept = known + kept.filter { !known.contains($0) }
+            savePresets()
+        }
+    }
+
+    // MARK: - Reading brush files
 
     /// A staged set shares a local archive until Import or Cancel. Its
     /// indices are valid only for that immutable copy, never a later pick.
@@ -815,6 +876,7 @@ final class ImportedBrushes: @unchecked Sendable {
 
     private func place(_ id: String) -> URL { folder.appendingPathComponent(id, isDirectory: true) }
     private var orderFile: URL { folder.appendingPathComponent("order.json") }
+    private var presetFile: URL { folder.appendingPathComponent("presets.json") }
 
     private func load() {
         let decoder = JSONDecoder()
@@ -837,6 +899,7 @@ final class ImportedBrushes: @unchecked Sendable {
         let saved = (try? Data(contentsOf: orderFile)).flatMap { try? decoder.decode([String].self, from: $0) } ?? []
         order = saved.filter { entries[$0] != nil }
         order += entries.keys.filter { !order.contains($0) }.sorted()
+        kept = (try? Data(contentsOf: presetFile)).flatMap { try? decoder.decode([Preset].self, from: $0) } ?? []
     }
 
     private func save(_ e: Entry) throws {
@@ -845,6 +908,10 @@ final class ImportedBrushes: @unchecked Sendable {
 
     private func saveOrder() {
         try? JSONEncoder().encode(order).write(to: orderFile, options: .atomic)
+    }
+
+    private func savePresets() {
+        try? JSONEncoder().encode(kept).write(to: presetFile, options: .atomic)
     }
 
     private func changed(_ ids: [String]) {

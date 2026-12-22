@@ -220,6 +220,25 @@ do {
 let recovered = try permanent.importStaged(keeping: [corrupt[1].id])
 check(recovered == [corrupt[1].id] && archives().isEmpty, "skip damaged member and import the other brush")
 
+// Presets: a brush with a size and an opacity, kept in the user's order.
+typealias Preset = ImportedBrushes.Preset
+let held = permanent.all().map(\.id)
+let fine = Preset(brush: held[0], size: 0.1, opacity: 1), faint = Preset(brush: held[0], size: 0.3, opacity: 0.4)
+let other = Preset(brush: held[1], size: 0, opacity: 2)
+check(other.size == 0.01 && other.opacity == 1, "a preset keeps to the sliders' range")
+check(permanent.addPreset(fine) && permanent.addPreset(faint) && permanent.addPreset(other)
+      && permanent.presets() == [fine, faint, other], "presets kept in the order they were saved")
+check(!permanent.addPreset(Preset(brush: held[0], size: 0.102, opacity: 0.998)) && permanent.presets().count == 3,
+      "one that reads the same in percent is there already")
+check(!permanent.addPreset(Preset(brush: "nothing", size: 0.5, opacity: 1)), "none for a brush that isn't there")
+permanent.setPresetOrder([other, fine, faint])
+func presetsReopened() -> [Preset] { ImportedBrushes(folder: permanent.folder, library: permanent.library).presets() }
+check(permanent.presets() == [other, fine, faint] && presetsReopened() == permanent.presets(), "put in order, and there when reopened")
+permanent.deletePreset(fine)
+check(permanent.presets() == [other, faint] && presetsReopened() == [other, faint], "one deleted")
+permanent.delete(held[0])
+check(permanent.presets() == [other] && presetsReopened() == [other], "a brush deleted takes its presets with it")
+
 // The texture libraries: listed, and removed (brushes keep what they found).
 check(store.libraries().map(\.name) == ["Mine"] && store.libraries().first?.images == 5, "a library listed, its images counted")
 store.removeLibrary("Mine")
