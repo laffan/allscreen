@@ -51,6 +51,15 @@ final class CanvasView: MTKView {
     /// placeholder force for them (see feed(_:)).
     private var heldSamples: [StylusSample] = []
     private var strokeStarted = false
+    /// The same for an imported brush, whose marks show the force from the
+    /// first one on; nil for the other tools.
+    private var forces: TouchdownForces?
+    /// This Pencil sends its force (the last touch that could tell).
+    private static var pencilSendsForce = true
+    /// How the stroke ended, while a tap waits for its forces, and what
+    /// draws it if they don't come.
+    private var tapEnd: (sample: StylusSample, estimated: Bool)?
+    private var tapWait: DispatchWorkItem?
     /// The stroke being held has come near the page. A stroke may start off
     /// the page: its samples are held until it nears the page, then it
     /// starts from its first one (so it arrives as wide, loaded and aged as
@@ -336,6 +345,10 @@ final class CanvasView: MTKView {
 
     private func feed(_ t: UITouch) {
         let s = sample(t)
+        if forces != nil {
+            feedImported(s, t)
+            return
+        }
         if strokeStarted {
             renderer?.strokeMoved(s)
             return
@@ -350,6 +363,77 @@ final class CanvasView: MTKView {
         if !forceIsEstimated(t) || heldSamples.count >= 10 {
             startHeldStroke(force: forceIsEstimated(t) ? nil : s.force)
         }
+    }
+
+    // An imported brush draws with the forces read (TouchdownForces).
+
+    private func feedImported(_ s: StylusSample, _ t: UITouch) {
+        let estimated = forceIsEstimated(t)
+        if strokeStarted {
+            if let f = forces?.follow(s, estimated: estimated) { renderer?.strokeMoved(f) }
+            return
+        }
+        forces?.hold(s, estimated: estimated, update: t.estimationUpdateIndex?.intValue)
+        if !strokeNearPage { strokeNearPage = nearPage(t) }
+        if strokeNearPage && forces?.isReady == true { startImported() }
+    }
+
+    private func startImported() {
+        guard !strokeStarted, let samples = forces?.release(), let first = samples.first else { return }
+        strokeStarted = true
+        renderer?.strokeBegan(first)
+        onStroke?()
+        for s in samples.dropFirst() { renderer?.strokeMoved(s) }
+    }
+
+    /// The Pencil lifted. A tap may be over before any force has come:
+    /// then its mark waits for it, a tenth of a second at most.
+    private func endImported(_ last: StylusSample, _ t: UITouch) {
+        tapEnd = (last, forceIsEstimated(t))
+        guard !strokeStarted, forces?.isWaiting == true else {
+            finishTap()
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in self?.finishTap() }
+        tapWait = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: work)
+    }
+
+    /// Ends the stroke, starting it first if it is a tap still held.
+    private func finishTap() {
+        guard let end = tapEnd else { return }
+        tapEnd = nil
+        startImported()
+        renderer?.strokeEnded(forces?.follow(end.sample, estimated: end.estimated))
+        forgetForces()
+    }
+
+    private func forgetForces() {
+        if let f = forces, f.hasRead || f.gaveUp { Self.pencilSendsForce = f.hasRead }
+        forces = nil
+        tapWait?.cancel()
+        tapWait = nil
+        tapEnd = nil
+    }
+
+    /// The Pencil's own readings, for samples delivered before they came.
+    override func touchesEstimatedPropertiesUpdated(_ touches: Set<UITouch>) {
+        super.touchesEstimatedPropertiesUpdated(touches)
+        guard forces != nil else { return }
+        let read = touches.filter { !forceIsEstimated($0) && $0.maximumPossibleForce > 0 }
+            .compactMap { t in t.estimationUpdateIndex.map { ($0.intValue, Float(t.force / t.maximumPossibleForce)) } }
+        for (update, force) in read.sorted(by: { $0.0 < $1.0 }) { forces?.read(force, update: update) }
+        if tapEnd != nil {
+            // (All of them: a tap marks with the hardest.)
+            if forces?.isWaiting == false { finishTap() }
+        } else if !strokeStarted, strokeNearPage, forces?.isReady == true {
+            startImported()
+        }
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil { finishTap() }
     }
 
     private func startHeldStroke(force: Float?) {
@@ -371,6 +455,7 @@ final class CanvasView: MTKView {
         // stroke may start off it (see strokeNearPage).
         if (layerTapMode || textMode) && !moveMode && !cutMode, let r = renderer,
            !r.isInsideFrame(viewPoint: t.location(in: self), scale: contentScaleFactor) { return }
+        finishTap()
         activeTouch = t
         if moveMode && layerTapMode {
             layerDragging = true
@@ -412,6 +497,8 @@ final class CanvasView: MTKView {
         strokeStarted = false
         heldSamples.removeAll()
         strokeNearPage = false
+        forces = renderer?.tool.kind == .imported
+            ? TouchdownForces(trusting: t.type == .pencil && !Self.pencilSendsForce) : nil
         snapToEdge = strokeSnap?(t.preciseLocation(in: self))
         let all = event?.coalescedTouches(for: t) ?? [t]
         for touch in all { feed(touch) }
@@ -526,6 +613,13 @@ final class CanvasView: MTKView {
         if !strokeStarted && !strokeNearPage && !nearPage(t) {
             // It never came near the page: nothing to draw or keep.
             heldSamples.removeAll()
+            forgetForces()
+            activeTouch = nil
+            snapToEdge = nil
+            return
+        }
+        if forces != nil {
+            endImported(last, t)
             activeTouch = nil
             snapToEdge = nil
             return
@@ -569,6 +663,7 @@ final class CanvasView: MTKView {
         }
         if strokeStarted { renderer?.strokeEnded(nil) }
         heldSamples.removeAll()
+        forgetForces()
         strokeStarted = false
         activeTouch = nil
         snapToEdge = nil

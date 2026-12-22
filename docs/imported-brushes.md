@@ -39,23 +39,37 @@ How a name finds its file (`ImportedBrushes.resolve`):
 | Zip and bplist reader | `Allscreen/Engine/BrushCodec.c` |
 | Settings to the engine's terms | `Allscreen/Engine/BrushTip.swift` |
 | The library of brushes and images | `Allscreen/App/ImportedBrushes.swift` |
-| The Import Brush sheet (add, try, give a tip, import) | `Allscreen/App/ImportBrushSheet.swift` |
+| The Import Brush sheet (add, try, import) | `Allscreen/App/ImportBrushSheet.swift` |
 | The imported brushes in the sidebar | `CanvasViewController` (`rebuildImportedButtons`) |
-| The tips' pictures (`TipArt`) | `Allscreen/App/ToolSidebar.swift`, `art/extract_tips.py` |
+| The brushes in the sidebar (`ToolArt.preview`, `PaperStrip`) | `Allscreen/App/ToolSidebar.swift` |
 | How a dab is drawn (`tipFrame` .. `tipLay`) | `Allscreen/Shaders/CarnetCore.h` |
 | `k_tip`; `k_invert` for the inverted brush | `Allscreen/Shaders/Kernels.metal` |
 | The stroke's amount (`TEX_TIP_AMOUNT`), its serial | `Allscreen/Engine/Renderer.swift` |
 | The brush in stroke files (version 19) | `Allscreen/Engine/StrokeDocument.swift` |
 
 A brush is a folder in `Application Support/Brushes/`: `brush.json` (the tip
-and every setting the file held, its sliders, its picture `art` and, while it
-waits in the Import Brush sheet, `staged`), `thumbnail.png`, and the images.
+and every setting the file held, its sliders and, while it waits in the
+Import Brush sheet, `staged`), `thumbnail.png`, and the images.
 A staged brush is drawn as an imported one is (the sheet's paper uses the same
 engine) but is not among the sidebar's; Import clears `staged` on the checked
-ones and deletes the rest. The tip is
+ones and drops the rest from the app. The sheet can also drop a brush, a
+section or a whole set from its list (`ImportedBrushes.delete`). The files
+they were read from are never touched. The tip is
 worked out again from the settings at each launch, so a better reading of them
 reaches brushes already imported. A drawing keeps the tip's numbers with each
 stroke and refers to the images by the brush's id.
+
+In the sidebar, the brushes share one sheet of Carnet's scratch paper (`PaperStrip`),
+torn along its top, right and bottom and as long as the list. Each is the
+brush file's own thumbnail on it in the brush's color (`ToolArt.preview`),
+darkened if it is too light to show on white. Every thumbnail has the same
+frame, drawn at one scale, so fine brushes stay fine beside broad ones; the
+stroke ends short of the paper's right edge and the rest runs off the screen.
+The chosen brush's place is marked, and its settings, starting with its name,
+lie on the paper under it. While it erases, its place is painted and the
+stroke bare. A brush without a thumbnail has its name there. The paper
+(`Assets.xcassets/Paper`) was cut by Carnet's `harness/paper_strip.cpp` with the
+paper's own shader; it repeats without a seam.
 
 ## Brush sets
 
@@ -242,14 +256,71 @@ keep their previous response.
   phase once per stroke. Splitting the path into batches preserves the
   random choices.
 - Speed affects size, spacing and opacity. With `v` in reference pixels
-  per second, size and spacing use `v / (v + 2400)`. Full pressure can
-  still reach the selected diameter. Opacity uses `v / (v + 460)`.
-  Pressure also changes the tip's transverse scale up to full roundness.
+  per second, a positive speed size and the spacing use `v / (v + 2400)`,
+  and full pressure can still reach the selected diameter. A negative
+  speed size `k` thins slow strokes at every pressure, by
+  `1 + k / (1 + (v / 12000)^4)`. Ordinary drawing speeds stay close to
+  `1 + k`, and grain that follows the brush size is scaled by that.
+- Opacity (`tipOpacity` in `CarnetCore.h`) goes by the square of the
+  mapped pressure. With `slow = 1 / (1 + (v / 4500)^4)`, a positive speed
+  opacity `o` multiplies it by `1 − o (1 − slow)` and a negative one by
+  `1 + o · slow`. In an unmodulated maximum transfer glaze a positive one
+  instead adds `1.3 · o · slow` to the pressure before squaring, and is
+  not a cut. A single brush with wet mix keeps linear pressure, as its
+  dilution already responds to pressure.
+- Pressure also changes the tip's transverse scale up to full roundness.
 - The 36-number tip prefix precedes the optional second tip and its own
   dynamics. Version 2 groups four flags into one number to fit the speed
   and roundness parameters. Two complete tips still fit in 252 numbers.
+  Version 3 has the same layout. It marks the opacity rule above and
+  allows a negative speed size. Version 4 has the same layout too, and
+  marks the start of a stroke described below. Strokes of earlier
+  versions keep the responses they were drawn with.
   Earlier recordings retain their stored pressure, spacing and grain
   responses. The library rebuilds new tips from saved brush settings.
+
+**How a stroke starts** (version 4). Strokes used to open with a full stamp
+however light the touch, for two reasons. iOS gives a made-up force until
+the Pencil's first reading arrives. The first dab was also drawn at zero
+speed, which brushes that darken when slow (Classic Watercolor Wash) turned
+nearly solid. In Procreate's demos a stroke opens light and narrow and
+follows the force from there.
+
+- `TouchdownForces` (used by `CanvasView`, imported brushes only) holds the
+  first samples until a force has been read, for 20 samples at most, and
+  never draws with the made-up one. Samples from before the first reading
+  rise to it from zero. A tap waits up to 0.1 s after lifting for its
+  forces. If no reading comes within 0.25 s of touchdown, the Pencil is
+  taken to have no force sensor and iOS's value is used.
+- `StrokeEngine` lays nothing until the tip leaves the touchdown point (6%
+  of the radius, at least 1 px). The first dab then goes back at that point
+  with the pressure, heading and speed the stroke moves off with. A tip
+  held still marks after 0.12 s. A tap lays one dab at its peak pressure.
+- Where a slow stroke is stronger (`BrushTip.strongerSlow`), dabs are drawn
+  as if at 6000 px/s at first, fading with a time constant of 0.1 s, so the
+  extra strength comes in along the stroke and not in its first dab.
+
+`style_test` covers these rules. How a real Pencil's forces arrive can only
+be checked on an iPad.
+
+**How the speed and opacity rules were fitted.** Procreate draws every
+preview along one stroke at a constant 5600 px/s, with pressure rising from
+0.11 to 1 and falling again. We drew 520 of the built-in and Rusty Nib
+brushes along it at matched widths and compared the darkness along the
+stroke. The mean error fell from 0.207 to 0.191. 155 brushes improved by
+more than 0.005 and 54 got worse. Single maximum transfer glazes with full
+pressure opacity fell from 0.167 to 0.073. Of 183 brushes with neither
+pressure nor speed opacity on the first tip, 181 moved by less than that.
+
+One preview speed cannot show how a response changes with speed. That
+comes from a single pair of demos of Classic Watercolor Wash at 20%, drawn
+by the same hand in both apps. Carnet ignored negative speed size then, so
+its stroke widths give the pressures (about 0.09, 0.36 and 0.91). At those
+pressures Procreate's strokes are 0.36, 0.30 and 0.34 of the full width,
+close to `1 + k` = 0.32 at all three speeds. The 4500, 12000 and 1.3 are
+estimates from that pair. The dark light stroke rules out a multiplier on
+opacity for this glaze. Brushes with a negative pressure opacity fit their
+previews slightly worse than before.
 
 Burnt edges, tapers, smoothing, colour dynamics, grain rotation, spacing
 jitter, tilt dynamics and barrel roll still need work.
@@ -303,6 +374,22 @@ Other wet brushes still dilute flow. For Normal dual brushes we carry
 grain in short sections and add a second fixed sample to keep detail.
 The result approximates streaks on white paper. Colour pickup, smearing
 and a full reservoir simulation remain open.
+
+**Moving grain in dual brushes** (version 5). In a wet Normal pair with
+Multiply grain, closely spaced bristles can fill the paper at even the
+lightest pressure. Limit angular scatter and give the stationary grain
+sample more weight. On the accumulating primary, use the grain before
+brightness adjustment to vary pigment pickup. Ease in the flow with the
+tip's pressure response, leaving the secondary glaze visible. Everlasting
+uses this combination.
+
+Colour Dodge can fill the gaps in a deep grain as the two tips build up.
+For a Linear Burn primary and a Hard Mix secondary, bring grain depth
+closer to full as pressure rises and reduce flow according to the speed
+opacity setting. A fast primary loses more paint. Inveresk uses this pair.
+Both responses are estimates fitted to the pressure and speed demos.
+Older strokes keep their recorded dynamics. These changes reuse the
+existing grain samples and add no texture reads.
 
 Pipeline combines its two tips with Divide. When both amounts are small,
 their pressure responses can cancel. For modulated Divide masks, use a

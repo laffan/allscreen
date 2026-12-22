@@ -1086,6 +1086,101 @@ enum ToolArt {
     /// A tool's picture from the asset catalogue.
     static func image(named name: String) -> UIImage? { UIImage(named: name) }
 
+    // MARK: Imported brushes
+
+    /// An imported brush in the sidebar, to lie on the sheet of paper there
+    /// (PaperStrip): Procreate's preview of it in `color` (sRGB, 0...1), in
+    /// a strip `width` points wide. The stroke ends `inset` points from the
+    /// right, short of the paper's torn edge, and what doesn't fit runs off
+    /// the left (the screen's edge). `selected` marks its place on the
+    /// paper; `inverted` (the brush erases) paints that and leaves the
+    /// stroke bare. A brush whose file had no preview has its name there.
+    static func preview(_ id: String, name: String, width: CGFloat, inset: CGFloat, color: SIMD3<Float>,
+                        selected: Bool, inverted: Bool) -> UIImage {
+        let paint = UIColor(red: CGFloat(color.x), green: CGFloat(color.y), blue: CGFloat(color.z), alpha: 1)
+        let size = CGSize(width: width, height: previewHeight)
+        return UIGraphicsImageRenderer(size: size, format: previewFormat).image { ctx in
+            if selected || inverted {
+                // Rounded at its right end; the left is off the screen.
+                let mark = CGRect(x: -20, y: 3, width: 20 + width - inset + 4, height: size.height - 6)
+                (inverted ? paint : UIColor.systemBlue.withAlphaComponent(0.16)).setFill()
+                UIBezierPath(roundedRect: mark, cornerRadius: 8).fill()
+            }
+            if let stroke = stroke(of: id, width: width) {
+                let at = CGRect(origin: CGPoint(x: -inset, y: 0), size: size)
+                if inverted {
+                    stroke.draw(in: at, blendMode: .destinationOut, alpha: 1)
+                } else {
+                    stroke.withTintColor(paint, renderingMode: .alwaysOriginal).draw(in: at)
+                }
+            } else {
+                let style = NSMutableParagraphStyle()
+                style.alignment = .center
+                let text = NSAttributedString(string: name, attributes: [
+                    .font: UIFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: paint, .paragraphStyle: style,
+                ])
+                let room = CGRect(x: 4, y: 6, width: width - inset - 4, height: size.height - 12)
+                let fits: NSStringDrawingOptions = [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
+                let tall = min(text.boundingRect(with: room.size, options: fits, context: nil).height, room.height)
+                if inverted { ctx.cgContext.setBlendMode(.destinationOut) }
+                text.draw(with: CGRect(x: room.minX, y: room.midY - tall / 2, width: room.width, height: tall),
+                          options: fits, context: nil)
+            }
+        }
+    }
+    static let previewHeight: CGFloat = 64
+    private static let strokes = NSCache<NSString, UIImage>()
+    private static let previewFormat: UIGraphicsImageRendererFormat = {
+        let format = UIGraphicsImageRendererFormat.preferred()
+        format.opaque = false
+        format.preferredRange = .standard
+        return format
+    }()
+
+    /// The right end of Procreate's preview of an imported brush, as a
+    /// template `width` points wide, its last mark against the right; nil if
+    /// its file had none. The previews all have the same frame, made
+    /// previewHeight tall here, so a fine brush stays fine beside a broad
+    /// one. The stroke is centred up and down; one its frame cut off fades
+    /// out there.
+    private static func stroke(of id: String, width: CGFloat) -> UIImage? {
+        if let image = strokes.object(forKey: id as NSString) { return image }
+        guard let whole = UIImage(contentsOfFile: ImportedBrushes.shared.thumbnailURL(id).path)?.cgImage,
+              whole.width > 0, whole.height > 0 else { return nil }
+        // Where its marks are, a pixel to a point.
+        let h = Int(previewHeight), w = max(h * whole.width / whole.height, 1)
+        var alpha = [UInt8](repeating: 0, count: w * h)
+        alpha.withUnsafeMutableBytes { bytes in
+            CGContext(data: bytes.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue)?
+                .draw(whole, in: CGRect(x: 0, y: 0, width: w, height: h))
+        }
+        guard let end = (0..<w).last(where: { x in (0..<h).contains { alpha[$0 * w + x] > 8 } }) else { return nil }
+        let first = max(end + 1 - Int(width), 0)
+        let rows = (0..<h).filter { y in (first...end).contains { alpha[y * w + $0] > 8 } }
+        guard let top = rows.first, let last = rows.last else { return nil }
+        let cutTop = top == 0, cutFoot = last == h - 1
+        let down = cutTop || cutFoot ? 0 : (h - top - last - 1) / 2
+        let size = CGSize(width: width, height: previewHeight)
+        let image = UIGraphicsImageRenderer(size: size, format: previewFormat).image { ctx in
+            let g = ctx.cgContext
+            g.interpolationQuality = .high
+            UIImage(cgImage: whole).draw(in: CGRect(x: width - CGFloat(end + 1), y: CGFloat(down),
+                                                    width: CGFloat(w), height: CGFloat(h)))
+            let fade: CGFloat = 14
+            guard cutTop || cutFoot,
+                  let clear = CGGradient(colorsSpace: nil, colors: [UIColor.black.cgColor, UIColor.clear.cgColor] as CFArray,
+                                         locations: [0, 1]) else { return }
+            g.setBlendMode(.destinationOut)
+            if cutTop { g.drawLinearGradient(clear, start: .zero, end: CGPoint(x: 0, y: fade), options: []) }
+            if cutFoot {
+                g.drawLinearGradient(clear, start: CGPoint(x: 0, y: size.height), end: CGPoint(x: 0, y: size.height - fade), options: [])
+            }
+        }.withRenderingMode(.alwaysTemplate)
+        strokes.setObject(image, forKey: id as NSString)
+        return image
+    }
+
     /// The grade (and, for a water-soluble lead, a drop before it) on the
     /// barrel, ending a little short of `barrelEnd`, in type sized to the
     /// barrel and made smaller where the strip shows little of it.
@@ -1345,43 +1440,54 @@ enum ToolArt {
     }
 }
 
-/// The pictures an imported brush can be given in the Import Brush sheet
-/// (Allscreen/Assets.xcassets/Tips, cut from the sheets in art/sheets/tips by
-/// art/extract_tips.py): each at five sizes, smallest first, drawn as the
-/// tools' are (ToolArt.strip), the part that takes the color (the hairs,
-/// the felt, the point, the stick) in the brush's. The names are kept with
-/// the brushes (ImportedBrushes.Entry.art): never change one.
-enum TipArt: String, CaseIterable {
-    case round, calligraphy, fan, quill, steelpen, clickpen, ballpoint, marker, charcoal
+/// The sheet of paper (Carnet's scratch paper) the imported brushes are drawn on in the
+/// sidebar, as tall as they are: torn along its top, right and bottom, its
+/// left edge the screen's. One picture of it repeats down the sheet without
+/// a seam (Assets.xcassets/Paper, cut by Carnet's harness/paper_strip.cpp).
+final class PaperStrip: UIView {
+    private let sheet = UIImage(named: "paper-strip")
+    private let middle = UIView()
+    private let top = UIImageView(), foot = UIImageView()
+    private var drawn: CGFloat = 0
 
-    /// What VoiceOver calls it.
-    var title: String {
-        switch self {
-        case .round: return "Round brush"
-        case .calligraphy: return "Calligraphy brush"
-        case .fan: return "Fan brush"
-        case .quill: return "Quill pen"
-        case .steelpen: return "Steel pen"
-        case .clickpen: return "Click pen"
-        case .ballpoint: return "Ballpoint"
-        case .marker: return "Marker"
-        case .charcoal: return "Charcoal"
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        middle.clipsToBounds = true
+        for v in [middle, top, foot] { addSubview(v) }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let height = bounds.height.rounded()
+        guard let sheet, height != drawn else { return }
+        drawn = height
+        // The ends, each a torn piece of the sheet where it lies.
+        for (v, name) in [(top, "paper-top"), (foot, "paper-bottom")] {
+            guard let torn = UIImage(named: name) else { continue }
+            let y = v === top ? 0 : height - torn.size.height
+            v.frame = CGRect(origin: CGPoint(x: 0, y: y), size: torn.size)
+            v.image = UIGraphicsImageRenderer(size: torn.size).image { _ in
+                for at in Self.repeats(of: sheet, from: y, to: y + torn.size.height) { sheet.draw(at: CGPoint(x: 0, y: at - y)) }
+                torn.draw(at: .zero, blendMode: .destinationIn, alpha: 1)
+            }
+        }
+        let from = top.frame.maxY, to = max(foot.frame.minY, from)
+        middle.frame = CGRect(x: 0, y: from, width: sheet.size.width, height: to - from)
+        for v in middle.subviews { v.removeFromSuperview() }
+        for at in Self.repeats(of: sheet, from: from, to: to) {
+            let v = UIImageView(image: sheet)
+            v.frame.origin = CGPoint(x: 0, y: at - from)
+            middle.addSubview(v)
         }
     }
 
-    static let sizes = 5
-
-    /// The size picture whose tip goes with a brush's Size slider (0...1).
-    static func index(slider: Float) -> Int {
-        min(max(Int((slider * Float(sizes)).rounded(.down)), 0), sizes - 1)
-    }
-
-    func name(size index: Int) -> String { "tip-\(rawValue)-\(min(max(index, 0), Self.sizes - 1))" }
-
-    /// A brush's picture: the one it was given; a brush imported before
-    /// there were pictures, the round brush.
-    static func of(_ e: ImportedBrushes.Entry?) -> TipArt {
-        e?.art.flatMap { TipArt(rawValue: $0) } ?? .round
+    /// Where the repeats of the picture that show between two heights start.
+    private static func repeats(of sheet: UIImage, from: CGFloat, to: CGFloat) -> [CGFloat] {
+        let tall = sheet.size.height
+        return Array(stride(from: (from / tall).rounded(.down) * tall, to: to, by: tall))
     }
 }
 

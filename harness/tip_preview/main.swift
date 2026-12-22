@@ -106,11 +106,12 @@ func stroke(_ tip: BrushTip, radius: Float, lean: Float?, load: Float) {
 func compare(_ mode: String) throws {
     let files = Array(args.dropFirst(4))
     let series = mode == "series"
-    let pressure = mode == "pressure" || series
+    let wash = mode == "wash"
+    let pressure = mode == "pressure" || wash || series
     let sizes = ProcessInfo.processInfo.environment["TIP_SIZES"]?.split(separator: ",").compactMap { Float($0) }
     guard (series || (pressure ? files.count == 1 : (mode == "crosses" && files.count == 3))),
           sizes == nil || sizes?.count == files.count else {
-        print("TIP_COMPARE expects crosses (three brushes), pressure (one) or series (one or more). TIP_SIZES supplies one size per file.")
+        print("TIP_COMPARE expects crosses (three brushes), wash or pressure (one) or series (one or more). TIP_SIZES supplies one size per file.")
         exit(2)
     }
     func save(_ name: String) {
@@ -128,7 +129,7 @@ func compare(_ mode: String) throws {
         var brush = try store.import(URL(fileURLWithPath: file))[0]
         let entry = store.entry(brush.id)!
         precondition(!entry.lacksShape && !entry.lacksGrain, "Incomplete source library")
-        let slider: Float = sizes?[index] ?? (series ? entry.sizeSlider : [0.29, 0.20, 0.196][index])
+        let slider: Float = sizes?[index] ?? (wash ? 0.20 : series ? entry.sizeSlider : [0.29, 0.20, 0.196][index])
         if let sub = entry.second {
             brush.second?.sizeScale = BrushTip.secondScale(slider: slider, first: entry.settings, second: sub.settings)
         }
@@ -155,7 +156,7 @@ func compare(_ mode: String) throws {
                 renderer.strokeMoved(point)
                 // Deliver coalesced input in bursts to exercise accumulation
                 // across dispatches as well as between the two brushes.
-                if series && i % 8 == 0 {
+                if (series || wash) && i % 8 == 0 {
                     clock = point.timestamp
                     renderer.draw(in: view, at: clock)
                 }
@@ -171,6 +172,12 @@ func compare(_ mode: String) throws {
                 line(Float(385 + 390 * row), [0.03, 0.095, 0.215, 0.55][row], [900, 1800, 3000, 4800][row])
             }
             save(URL(fileURLWithPath: file).deletingPathExtension().lastPathComponent)
+        } else if wash {
+            // Classic Watercolor Wash demos at 20% size and full opacity.
+            // Leave room for the uncorrected wash at the same settings.
+            line(410, 0.04, 900)
+            line(950, 0.15, 2200)
+            line(1640, 0.55, 4800)
         } else if pressure {
             for row in 0..<4 {
                 line(Float(365 + 344 * row), [0.03, 0.12, 0.18, 0.50][row], [1200, 2000, 3500, 4800][row])

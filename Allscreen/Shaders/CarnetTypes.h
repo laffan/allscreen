@@ -135,6 +135,7 @@
 // Stored as one plus the archive blend mode. Zero means no second tip.
 #define CARNET_TIP_NORMAL      1
 #define CARNET_TIP_DIFFERENCE  7
+#define CARNET_TIP_DODGE      10
 #define CARNET_TIP_DIVIDE     27
 
 #define BUF_UNIFORMS    0
@@ -538,11 +539,12 @@ typedef struct {
                              // by Procreate's blend mode dualMode - 1 (carnet::tipShownDual)
     float secondPass;        // BUF_TIP: 1 these dabs are the second brush's, 0 the first's;
                              // BUF_TIP2: 1, its opacity going into each of its dabs
-    float speedOpacity;      // faster strokes lay fainter dabs, by up to this share
+    float speedOpacity;      // above 0 fast strokes lay fainter dabs, below 0 slow ones do
     float speedFull;         // speed scale in canvas pixels per second
     simd_float2 grainSize;   // grain image pixels
     simd_float2 shapeSize;   // shape image pixels
-    float dynamics;          // 0 legacy, 1 pressure channels, 2 wet masks and rolling grain
+    float dynamics;          // 0 legacy, 1 pressure channels, 2 wet masks and rolling grain,
+                             // 3 opacity and speed as in tipOpacity
     float depthJitter;
     float depthMinimum;
     float flipJitterX;

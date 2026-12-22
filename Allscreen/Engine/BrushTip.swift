@@ -57,8 +57,12 @@
 //   alphaThreshold, alphaThresholdAmount  the stroke solid wherever it
 //                    shows more than the amount, and nothing elsewhere
 //   dynamicsJitterSize  each dab made smaller at random
-//   dynamicsSpeedOpacity  Speed > Opacity: faster strokes lay fainter dabs
-//                    with an estimated half response at 460 reference px/s
+//   dynamicsSpeedSize  Speed > Size: above 0 fast strokes are thinner,
+//                    below 0 slow ones are
+//   dynamicsSpeedOpacity  Speed > Opacity: above 0 fast strokes are
+//                    fainter, below 0 slow ones are. In a maximum transfer
+//                    glaze it strengthens slow ones (tipOpacity in
+//                    CarnetCore.h)
 //   Sub01/Brush.archive  a dual brush's second brush, with its own images
 //                    (Sub01/Shape.png, Grain.png) and settings; the first's
 //                    dualBlendMode (dualBlendModeExtended when there)
@@ -166,10 +170,14 @@ struct TipDynamics: Equatable {
     var recursive: Bool
     var wetMix: Float
     var wetPressure: Float
-    // Older stroke files retain their original grain motion and wet flow.
-    var version: Float = 2
+    // Older stroke files retain their original grain motion and wet flow,
+    // before version 3 their opacity and speed responses, and before
+    // version 4 the dab they laid as the Pencil landed. Version 5
+    // changes how moving grain builds up on some dual brushes.
+    var version: Float = 5
     var roundnessMinimum: Float = 1
     var speedSpacing: Float = 0
+    /// Speed > Size, -1...1: above 0 thins fast strokes, below 0 slow ones.
     var speedSize: Float = 0
 
     init(_ settings: [String: BrushSetting]) {
@@ -199,7 +207,8 @@ struct TipDynamics: Equatable {
                 * (1 - value("dynamicsPressureShapeRoundnessMinimum"))
         }
         speedSpacing = value("plotSpacingSpeed", max: 4)
-        speedSize = value("dynamicsSpeedSize")
+        let thinning = settings["dynamicsSpeedSize"]?.number ?? 0
+        speedSize = thinning.isFinite ? Float(min(max(thinning, -1), 1)) : 0
     }
 
     func sizeInput(_ p: Float) -> Float { size.value(overall.value(p)) }
@@ -223,17 +232,32 @@ struct TipDynamics: Equatable {
 
     // Approximate speed thinning as a change in the remaining range.
     // Full pressure can still reach the diameter chosen by the artist.
+    // A negative setting thins slow strokes instead, whatever the pressure.
+    // Ordinary drawing speeds stay close to the width at rest, so a stroke
+    // never starts with a dab wider than the ones that follow.
     func sizeAtSpeed(_ p: Float, _ v: Float) -> Float {
-        1 - speedSize * v * (1 - overall.value(p))
+        guard speedSize < 0 else { return 1 - speedSize * v * (1 - overall.value(p)) }
+        // `v` is speedInput's s / (s + 2400): back to s over 12000.
+        let fast = powf(0.2 * v / max(1 - v, 0.001), 4)
+        return max(0.05, 1 + speedSize / (1 + fast))
     }
 
-    func spacingScale(_ p: Float, _ v: Float) -> Float { sizeAtSpeed(p, v) * (1 + speedSpacing * v) }
+    /// The share of the chosen diameter a slow stroke is drawn at. Grain
+    /// that follows the brush size goes by this width. It is the same all
+    /// along a stroke, so the grain keeps its phase.
+    var slowSize: Float { max(0.05, 1 + min(speedSize, 0)) }
+
+    /// `drawn`: the speed the dabs are drawn at, if not the tip's own `v`
+    /// (faster as a stroke opens, see StrokeEngine.openingSpeed).
+    func spacingScale(_ p: Float, _ v: Float, drawn: Float? = nil) -> Float {
+        sizeAtSpeed(p, drawn ?? v) * (1 + speedSpacing * v)
+    }
 
     // Appended after the second brush. A stroke stores the total count in
     // one byte: at most 36 + 12 + 6 * 13 = 126 floats per brush.
     var numbers: [Float] {
         var values: [Float] = [version, Float(count), countJitter, depthJitter, depthMinimum]
-        if version == 2 {
+        if version >= 2 {
             // Share one flag slot to retain the 126-number limit per tip.
             let flags = (offsetJitter ? 1 : 0) | (flipX ? 2 : 0) | (flipY ? 4 : 0) | (recursive ? 8 : 0)
             values += [Float(flags), roundnessMinimum, speedSpacing, longitudinal, wetMix, wetPressure, speedSize]
@@ -245,7 +269,7 @@ struct TipDynamics: Equatable {
     }
 
     init?(_ v: ArraySlice<Float>) {
-        guard v.count >= 18, v.first == 1 || v.first == 2, v.prefix(12).allSatisfy({ $0.isFinite }) else { return nil }
+        guard v.count >= 18, let first = v.first, [1, 2, 3, 4, 5].contains(first), v.prefix(12).allSatisfy({ $0.isFinite }) else { return nil }
         let a = Array(v.prefix(12))
         var rest = v.dropFirst(12)
         guard let overall = TipCurve(reading: &rest), let size = TipCurve(reading: &rest),
@@ -265,7 +289,7 @@ struct TipDynamics: Equatable {
         wetMix = min(max(a[9], 0), 1)
         wetPressure = min(max(a[10], 0), 1)
         version = a[0]
-        if version == 2 {
+        if version >= 2 {
             let flags = Int(min(max(a[5], 0), 15))
             offsetJitter = flags & 1 != 0
             flipX = flags & 2 != 0
@@ -273,7 +297,7 @@ struct TipDynamics: Equatable {
             recursive = flags & 8 != 0
             roundnessMinimum = min(max(a[6], 0), 1)
             speedSpacing = min(max(a[7], 0), 4)
-            speedSize = min(max(a[11], 0), 1)
+            speedSize = min(max(a[11], version >= 3 ? -1 : 0), 1)
         } else {
             offsetJitter = a[5] != 0
             flipX = a[6] != 0
@@ -350,9 +374,12 @@ public struct BrushTip: Codable, Equatable {
     public var alphaThreshold: Float?
     /// Each dab made smaller at random, up to this share.
     public var sizeJitter: Float
-    /// Faster strokes lay fainter dabs, by up to this share (Speed >
-    /// Opacity).
+    /// Above 0 fast strokes lay fainter dabs, below 0 slow ones do
+    /// (Speed > Opacity).
     public var speedOpacity: Float = 0
+    /// Going slowly adds to the pressure (tipOpacity in CarnetCore.h), so a
+    /// tip at rest would show at nearly full strength at the lightest touch.
+    var strongerSlow: Bool { maxTransfer && !modulated && opacityPressure >= 0 && speedOpacity > 0 }
     /// nil on legacy recorded strokes, which used a single stamp and
     /// linear pressure on every channel.
     var dynamics: TipDynamics?

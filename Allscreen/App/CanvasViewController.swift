@@ -59,9 +59,9 @@ final class CanvasViewController: UIViewController {
     /// Choosing a tool goes back to drawing with it.
     private var erasing = false
     /// The brushes imported from Procreate, under the presets: each a tool
-    /// button with the picture it was given in the Import Brush sheet
-    /// (TipArt), in the user's order; and the one the imported tool paints
-    /// with.
+    /// button with a stroke of it (ToolArt.preview), all on one sheet of
+    /// paper (PaperStrip), in the user's order; and the one the imported
+    /// tool paints with.
     private let importedSection = BarView()
     private let importedList = JiggleList(axis: .vertical, inset: .zero)
     private var importedButtons: [String: UIButton] = [:]
@@ -74,6 +74,8 @@ final class CanvasViewController: UIViewController {
         "\(toolNames[kind] ?? "Tool"), inverted to erase"
     }
     // The selected tool's settings, shown under its icon in the sidebar.
+    /// An imported brush's name, over its settings.
+    private let tipNameLabel = UILabel()
     private let sizeScrub = ScrubControl(title: "Size")
     private let loadScrub = ScrubControl(title: "Load")
     private let densityScrub = ScrubControl(title: "Density")
@@ -1056,8 +1058,12 @@ final class CanvasViewController: UIViewController {
         chiselButton.accessibilityHint = "A chisel nib, its broad edge across the way the Pencil leans: lines broad or thin by direction, with slanted ends. Off, the nib sits square across the stroke."
         chiselButton.addAction(UIAction { [weak self] _ in self?.toggleChisel() }, for: .touchUpInside)
         buildStampOptions()
+        tipNameLabel.numberOfLines = 4
+        tipNameLabel.textAlignment = .center
+        tipNameLabel.textColor = .white
+        tipNameLabel.isHidden = true
         // The tray is as wide as the tool's button, less a sliver each side.
-        for v in [sizeScrub, gradeScrub, loadScrub, densityScrub,
+        for v in [tipNameLabel, sizeScrub, gradeScrub, loadScrub, densityScrub,
                   solubleButton, chiselButton, dryTimeScrub, dryButton, stampScrub] as [UIView] {
             v.widthAnchor.constraint(equalToConstant: Self.toolButtonWidth - 4).isActive = true
             toolOptions.addArrangedSubview(v)
@@ -1251,8 +1257,8 @@ final class CanvasViewController: UIViewController {
 
             presetsPanel.widthAnchor.constraint(equalTo: palette.widthAnchor),
             importedSection.widthAnchor.constraint(equalTo: palette.widthAnchor),
-            importedList.topAnchor.constraint(equalTo: importedSection.contentView.topAnchor, constant: 8),
-            importedList.bottomAnchor.constraint(equalTo: importedSection.contentView.bottomAnchor, constant: -8),
+            importedList.topAnchor.constraint(equalTo: importedSection.contentView.topAnchor, constant: Self.paperMargin),
+            importedList.bottomAnchor.constraint(equalTo: importedSection.contentView.bottomAnchor, constant: -Self.paperMargin),
             importedList.leadingAnchor.constraint(equalTo: importedSection.contentView.leadingAnchor),
             importedList.trailingAnchor.constraint(equalTo: importedSection.contentView.trailingAnchor),
             importedList.widthAnchor.constraint(equalToConstant: Self.sidebarWidth),
@@ -1293,10 +1299,12 @@ final class CanvasViewController: UIViewController {
             // so low that the handle goes off the bottom.
             let content = sidebar.bounds.height
             var y = areaTop + max(0, (area.layoutFrame.height - content) / 2)
-            // High enough to show an imported brush's settings, which are
-            // the lowest (off the bottom of a small iPad held sideways).
+            // High enough to show an imported brush's settings, as they are
+            // low down the column, but no higher: its picture is over them.
             if toolTray.isDescendant(of: importedSection) {
-                y = min(y, area.layoutFrame.maxY - sidebarClip.frame.minY - importedSection.frame.maxY)
+                sidebar.layoutIfNeeded()
+                let foot = toolTray.convert(toolTray.bounds, to: sidebar).maxY + Self.paperMargin
+                y = min(y, area.layoutFrame.maxY - sidebarClip.frame.minY - foot)
             }
             want = clampedSidebarOffset(y)
         }
@@ -1350,6 +1358,13 @@ final class CanvasViewController: UIViewController {
     /// tool is pulled out a little further than the rest.
     private static let tipOut: CGFloat = 4
     private static let tipIn: CGFloat = 10
+    /// The same for the imported brushes' strokes, short of the torn edge of
+    /// the paper they are on. (The selected one's mark ends 4 points past
+    /// its stroke, in line with the settings under it.)
+    private static let strokeOut: CGFloat = 16
+    private static let strokeIn: CGFloat = 22
+    /// The paper left above and under them, its torn edges in it.
+    private static let paperMargin: CGFloat = 16
     /// How far the settings tray's top tucks under its tool's picture.
     private static let trayTuck: CGFloat = 12
 
@@ -1395,21 +1410,15 @@ final class CanvasViewController: UIViewController {
                           artColor,
                           flipped, on, pick.scale, look(kind, p)))
         }
-        // The imported brushes: each its picture at the size picture for
-        // its Size slider, in the color it will print in.
-        for (id, b) in importedButtons {
-            let e = ImportedBrushes.shared.entry(id)
-            let on = brushActive && currentTool == .imported && currentImportedTip?.id == id
-            let slider = on ? sizeScrub.value : e?.sizeSlider ?? 0.5
-            items.append((b, TipArt.of(e).name(size: TipArt.index(slider: slider)), artColor,
-                          on && erasing, on, 1, nil))
-        }
         items.append((cutButton, "tool-cut", nil, false, cutMode, 1, nil))
         items.append((rulerButton, rulerOverlay.kind.artName, nil, false, rulerOverlay.isShown, 1, nil))
         items.append((stampButton, "tool-stamp", nil, false, stampMode, 1, nil))
         items.append((textButton, "tool-text", nil, false, textMode, 1, nil))
+        func steps(_ c: SIMD3<Float>) -> String {
+            "\(Int((c.x * 63).rounded())),\(Int((c.y * 63).rounded())),\(Int((c.z * 63).rounded()))"
+        }
         for (b, name, color, flipped, on, scale, look) in items {
-            let c = color.map { "\(Int(($0.x * 63).rounded())),\(Int(($0.y * 63).rounded())),\(Int(($0.z * 63).rounded()))" } ?? "-"
+            let c = color.map(steps) ?? "-"
             let key = "\(name) \(c) \(flipped) \(on) \(Int((scale * 100).rounded())) \(look?.key ?? "-")"
             let id = ObjectIdentifier(b)
             guard artHeights[id] != nil, artDrawn[id] != key,
@@ -1419,6 +1428,27 @@ final class CanvasViewController: UIViewController {
             b.configuration?.image = image.withRenderingMode(.alwaysOriginal)
             artHeights[id]?.constant = image.size.height
         }
+        // The imported brushes: a stroke of each, on their sheet of paper, in
+        // the color it will print in.
+        let paint = Self.legibleOnPaper(artColor)
+        for (id, b) in importedButtons {
+            let on = brushActive && currentTool == .imported && currentImportedTip?.id == id
+            let key = "preview \(steps(paint)) \(on && erasing) \(on)", button = ObjectIdentifier(b)
+            guard artHeights[button] != nil, artDrawn[button] != key else { continue }
+            let image = ToolArt.preview(id, name: ImportedBrushes.shared.tip(id)?.name ?? "", width: Self.sidebarWidth,
+                                        inset: on ? Self.strokeOut : Self.strokeIn, color: paint,
+                                        selected: on, inverted: on && erasing)
+            artDrawn[button] = key
+            b.configuration?.image = image.withRenderingMode(.alwaysOriginal)
+            artHeights[button]?.constant = image.size.height
+        }
+    }
+
+    /// `color`, darkened as far as it takes to show on white paper (sRGB,
+    /// 0...1).
+    private static func legibleOnPaper(_ color: SIMD3<Float>) -> SIMD3<Float> {
+        let light = 0.2126 * color.x + 0.7152 * color.y + 0.0722 * color.z
+        return light > 0.7 ? color * (0.7 / light) : color
     }
 
     /// What a tool's picture shows of these settings (see ToolArt.Look).
@@ -2005,6 +2035,7 @@ final class CanvasViewController: UIViewController {
     /// The settings the tray shows: the brush's (nil: the stamp's).
     private func showOptions(for kind: ToolKind?) {
         let brush = kind != nil
+        showTipName(kind == .imported)
         sizeScrub.isHidden = !brush
         gradeScrub.isHidden = kind != .pencil
         loadScrub.isHidden = !brush || kind == .pencil
@@ -2018,6 +2049,23 @@ final class CanvasViewController: UIViewController {
         stampScrub.isHidden = brush
         // (Presets can't say which imported brush they are of.)
         addPresetButton.isHidden = !brush || kind == .imported
+    }
+
+    /// The imported brush's name at the head of its settings, in type small
+    /// enough for its longest word to fit across the tray.
+    private func showTipName(_ show: Bool) {
+        let name = currentImportedTip?.name ?? ""
+        tipNameLabel.isHidden = !show || name.isEmpty
+        guard !tipNameLabel.isHidden else { return }
+        let room = Self.toolButtonWidth - 8
+        let words = name.split(separator: " ").map(String.init)
+        var size: CGFloat = 12
+        func font(_ size: CGFloat) -> UIFont { .systemFont(ofSize: size, weight: .semibold) }
+        while size > 8, words.contains(where: { ($0 as NSString).size(withAttributes: [.font: font(size)]).width > room }) {
+            size -= 0.5
+        }
+        tipNameLabel.font = font(size)
+        tipNameLabel.text = name
     }
 
     /// The move tool: the brush stays selected underneath, its settings
@@ -2243,9 +2291,12 @@ final class CanvasViewController: UIViewController {
         }
         if let b = owner, let column = b.superview as? UIStackView, let at = column.arrangedSubviews.firstIndex(of: b) {
             column.insertArrangedSubview(toolTray, at: at + 1)
-            // Its top behind the tool's picture.
-            column.setCustomSpacing(-Self.trayTuck, after: b)
-            column.setCustomSpacing(UIStackView.spacingUseDefault, after: toolTray)
+            // Its top behind the tool's picture, or on the imported brushes'
+            // paper, clear of the stroke.
+            let onPaper = column === importedList.stack
+            toolTrayStack.layoutMargins.top = onPaper ? 8 : 6 + Self.trayTuck
+            column.setCustomSpacing(onPaper ? 0 : -Self.trayTuck, after: b)
+            column.setCustomSpacing(onPaper ? 6 : UIStackView.spacingUseDefault, after: toolTray)
             column.sendSubviewToBack(toolTray)
         }
         for kind in Self.toolOrder {
@@ -5519,8 +5570,18 @@ final class CanvasViewController: UIViewController {
     private func buildImportedSection() {
         importedSection.translatesAutoresizingMaskIntoConstraints = false
         importedList.translatesAutoresizingMaskIntoConstraints = false
+        // One sheet of paper behind them all, and behind the settings.
+        let paper = PaperStrip()
+        paper.translatesAutoresizingMaskIntoConstraints = false
+        importedSection.contentView.addSubview(paper)
         importedSection.contentView.addSubview(importedList)
-        importedList.stack.spacing = 16
+        NSLayoutConstraint.activate([
+            paper.topAnchor.constraint(equalTo: importedSection.contentView.topAnchor),
+            paper.bottomAnchor.constraint(equalTo: importedSection.contentView.bottomAnchor),
+            paper.leadingAnchor.constraint(equalTo: importedSection.contentView.leadingAnchor),
+            paper.trailingAnchor.constraint(equalTo: importedSection.contentView.trailingAnchor),
+        ])
+        importedList.stack.spacing = 0
         importedList.stack.alignment = .center
         importedList.isMovable = { [weak self] v in v !== self?.toolTray }
         importedList.willBeginEditing = { [weak self] in
@@ -5567,6 +5628,9 @@ final class CanvasViewController: UIViewController {
         for tip in tips {
             let b = importedButtons[tip.id] ?? {
                 let b = makeArtButton(label: tip.name)
+                // Square, so the stroke runs off the screen's edge.
+                b.configuration?.cornerStyle = .fixed
+                b.configuration?.background.cornerRadius = 0
                 b.accessibilityHint = "Tap again to show or hide its settings; hold to put the brushes in order or delete one."
                 let id = tip.id
                 b.addAction(UIAction { [weak self] _ in self?.importedButtonTapped(id) }, for: .touchUpInside)
@@ -5621,7 +5685,12 @@ final class CanvasViewController: UIViewController {
         if let tip = currentImportedTip {
             currentImportedTip = ImportedBrushes.shared.all().contains { $0.id == tip.id } ? ImportedBrushes.shared.tip(tip.id) : nil
             if currentTool == .imported {
-                if currentImportedTip == nil { selectTool(.ink) } else { pushTool() }
+                if currentImportedTip == nil {
+                    selectTool(.ink)
+                } else {
+                    showTipName(!tipNameLabel.isHidden)
+                    pushTool()
+                }
             }
         }
         rebuildImportedButtons()
@@ -5655,7 +5724,7 @@ final class CanvasViewController: UIViewController {
         // Every brush lays black ink; the layer's color group colors it.
         let color = prefs[.imported]?.color ?? .black
         let ink = renderer?.inkColor
-        let sheet = ImportBrushViewController(store: .shared, tipColor: toolArtColor,
+        let sheet = ImportBrushViewController(store: .shared,
                                               preparePaper: { r in if let ink { r.inkColor = ink } }) { [weak self] tip, radius, load in
             var t = ToolState(kind: .imported, radius: radius, load: load, color: Self.linear(color))
             if let p = self?.prefs[.imported] {

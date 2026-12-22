@@ -113,21 +113,34 @@ check(loaded?.tip.dynamics?.overall.value(0.25) == 0.5 && loaded?.tip.second?.dy
       "both tips gain pressure curves")
 
 // The Import Brush sheet: brushes wait there (staged), out of the
-// sidebar's, until Import keeps the checked ones, each with its picture,
-// and deletes the rest; Cancel deletes them all.
+// sidebar's, until Import keeps the checked ones and deletes the rest;
+// Cancel deletes them all. A brush added by itself starts checked, a set's
+// don't.
 let sheetFolder = work.appendingPathComponent("Sheet", isDirectory: true)
 let sheet = ImportedBrushes(folder: sheetFolder, library: kept)
 let waiting = try sheet.import(samples.appendingPathComponent("sample.brushset"), staged: true)
 check(waiting.count >= 2 && sheet.all().isEmpty && sheet.staged().map(\.id) == waiting.map(\.id),
       "added to the sheet, not imported")
-sheet.setArt(waiting[0].id, "quill")
+check(waiting.allSatisfy { sheet.entry($0.id)?.isChecked == false }, "a set's brushes start unchecked")
+let alone = try sheet.import(samples.appendingPathComponent("with-curves.brush"), staged: true)[0].id
+check(sheet.entry(alone)?.isChecked == true, "a brush added by itself starts checked")
+sheet.setChecked(alone, false)
+check(ImportedBrushes(folder: sheetFolder, library: kept).entry(alone)?.isChecked == false, "until it is unchecked, and that is kept")
+sheet.delete(alone)
+sheet.setChecked(waiting[0].id, true)
+check(sheet.entry(waiting[0].id)?.isChecked == true, "one of a set checked")
 let took = try sheet.importStaged(keeping: [waiting[0].id])
 check(took == [waiting[0].id] && sheet.all().map(\.id) == took && sheet.staged().isEmpty, "Import keeps the checked")
 check(waiting.dropFirst().allSatisfy { sheet.entry($0.id) == nil
         && !fm.fileExists(atPath: sheetFolder.appendingPathComponent($0.id).path) }, "and deletes the rest")
 let reopened = ImportedBrushes(folder: sheetFolder, library: kept)
-check(reopened.entry(took[0])?.art == "quill" && reopened.entry(took[0])?.isStaged == false
-      && reopened.all().map(\.id) == took, "imported with its picture, there when opened again")
+check(reopened.entry(took[0])?.isStaged == false && reopened.all().map(\.id) == took, "imported, there when opened again")
+// Earlier versions kept the name of a tip's picture with each brush.
+let entryFile = sheetFolder.appendingPathComponent(took[0]).appendingPathComponent("brush.json")
+var earlier = try JSONSerialization.jsonObject(with: Data(contentsOf: entryFile)) as! [String: Any]
+earlier["art"] = "quill"
+try JSONSerialization.data(withJSONObject: earlier).write(to: entryFile)
+check(ImportedBrushes(folder: sheetFolder, library: kept).all().map(\.id) == took, "a brush given a tip's picture before still opens")
 let twice = try reopened.import(samples.appendingPathComponent("sample.brushset"), staged: true)
 check(twice.contains { $0.id == took[0] } && reopened.staged().count == waiting.count - 1,
       "one imported already is not added to the sheet again")
@@ -161,11 +174,8 @@ check(archives().count == 1 && setFile(a, "thumbnail.png") == Data("PREVIEW".utf
       && stagedIDs.allSatisfy { setFile($0, "grain.png") == nil } && setFile(a, "shape2.png") == nil,
       "a thumbnail now, embedded textures later")
 check(setFile(b, "shape.png") != nil && setSheet.entry(a)?.lacksGrain == false, "embedded and named parts coexist")
-setSheet.setArt(a, "quill")
 setSheet.setSliders(a, size: 0.21, opacity: 0.72)
-setSheet.setArt(b, "fan")
 setSheet.setChecked(b, false)
-setSheet.setArt(c, "round")
 let resumed = ImportedBrushes(folder: setFolder, library: kept)
 check(resumed.staged().map(\.id) == stagedIDs && resumed.entry(b)?.checked == false, "staged order and explicit uncheck survive restart")
 check(try resumed.import(setURL, staged: true).map(\.id) == stagedIDs && archives().count == 1,
@@ -179,14 +189,27 @@ let permanent = ImportedBrushes(folder: setFolder, library: kept)
 check(selectedSet == [a, c] && permanent.all().map(\.id) == selectedSet && archives().isEmpty
       && setFile(c, "grain.png") == Data("DOT-C".utf8) && setFile(b, "brush.json") == nil,
       "import extracts untried selections, removes unchecked folders and releases the archive")
-check(permanent.entry(a)?.art == "quill" && permanent.entry(a)?.sizeSlider == 0.21
+check(permanent.entry(a)?.sizeSlider == 0.21
       && permanent.entry(a)?.opacitySlider == 0.72 && permanent.entry(a)?.pending == nil,
-      "a kept brush retains its picture and sliders without depending on the set")
+      "a kept brush retains its sliders without depending on the set")
 let repeated = try permanent.import(setURL, staged: true)
 check(repeated.map(\.id).first == a && repeated.map(\.id).last == c && permanent.staged().count == 1,
       "adding a set again only stages the unimported member")
 try permanent.importStaged(keeping: [])
 check(archives().isEmpty && permanent.all().map(\.id) == selectedSet, "cancel releases the archive and leaves prior imports alone")
+// Taken off the sheet's list: one brush, then the rest of its set.
+let listFolder = work.appendingPathComponent("List")
+let list = ImportedBrushes(folder: listFolder, library: kept)
+let listed = try list.import(setURL, staged: true).map(\.id)
+func listFiles() -> Set<String> { Set((try? fm.contentsOfDirectory(atPath: listFolder.path)) ?? []) }
+list.delete(listed[1])
+check(list.staged().map(\.id) == [listed[0], listed[2]] && !listFiles().contains(listed[1])
+      && listFiles().contains { $0.hasSuffix(".brushset") } && fm.fileExists(atPath: setURL.path),
+      "a brush removed from the list: its set is still there to read the others from, and its file stays")
+try list.prepare(listed[2])
+list.delete([listed[2], listed[0], "nothing"])
+check(list.staged().isEmpty && listFiles().isDisjoint(with: listed) && !listFiles().contains { $0.hasSuffix(".brushset") }
+      && ImportedBrushes(folder: listFolder, library: kept).staged().isEmpty, "the set removed: its copy goes with it")
 let corrupt = try permanent.import(samples.appendingPathComponent("bad-image.brushset"), staged: true)
 do {
     try permanent.importStaged(keeping: [corrupt[0].id])
