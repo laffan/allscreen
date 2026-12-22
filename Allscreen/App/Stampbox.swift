@@ -1589,12 +1589,16 @@ final class StampPad: UIView {
 /// The stamp while its tool is selected: its face in the guides' blue,
 /// in a square frame with a knob above it. One finger (or the Pencil)
 /// drags it; two fingers (the first on it) move and turn it; the knob turns it; a tap
-/// on it prints it. A Pencil tap away from it brings it there. It never
+/// on it prints it. A Pencil tap elsewhere on the page brings it there. It never
 /// scales: it shows the size it prints at.
 final class StampOverlay: UIView, UIGestureRecognizerDelegate {
     /// A tap on the stamp: print it here (its middle in view points, its
     /// turn on screen).
     var onPrint: ((CGPoint, CGFloat) -> Void)?
+    /// Whether the Pencil, down here (a view point) away from the stamp,
+    /// brings the stamp to it: on the page, but not where it was reaching
+    /// for something over the page (a swatch, a tray).
+    var comesToPencil: (CGPoint) -> Bool = { _ in true }
     private(set) var isActive = false
     /// The stamp's width on screen (view points), as it prints.
     var side: CGFloat = 200 { didSet { if side != oldValue { layoutStamp() } } }
@@ -1776,15 +1780,15 @@ final class StampOverlay: UIView, UIGestureRecognizerDelegate {
         return hypot(q.x - side / 2, q.y + Self.knobGap) <= 26
     }
 
-    /// The stamp's own touches: on it, on its knob, the Pencil anywhere,
-    /// or a finger anywhere while another finger holds the stamp. The
+    /// The stamp's own touches: on it, on its knob, the Pencil anywhere
+    /// on the page (`comesToPencil`), or a finger anywhere while another finger holds the stamp. The
     /// canvas's gestures leave these alone.
     func claims(_ touch: UITouch) -> Bool {
         guard isActive else { return false }
         held.removeAll { $0.phase == .ended || $0.phase == .cancelled }
         if held.contains(where: { $0 === touch }) { return true }
         let p = touch.location(in: self)
-        let mine = touch.type == .pencil || isOnStamp(p, slop: 40) || isOnKnob(p)
+        let mine = isOnStamp(p, slop: 40) || isOnKnob(p) || (touch.type == .pencil && comesToPencil(p))
             || (touch.type == .direct && held.contains { $0.type == .direct })
         if mine { held.append(touch) }
         return mine

@@ -963,6 +963,11 @@ final class GroupChipBar: UIView {
         setNeedsLayout()
     }
 
+    /// The swatch under a point: a group's, or the canvas's.
+    func swatch(at p: CGPoint) -> UIView? {
+        (views + [canvasChip]).map(\.swatchView).first { $0.convert($0.bounds, to: self).insetBy(dx: -4, dy: -4).contains(p) }
+    }
+
     /// A group's chip (to point a popover at, or flash).
     func chipView(for id: UUID) -> UIView? { views.first { $0.groupID == id } }
 
