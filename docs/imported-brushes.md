@@ -375,6 +375,22 @@ grain in short sections and add a second fixed sample to keep detail.
 The result approximates streaks on white paper. Colour pickup, smearing
 and a full reservoir simulation remain open.
 
+**Moving grain in dual brushes** (version 5). In a wet Normal pair with
+Multiply grain, closely spaced bristles can fill the paper at even the
+lightest pressure. Limit angular scatter and give the stationary grain
+sample more weight. On the accumulating primary, use the grain before
+brightness adjustment to vary pigment pickup. Ease in the flow with the
+tip's pressure response, leaving the secondary glaze visible. Everlasting
+uses this combination.
+
+Colour Dodge can fill the gaps in a deep grain as the two tips build up.
+For a Linear Burn primary and a Hard Mix secondary, bring grain depth
+closer to full as pressure rises and reduce flow according to the speed
+opacity setting. A fast primary loses more paint. Inveresk uses this pair.
+Both responses are estimates fitted to the pressure and speed demos.
+Older strokes keep their recorded dynamics. These changes reuse the
+existing grain samples and add no texture reads.
+
 Pipeline combines its two tips with Divide. When both amounts are small,
 their pressure responses can cancel. For modulated Divide masks, use a
 flow floor that fades with pressure and increase the primary flow at

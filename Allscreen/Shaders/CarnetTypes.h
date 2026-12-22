@@ -135,6 +135,7 @@
 // Stored as one plus the archive blend mode. Zero means no second tip.
 #define CARNET_TIP_NORMAL      1
 #define CARNET_TIP_DIFFERENCE  7
+#define CARNET_TIP_DODGE      10
 #define CARNET_TIP_DIVIDE     27
 
 #define BUF_UNIFORMS    0

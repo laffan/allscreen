@@ -2750,6 +2750,14 @@ SPL_INLINE float tipOpacity(float pressure, float speed, CarnetTipParams P)
     return mix(1.0f, diluted ? pressure : pressure * pressure, amount) * keep;
 }
 
+// A wet Normal pair with moving Multiply grain. The glaze also
+// follows the bristles, but only the accumulating tip needs less paint.
+SPL_INLINE bool tipWetBristles(CarnetTipParams P)
+{
+    return P.dynamics >= 5.0f && P.dualMode == CARNET_TIP_NORMAL && P.wetMix > 0.0f
+        && P.grainBlend == 1.0f && P.hasGrain > 0.5f && P.grainDepth > 0.0f && P.texturized < 0.5f;
+}
+
 SPL_INLINE TipFrame tipFrame(CarnetDab d, CarnetToolParams T, CarnetTipParams P)
 {
     TipFrame f;
@@ -2773,8 +2781,10 @@ SPL_INLINE TipFrame tipFrame(CarnetDab d, CarnetToolParams T, CarnetTipParams P)
     // strokes in both apps showed; a tip that follows the stroke lies along
     // it, as Meander's dashes do in its preview).
     float lean = length(azimuth) > 1e-3f ? atan2(azimuth.y, azimuth.x) + 1.5707963f : heading;
+    float scatter = saturate(P.scatter);
+    if (tipWetBristles(P)) scatter *= 1.0f - 0.5f * P.wetMix;
     float a = P.angle + (P.azimuth > 0.5f ? lean : clamp(P.rotation, -1.0f, 1.0f) * heading)
-            + saturate(P.scatter) * 3.14159265f * (2.0f * h01(h) - 1.0f);
+            + scatter * 3.14159265f * (2.0f * h01(h) - 1.0f);
     f.ax = tx * cos(a) + ty * sin(a);
     f.ay = ty * cos(a) - tx * sin(a);
     float jit = P.jitter * 2.0f * f.r * (2.0f * h01(hashU(h + 0x5bU)) - 1.0f);
@@ -2831,6 +2841,26 @@ SPL_INLINE TipFrame tipFrame(CarnetDab d, CarnetToolParams T, CarnetTipParams P)
         if (P.dualMode == CARNET_TIP_DIFFERENCE && P.secondPass > 0.5f && P.maxTransfer > 0.5f)
             f.alpha = saturate(f.alpha * (0.4f + 4.0f * opacity * opacity));
     }
+    if (tipWetBristles(P) && P.secondPass < 0.5f && P.maxTransfer < 0.5f) {
+        // Closely spaced bristles revisit the same pixel hundreds of times.
+        // Ease in the deposit along the imported opacity curve, leaving the
+        // glaze visible even when the Pencil barely touches the paper.
+        float deposit = 0.15f * smoothstep(0.21f, 0.36f, opacity);
+        flow *= mix(1.0f, deposit, saturate(2.0f * P.wetMix));
+    }
+    if (P.dynamics >= 5.0f && P.dualMode == CARNET_TIP_DODGE && P.hasGrain > 0.5f
+        && P.texturized < 0.5f && P.grainDepth > 0.0f) {
+        // Colour Dodge magnifies even small deposits in the grain's gaps.
+        // Deep Linear Burn and Hard Mix grains need those gaps to stay open.
+        bool secondary = P.secondPass > 0.5f;
+        if (P.grainBlend == (secondary ? 20.0f : 8.0f)) {
+            float depth = saturate(min(P.depthMinimum, P.grainDepth));
+            f.depth = mix(f.depth, 1.0f, depth * smoothstep(0.0f, 0.155f, p));
+            float fast = smoothstep(0.6f, 1.1f, d.speed / max(P.speedFull, 1.0f));
+            float reduction = secondary ? 0.65f : mix(0.15f, 0.85f, fast);
+            flow *= 1.0f - saturate(P.speedOpacity) * reduction * smoothstep(0.0f, 0.8f, depth);
+        }
+    }
     f.transfer = saturate(saturate(P.flow) * flow);
     // Bleed: light pressure lets only what is dense enough through, past
     // a floor that rises as the pressure falls; the more bleed, the harder
@@ -2881,8 +2911,10 @@ SPL_INLINE float2 tipPaperUV(float2 x, CarnetTipParams P)
 
 SPL_INLINE float tipWetGrain(float moving, float paper, CarnetTipParams P)
 {
-    if (P.dynamics >= 2.0f)
-        return mix(moving, saturate(0.5f + 2.5f * (paper - 0.5f)), 0.18f * P.wetMix);
+    if (P.dynamics >= 2.0f) {
+        float fixedShare = tipWetBristles(P) ? 0.32f : 0.18f;
+        return mix(moving, saturate(0.5f + 2.5f * (paper - 0.5f)), fixedShare * P.wetMix);
+    }
     return mix(moving, paper, 0.75f * P.wetMix);
 }
 
@@ -2994,6 +3026,10 @@ SPL_INLINE float tipDab(float2 x, TipFrame f, CarnetTipParams P, float shape, fl
     if (P.texturized < 0.5f && P.grainDepth > 0.0f) {
         float g = P.hasGrain > 0.5f ? grain : tipStandInGrain(x, f, P, res);
         if (P.grainInvert > 0.5f && P.hasGrain > 0.5f) g = 1.0f - g;
+        // Wet bristles pick up the raw canvas relief before brightness
+        // clips the Multiply grain. Reuse the same sample for both.
+        if (tipWetBristles(P) && P.secondPass < 0.5f && P.maxTransfer < 0.5f)
+            s *= mix(1.0f, g, saturate(1.7f * P.wetMix * P.grainDepth));
         s = tipBlendGrain(int(P.grainBlend), s, g, f.depth, P.grainContrast, P.grainBrightness);
     }
     return saturate(f.bleed * s + f.bleedOffset) * f.alpha;

@@ -172,8 +172,9 @@ struct TipDynamics: Equatable {
     var wetPressure: Float
     // Older stroke files retain their original grain motion and wet flow,
     // before version 3 their opacity and speed responses, and before
-    // version 4 the dab they laid as the Pencil landed.
-    var version: Float = 4
+    // version 4 the dab they laid as the Pencil landed. Version 5
+    // changes how moving grain builds up on some dual brushes.
+    var version: Float = 5
     var roundnessMinimum: Float = 1
     var speedSpacing: Float = 0
     /// Speed > Size, -1...1: above 0 thins fast strokes, below 0 slow ones.
@@ -268,7 +269,7 @@ struct TipDynamics: Equatable {
     }
 
     init?(_ v: ArraySlice<Float>) {
-        guard v.count >= 18, let first = v.first, [1, 2, 3, 4].contains(first), v.prefix(12).allSatisfy({ $0.isFinite }) else { return nil }
+        guard v.count >= 18, let first = v.first, [1, 2, 3, 4, 5].contains(first), v.prefix(12).allSatisfy({ $0.isFinite }) else { return nil }
         let a = Array(v.prefix(12))
         var rest = v.dropFirst(12)
         guard let overall = TipCurve(reading: &rest), let size = TipCurve(reading: &rest),

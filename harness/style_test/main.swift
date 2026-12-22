@@ -197,7 +197,7 @@ do {
     wash["dynamicsSpeedSize"] = .number(-0.679167)
     let slowThin = BrushTip(id: "wash", settings: wash, hasShape: true, hasGrain: true)
     let sd = slowThin.dynamics!
-    check(sd.version == 4 && sd.speedSize == -0.679167 && abs(sd.slowSize - 0.320833) < 1e-5 && fd.slowSize == 1
+    check(sd.version == 5 && sd.speedSize == -0.679167 && abs(sd.slowSize - 0.320833) < 1e-5 && fd.slowSize == 1
           && BrushTip(id: slowThin.id, name: slowThin.name, numbers: slowThin.numbers) == slowThin,
           "a negative speed size survives import and stroke encoding")
     let speeds = stride(from: Float(0), through: 60000, by: 250).map { sd.speedInput($0, scale: 1) }
@@ -227,7 +227,10 @@ do {
           && replay.sizeAtSpeed(0.25, 0.5) == fd.sizeAtSpeed(0.25, 0.5), "version 2 strokes keep their numbers and size")
     recorded[11] = -0.5
     check(TipDynamics(recorded[...])!.speedSize == 0, "version 2 strokes never thin when slow")
-    recorded[0] = 5
+    recorded = sd.numbers
+    recorded[0] = 4
+    check(TipDynamics(recorded[...])?.numbers == recorded, "pre-grain-change strokes keep version 4")
+    recorded[0] = 6
     check(TipDynamics(recorded[...]) == nil, "an unknown version is not guessed at")
 
     // The start of a stroke: no stamp where the Pencil lands.
