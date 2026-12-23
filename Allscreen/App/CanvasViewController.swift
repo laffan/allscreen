@@ -183,8 +183,6 @@ final class CanvasViewController: UIViewController {
     /// The brushes used last, in a list from the clock beside the presets' +.
     private var recentBrushes: [ToolPreset] = []
     private let recentBrushButton = UIButton(type: .system)
-    /// The jar, that opens the sets of active brushes.
-    private let activeSetsButton = UIButton(type: .system)
     // Presets: saved tools, below the tools.
     private var presets: [ToolPreset] = []
     /// Catches a touch outside the lists being put in order.
@@ -1173,20 +1171,10 @@ final class CanvasViewController: UIViewController {
             recentBrushButton.widthAnchor.constraint(equalToConstant: 36),
             recentBrushButton.heightAnchor.constraint(equalToConstant: Self.recentBrushRowHeight),
         ])
-        activeSetsButton.setImage(SavedActiveSet.jar, for: .normal)
-        activeSetsButton.tintColor = UIColor(white: 0.62, alpha: 1)
-        activeSetsButton.accessibilityLabel = "Sets of active brushes"
-        activeSetsButton.addTarget(self, action: #selector(activeSetsTapped), for: .touchUpInside)
-        activeSetsButton.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            activeSetsButton.widthAnchor.constraint(equalToConstant: 36),
-            activeSetsButton.heightAnchor.constraint(equalToConstant: Self.recentBrushRowHeight),
-        ])
         // Move, Zoom, Guides and the recent brushes in a tray of their own, as the
-        // brush settings are, so they show over a light page or background;
-        // with them the jar, for the sets of active brushes. The tray comes
-        // out of the screen's left edge.
-        let viewTrayStack = UIStackView(arrangedSubviews: [moveB, zoomB, guidesButton, recentBrushButton, activeSetsButton])
+        // brush settings are, so they show over a light page or background.
+        // The tray comes out of the screen's left edge.
+        let viewTrayStack = UIStackView(arrangedSubviews: [moveB, zoomB, guidesButton, recentBrushButton])
         viewTrayStack.axis = .vertical
         viewTrayStack.alignment = .center
         viewTrayStack.spacing = 8
@@ -1216,13 +1204,13 @@ final class CanvasViewController: UIViewController {
         // The sections, one above the other, centred top to bottom in the
         // space between the top bar and the bottom of the screen. When they
         // are taller than that space, dragging any of them slides them all.
-        // Move and Zoom at the top, then the tools, the active brushes, and
+        // Move and Zoom at the top, then the active brushes, the tools, and
         // the imported brushes and their presets.
-        let sidebar = UIStackView(arrangedSubviews: [viewPanel, palette, activeSection, importedSection, importedPresetSection])
+        let sidebar = UIStackView(arrangedSubviews: [viewPanel, activeSection, palette, importedSection, importedPresetSection])
         sidebar.axis = .vertical
         sidebar.spacing = 8
         sidebar.setCustomSpacing(4, after: viewPanel)
-        sidebar.setCustomSpacing(4, after: palette)
+        sidebar.setCustomSpacing(4, after: activeSection)
         sidebar.setCustomSpacing(4, after: importedSection)
         sidebar.setCustomSpacing(4, after: importedPresetSection)
         sidebar.alignment = .leading
@@ -1468,18 +1456,18 @@ final class CanvasViewController: UIViewController {
         if abs(top.constant - want) > 0.5 { top.constant = want }
     }
 
-    /// The sidebar goes down as far as keeps the active brushes' place, under
-    /// the tools, above the bottom of its space (or to its top, when the
-    /// tools are taller than that), and up as far as leaves that place under
-    /// the top bar, or shows the sidebar's foot at the bottom of the
-    /// space, whichever is higher up.
+    /// The sidebar goes down as far as keeps the tools' foot above the bottom
+    /// of its space (or to its top, when it is taller than that down to
+    /// there), and up as far as leaves the last of the tools under the top
+    /// bar, or shows the sidebar's foot at the bottom of the space,
+    /// whichever is higher up.
     private func clampedSidebarOffset(_ offset: CGFloat) -> CGFloat {
         guard let sidebar = sidebarView, let area = sidebarArea, sidebarClip.bounds.height > 0 else { return offset }
-        let tray = activeDock.convert(activeDock.bounds, to: sidebar)
+        let foot = toolList.convert(toolList.bounds, to: sidebar).maxY
         let areaTop = area.layoutFrame.minY - sidebarClip.frame.minY
         let areaBottom = area.layoutFrame.maxY - sidebarClip.frame.minY
-        let lo = min(areaTop - tray.minY, areaBottom - sidebar.bounds.height)
-        let hi = max(areaTop, areaBottom - tray.maxY - 6)
+        let lo = min(areaTop - foot + 64, areaBottom - sidebar.bounds.height)
+        let hi = max(areaTop, areaBottom - foot - 6)
         return min(max(offset, lo), hi)
     }
 
@@ -5857,6 +5845,7 @@ final class CanvasViewController: UIViewController {
         activeSection.translatesAutoresizingMaskIntoConstraints = false
         activeDock.translatesAutoresizingMaskIntoConstraints = false
         activeSection.contentView.addSubview(activeDock)
+        activeTray.more.addTarget(self, action: #selector(activeSetsTapped), for: .touchUpInside)
         activeDock.addAction(UIAction { [weak self] _ in self?.dockActiveTray() }, for: .touchUpInside)
         let brushes = activeTray.brushList, colors = activeTray.colorList
         brushes.isMovable = { [weak self] v in v !== self?.toolTray }
@@ -5978,7 +5967,7 @@ final class CanvasViewController: UIViewController {
         activeTray.colorList.setItems(activeChips)
         activeTray.showParts(brushes: !buttons.isEmpty, colors: !activeChips.isEmpty)
         // Emptied by hand, it is no longer the set it was: that stays in
-        // the jar as it was when it was last put in the tray (or saved).
+        // the list as it was when it was last put in the tray (or saved).
         if active.isEmpty { active.saved = nil }
         // Emptied over the canvas, it goes back to where it is filled.
         if active.isEmpty && !active.docked { dockActiveTray(showing: false) }
@@ -6144,7 +6133,7 @@ final class CanvasViewController: UIViewController {
 
     // MARK: Sets of them
 
-    /// The jar: the set in the tray and the saved ones.
+    /// The dots at the tray's foot: the set in the tray and the saved ones.
     @objc private func activeSetsTapped() {
         guard presentedViewController == nil else { return }
         endReorder()
@@ -6154,7 +6143,7 @@ final class CanvasViewController: UIViewController {
         }
         list.onSave = { [weak self] in self?.saveActiveSet() }
         list.onNew = { [weak self] in self?.fillActiveTray(from: nil) }
-        list.onActivate = { [weak self] id in
+        list.onUse = { [weak self] id in
             guard let self = self, let set = self.activeSets.first(where: { $0.id == id }) else { return }
             self.fillActiveTray(from: set)
         }
@@ -6166,9 +6155,10 @@ final class CanvasViewController: UIViewController {
         let nav = UINavigationController(rootViewController: list)
         nav.modalPresentationStyle = .popover
         if let pop = nav.popoverPresentationController {
-            pop.sourceView = activeSetsButton
-            pop.sourceRect = activeSetsButton.bounds
-            pop.permittedArrowDirections = [.left]
+            pop.sourceView = activeTray.more
+            pop.sourceRect = activeTray.more.bounds
+            // (The tray may float at the right of the screen.)
+            pop.permittedArrowDirections = [.left, .right]
         }
         present(nav, animated: true)
     }
@@ -6212,6 +6202,8 @@ final class CanvasViewController: UIViewController {
             }
             SavedActiveSet.save(activeSets)
         }
+        // A new one is filled from the sidebar.
+        if set == nil && !active.docked { dockActiveTray() }
         active.brushes = set?.brushes ?? []
         active.colors = set?.colors ?? []
         active.saved = set?.id
@@ -6382,8 +6374,8 @@ final class CanvasViewController: UIViewController {
             self.activeTray.nudge()
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         })
-        // The dock may be off the screen, below a long column of tools or
-        // with the sidebar hidden.
+        // The dock may be off the screen, with the sidebar slid up or
+        // hidden.
         let y = target.convert(CGPoint(x: target.bounds.midX, y: target.bounds.midY), to: view).y
         guard let area = sidebarArea?.layoutFrame,
               (sidebarHidden && active.docked) || y < area.minY || y > area.maxY else { return }

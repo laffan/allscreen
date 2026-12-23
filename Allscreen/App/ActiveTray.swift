@@ -4,7 +4,7 @@ import UIKit
 // pulled out of the sidebar into a tray. Between a tool and a preset: a
 // preset is kept as it was saved, but an active brush keeps up with its
 // settings as they are changed while it is in use, and there can be several
-// of one tool. The tray lies in the sidebar under the tools (its dock) or
+// of one tool. The tray lies in the sidebar over the tools (its dock) or
 // floats over the canvas, where it was dragged. CanvasViewController fills
 // it and moves it.
 
@@ -61,18 +61,22 @@ struct ActiveSet: Codable, Equatable {
 }
 
 /// The tray: a grip along its top, the active brushes under it, then the
-/// colors. Hold any of them to put them in order or take them out
-/// (JiggleList). Empty, it is a dashed outline that says what goes there.
+/// colors, and three dots along its foot. Hold any of the brushes and
+/// colors to put them in order or take them out (JiggleList). Empty, it is
+/// a dashed outline over the dots.
 final class ActiveTrayView: UIView {
     static let width: CGFloat = 64
     static let gripHeight: CGFloat = 20
     static let chipSide: CGFloat = 28
     private static let corner: CGFloat = 14
 
-    let brushList = JiggleList(axis: .vertical, inset: UIEdgeInsets(top: 0, left: 0, bottom: 8, right: 0))
-    let colorList = JiggleList(axis: .vertical, inset: UIEdgeInsets(top: 10, left: 0, bottom: 12, right: 0))
+    let brushList = JiggleList(axis: .vertical, inset: UIEdgeInsets(top: 0, left: 0, bottom: 4, right: 0))
+    let colorList = JiggleList(axis: .vertical, inset: UIEdgeInsets(top: 10, left: 0, bottom: 6, right: 0))
     /// Taken by VoiceOver for the tray as a whole.
     let grip = UIView()
+    /// Three dots along its foot, as slight as the grip: the sets of active
+    /// brushes (see ActiveSets).
+    let more = MoreButton(type: .custom)
 
     private let box = UIView()
     private let bar = UIView()
@@ -117,24 +121,21 @@ final class ActiveTrayView: UIView {
         let arrow = UIImageView(image: UIImage(systemName: "tray.and.arrow.down",
                                                withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)))
         arrow.tintColor = UIColor(white: 0.55, alpha: 1)
-        let words = UILabel()
-        words.text = "Active\nbrushes"
-        words.numberOfLines = 2
-        words.textAlignment = .center
-        words.font = .systemFont(ofSize: 10, weight: .medium)
-        words.textColor = UIColor(white: 0.55, alpha: 1)
         hint.addArrangedSubview(arrow)
-        hint.addArrangedSubview(words)
         hint.axis = .vertical
         hint.alignment = .center
-        hint.spacing = 3
         hint.isLayoutMarginsRelativeArrangement = true
-        hint.layoutMargins = UIEdgeInsets(top: 9, left: 0, bottom: 9, right: 0)
+        hint.layoutMargins = UIEdgeInsets(top: 12, left: 0, bottom: 4, right: 0)
         hint.isAccessibilityElement = true
         hint.accessibilityLabel = "Active brushes, empty"
         hint.accessibilityHint = "Pull a brush to the right out of the sidebar, or a color down, to keep it here"
 
-        let content = UIStackView(arrangedSubviews: [grip, brushList, line, colorList, hint])
+        more.setImage(UIImage(systemName: "ellipsis",
+                              withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .bold)), for: .normal)
+        more.tintColor = UIColor(white: 0.55, alpha: 1)
+        more.accessibilityLabel = "Sets of active brushes"
+
+        let content = UIStackView(arrangedSubviews: [grip, brushList, line, colorList, hint, more])
         content.axis = .vertical
         for v in [box, bar, content] as [UIView] { v.translatesAutoresizingMaskIntoConstraints = false }
         // (Short of required, so the stack can close them up when hidden.)
@@ -155,6 +156,7 @@ final class ActiveTrayView: UIView {
             content.leadingAnchor.constraint(equalTo: box.leadingAnchor),
             content.trailingAnchor.constraint(equalTo: box.trailingAnchor),
             gripTall,
+            more.heightAnchor.constraint(equalToConstant: Self.gripHeight),
             bar.widthAnchor.constraint(equalToConstant: 26),
             bar.heightAnchor.constraint(equalToConstant: 5),
             bar.centerXAnchor.constraint(equalTo: grip.centerXAnchor),
@@ -187,6 +189,13 @@ final class ActiveTrayView: UIView {
             self.transform = on ? CGAffineTransform(scaleX: 1.05, y: 1.05) : .identity
         }
         showDepth()
+    }
+
+    /// The dots, easier to hit than they look.
+    final class MoreButton: UIButton {
+        override func point(inside p: CGPoint, with event: UIEvent?) -> Bool {
+            bounds.inset(by: UIEdgeInsets(top: -4, left: 0, bottom: 0, right: 0)).contains(p)
+        }
     }
 
     /// Something landed in it.

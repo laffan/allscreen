@@ -5,7 +5,8 @@ import UIKit
 // goes on being saved while it is in the tray: its brushes keep up with
 // their settings, and what is added or taken out is added to or taken out
 // of the set. (Emptied altogether, the tray lets go of the set, which stays
-// as it was.) The jar in the sidebar opens the list of them.
+// as it was.) The dots at the tray's foot open the list
+// of them.
 
 /// A saved set: its brushes and colors, as they were when it was last in
 /// the tray.
@@ -27,40 +28,12 @@ struct SavedActiveSet: Codable, Equatable {
         guard let url = ToolPreset.settingsFile(file), let data = try? JSONEncoder().encode(sets) else { return }
         try? data.write(to: url, options: .atomic)
     }
-
-    /// The button's picture, a glass jar with its lid on (drawn here, as
-    /// the system's symbols have none).
-    static let jar: UIImage = {
-        let image = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 22)).image { _ in
-            let jar = UIBezierPath(roundedRect: CGRect(x: 4.4, y: 1.4, width: 11.2, height: 3.4), cornerRadius: 1.2)
-            // Its neck, shoulders and sides.
-            jar.move(to: CGPoint(x: 5.8, y: 4.8))
-            jar.addLine(to: CGPoint(x: 5.8, y: 6))
-            jar.addCurve(to: CGPoint(x: 3.2, y: 10), controlPoint1: CGPoint(x: 5.8, y: 7.4), controlPoint2: CGPoint(x: 3.2, y: 7.8))
-            jar.addLine(to: CGPoint(x: 3.2, y: 17.4))
-            jar.addCurve(to: CGPoint(x: 6.2, y: 20.4), controlPoint1: CGPoint(x: 3.2, y: 19), controlPoint2: CGPoint(x: 4.6, y: 20.4))
-            jar.addLine(to: CGPoint(x: 13.8, y: 20.4))
-            jar.addCurve(to: CGPoint(x: 16.8, y: 17.4), controlPoint1: CGPoint(x: 15.4, y: 20.4), controlPoint2: CGPoint(x: 16.8, y: 19))
-            jar.addLine(to: CGPoint(x: 16.8, y: 10))
-            jar.addCurve(to: CGPoint(x: 14.2, y: 6), controlPoint1: CGPoint(x: 16.8, y: 7.8), controlPoint2: CGPoint(x: 14.2, y: 7.4))
-            jar.addLine(to: CGPoint(x: 14.2, y: 4.8))
-            // The light on the glass.
-            jar.move(to: CGPoint(x: 6.4, y: 11.2))
-            jar.addLine(to: CGPoint(x: 6.4, y: 15))
-            jar.lineWidth = 1.5
-            jar.lineCapStyle = .round
-            jar.lineJoinStyle = .round
-            UIColor.black.setStroke()
-            jar.stroke()
-        }
-        return image.withRenderingMode(.alwaysTemplate)
-    }()
 }
 
-/// The list the jar opens: the set in the tray at the top, with a button
-/// that saves it, and under it the other saved sets, each with a circle to
-/// check to put it in the tray. The sets have no names: each is its
-/// brushes, standing in a row with their tips up. Swipe one to delete it.
+/// The list of them: the set in the tray at the top, with Save, and under
+/// it the other saved sets, each with Use, which puts it in the tray. The
+/// sets have no names: each is its brushes, standing in a row with their
+/// tips up. Swipe a saved one to delete it.
 final class ActiveSetsViewController: UITableViewController {
     /// A set as the list shows it.
     struct Row {
@@ -86,7 +59,7 @@ final class ActiveSetsViewController: UITableViewController {
     var onSave: (() -> Void)?
     /// An empty tray, for a new set.
     var onNew: (() -> Void)?
-    var onActivate: ((UUID) -> Void)?
+    var onUse: ((UUID) -> Void)?
     var onDelete: ((UUID) -> Void)?
 
     private var shown: Shown
@@ -105,7 +78,8 @@ final class ActiveSetsViewController: UITableViewController {
         super.viewDidLoad()
         title = "Active Brushes"
         tableView.rowHeight = Self.rowHeight
-        let new = UIBarButtonItem(systemItem: .add, primaryAction: UIAction { [weak self] _ in self?.newTapped() })
+        tableView.allowsSelection = false
+        let new = UIBarButtonItem(primaryAction: UIAction(title: "New") { [weak self] _ in self?.newTapped() })
         new.accessibilityLabel = "New set"
         navigationItem.rightBarButtonItem = new
         showState()
@@ -113,7 +87,7 @@ final class ActiveSetsViewController: UITableViewController {
 
     private func showState() {
         navigationItem.rightBarButtonItem?.isEnabled = !shown.tray.isEmpty
-        let height = 200 + CGFloat(1 + shown.others.count) * Self.rowHeight
+        let height = (shown.others.isEmpty ? 120 : 175) + CGFloat(1 + shown.others.count) * Self.rowHeight
         let size = CGSize(width: Self.width, height: min(height, 600))
         preferredContentSize = size
         navigationController?.preferredContentSize = size
@@ -128,27 +102,18 @@ final class ActiveSetsViewController: UITableViewController {
 
     // MARK: What its buttons do
 
+    /// The list closes, and the tray shows what became of it.
     private func newTapped() {
         beforeLeavingTray { [weak self] in
             self?.onNew?()
-            self?.refresh()
+            self?.dismiss(animated: true)
         }
     }
 
-    private func activate(_ id: UUID) {
+    private func use(_ id: UUID) {
         beforeLeavingTray { [weak self] in
-            guard let self = self else { return }
-            // Its circle shows checked for a moment before it goes up.
-            if let i = self.shown.others.firstIndex(where: { $0.id == id }),
-               let cell = self.tableView.cellForRow(at: IndexPath(row: i, section: 1)) as? ActiveSetCell {
-                cell.check.isSelected = true
-            }
-            self.view.isUserInteractionEnabled = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
-                self?.view.isUserInteractionEnabled = true
-                self?.onActivate?(id)
-                self?.refresh()
-            }
+            self?.onUse?(id)
+            self?.dismiss(animated: true)
         }
     }
 
@@ -156,11 +121,9 @@ final class ActiveSetsViewController: UITableViewController {
     /// this asks first.
     private func beforeLeavingTray(_ go: @escaping () -> Void) {
         guard !shown.isSaved, !shown.tray.isEmpty else { return go() }
-        let alert = UIAlertController(title: "Save the Brushes in the Tray?",
-                                      message: "They are not saved, and will be taken out of the tray.", preferredStyle: .alert)
+        let alert = UIAlertController(title: "Save the Current Brushes?", message: nil, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Save", style: .default) { [weak self] _ in
             self?.onSave?()
-            self?.refresh()
             go()
         })
         alert.addAction(UIAlertAction(title: "Don't Save", style: .destructive) { _ in go() })
@@ -177,31 +140,20 @@ final class ActiveSetsViewController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        section == 0 ? "In the tray" : "Saved"
-    }
-
-    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        guard section == 1 else { return nil }
-        return shown.others.isEmpty ? "Other sets you save are kept here." : "Check a set to put it in the tray. Swipe it left to delete it."
+        section == 0 ? "Current" : shown.others.isEmpty ? nil : "Saved"
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         if indexPath.section == 0 {
-            return ActiveSetCell(tray: shown.tray, isSaved: shown.isSaved) { [weak self] in
+            return ActiveSetCell(shown.tray, button: shown.isSaved ? "Saved" : "Save", isEnabled: !shown.isSaved) { [weak self] in
                 self?.onSave?()
                 self?.refresh()
             }
         }
         let row = shown.others[indexPath.row]
-        return ActiveSetCell(saved: row) { [weak self] in
-            if let id = row.id { self?.activate(id) }
+        return ActiveSetCell(row, button: "Use", isEnabled: true) { [weak self] in
+            if let id = row.id { self?.use(id) }
         }
-    }
-
-    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: false)
-        guard indexPath.section == 1, let id = shown.others[indexPath.row].id else { return }
-        activate(id)
     }
 
     override func tableView(_ tableView: UITableView,
@@ -219,88 +171,51 @@ final class ActiveSetsViewController: UITableViewController {
     }
 }
 
-/// A row of that list: a set's brushes, with the button that saves it or
-/// the circle that puts it in the tray.
+/// A row of that list: a set's brushes, and its button.
 private final class ActiveSetCell: UITableViewCell {
-    let check = UIButton(type: .custom)
-
-    /// The set in the tray.
-    init(tray row: ActiveSetsViewController.Row, isSaved: Bool, onSave: @escaping () -> Void) {
+    init(_ row: ActiveSetsViewController.Row, button title: String, isEnabled: Bool, onTap: @escaping () -> Void) {
         super.init(style: .default, reuseIdentifier: nil)
         var config = UIButton.Configuration.tinted()
-        config.title = isSaved ? "Saved" : "Save"
-        config.image = isSaved ? UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)) : nil
-        config.imagePadding = 4
+        config.title = title
         config.buttonSize = .small
         config.cornerStyle = .capsule
-        let save = UIButton(type: .system)
-        save.configuration = config
-        save.isEnabled = !isSaved && !row.isEmpty
-        save.setContentCompressionResistancePriority(.required, for: .horizontal)
-        save.setContentHuggingPriority(.required, for: .horizontal)
-        save.addAction(UIAction { _ in onSave() }, for: .touchUpInside)
+        let button = UIButton(type: .system)
+        button.configuration = config
+        button.isEnabled = isEnabled
+        button.isHidden = row.isEmpty
+        button.accessibilityValue = row.label
+        button.addAction(UIAction { _ in onTap() }, for: .touchUpInside)
+
+        let middle: UIView
         if row.isEmpty {
             let words = UILabel()
-            words.text = "Empty. Pull brushes out of the sidebar to the right to fill it."
-            words.font = .systemFont(ofSize: 13)
-            words.textColor = .secondaryLabel
-            words.numberOfLines = 0
-            fill(words, leading: nil, trailing: save)
+            words.text = "Empty"
+            words.font = .systemFont(ofSize: 15)
+            words.textColor = .tertiaryLabel
+            middle = words
         } else {
-            fill(StandingBrushes(row), leading: nil, trailing: save)
+            middle = StandingBrushes(row)
         }
-    }
-
-    /// A saved set, not in the tray.
-    init(saved row: ActiveSetsViewController.Row, onCheck: @escaping () -> Void) {
-        super.init(style: .default, reuseIdentifier: nil)
-        let size = UIImage.SymbolConfiguration(pointSize: 21, weight: .regular)
-        check.setImage(UIImage(systemName: "circle", withConfiguration: size), for: .normal)
-        check.setImage(UIImage(systemName: "checkmark.circle.fill", withConfiguration: size), for: .selected)
-        check.tintColor = .systemBlue
-        check.accessibilityLabel = "Put in the tray"
-        check.accessibilityValue = row.label
-        check.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        check.addAction(UIAction { _ in onCheck() }, for: .touchUpInside)
-        fill(StandingBrushes(row), leading: check, trailing: nil)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-    /// `middle` from the top of the row to its foot (the brushes' handles
-    /// run off it), between the two.
-    private func fill(_ middle: UIView, leading: UIView?, trailing: UIView?) {
-        selectionStyle = .none
+        // The brushes from the top of the row to its foot: their handles
+        // run off it.
         contentView.clipsToBounds = true
-        for v in [middle, leading, trailing].compactMap({ $0 }) {
+        for v in [middle, button] {
             v.translatesAutoresizingMaskIntoConstraints = false
             contentView.addSubview(v)
         }
-        var fixed = [
+        NSLayoutConstraint.activate([
             middle.topAnchor.constraint(equalTo: contentView.topAnchor),
             middle.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-        ]
-        if let leading {
-            fixed += [
-                leading.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 4),
-                leading.topAnchor.constraint(equalTo: contentView.topAnchor),
-                leading.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-                middle.leadingAnchor.constraint(equalTo: leading.trailingAnchor, constant: 4),
-            ]
-        } else {
-            fixed.append(middle.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16))
-        }
-        if let trailing {
-            fixed += [
-                trailing.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14),
-                trailing.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-                middle.trailingAnchor.constraint(equalTo: trailing.leadingAnchor, constant: -10),
-            ]
-        } else {
-            fixed.append(middle.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14))
-        }
-        NSLayoutConstraint.activate(fixed)
+            middle.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
+            middle.trailingAnchor.constraint(equalTo: button.leadingAnchor, constant: -10),
+            button.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14),
+            button.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            // The same for each, so the brushes have the same room.
+            button.widthAnchor.constraint(equalToConstant: 68),
+        ])
     }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 }
 
 /// A set's brushes side by side, tips up, their handles running off its
