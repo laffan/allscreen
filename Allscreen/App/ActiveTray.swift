@@ -36,6 +36,8 @@ struct ActiveSet: Codable, Equatable {
     /// Where it floats: its upper left corner, under the top bar.
     var x: Double = 0
     var y: Double = 0
+    /// The saved set this is (see ActiveSets), nil if it was never saved.
+    var saved: UUID?
 
     var isEmpty: Bool { brushes.isEmpty && colors.isEmpty }
 
@@ -225,6 +227,18 @@ final class ActiveTrayView: UIView {
         chip.layer.borderWidth = on ? 3 : 1
         chip.layer.borderColor = UIColor(white: 1, alpha: on ? 0.95 : 0.35).cgColor
         chip.accessibilityTraits = on ? [.button, .selected] : .button
+    }
+
+    /// A brush's picture turned a quarter, its tip up.
+    static func upright(_ picture: UIImage) -> UIImage {
+        let format = UIGraphicsImageRendererFormat.preferred()
+        format.opaque = false
+        let size = CGSize(width: picture.size.height, height: picture.size.width)
+        return UIGraphicsImageRenderer(size: size, format: format).image { c in
+            c.cgContext.translateBy(x: 0, y: size.height)
+            c.cgContext.rotate(by: -.pi / 2)
+            picture.draw(at: .zero)
+        }
     }
 
     /// An imported brush's stroke (see ToolArt.preview) on a slip of the

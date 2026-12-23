@@ -1550,6 +1550,62 @@ final class PaperStrip: UIView {
     }
 }
 
+/// Hides the sidebar and brings it back: a faint arrow just right of the
+/// sidebar, pointing left, that goes along as the sidebar slides away; then
+/// it turns round, in a small dark circle at the screen's edge.
+final class SidebarToggle: UIControl {
+    static let size = CGSize(width: 30, height: 44)
+    private let circle = UIView()
+    private let arrow = UIImageView(image: UIImage(systemName: "chevron.left",
+                                                   withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
+    private(set) var isTurned = false
+
+    init() {
+        super.init(frame: .zero)
+        circle.backgroundColor = BarView.fill
+        circle.layer.cornerRadius = Self.size.width / 2
+        for v in [circle, arrow] as [UIView] {
+            v.isUserInteractionEnabled = false
+            v.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: Self.size.width),
+            heightAnchor.constraint(equalToConstant: Self.size.height),
+            circle.widthAnchor.constraint(equalToConstant: Self.size.width),
+            circle.heightAnchor.constraint(equalToConstant: Self.size.width),
+            circle.centerXAnchor.constraint(equalTo: centerXAnchor),
+            circle.centerYAnchor.constraint(equalTo: centerYAnchor),
+            arrow.centerXAnchor.constraint(equalTo: centerXAnchor),
+            arrow.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        turn(false)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// Pointing right in its circle (the sidebar is hidden), or left with
+    /// nothing round it. Animates inside an animation.
+    func turn(_ on: Bool) {
+        isTurned = on
+        circle.alpha = on ? 1 : 0
+        circle.transform = on ? .identity : CGAffineTransform(scaleX: 0.5, y: 0.5)
+        arrow.transform = on ? CGAffineTransform(rotationAngle: .pi) : .identity
+        arrow.tintColor = UIColor(white: on ? 0.85 : 0.5, alpha: 1)
+        arrow.alpha = on ? 1 : 0.55
+        accessibilityLabel = on ? "Show sidebar" : "Hide sidebar"
+    }
+
+    override var isHighlighted: Bool { didSet { alpha = isHighlighted ? 0.5 : 1 } }
+
+    /// As the bare arrow it takes little of the page beside it.
+    override func point(inside p: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: isTurned ? -6 : 4, dy: 0).contains(p)
+    }
+}
+
 /// The brushes used last, newest first: each row the tool's picture with
 /// its name and settings under it. Tapping a row picks it and closes.
 final class RecentBrushesViewController: UIViewController {

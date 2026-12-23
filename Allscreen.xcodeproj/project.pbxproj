@@ -46,6 +46,7 @@
 		584351E5A7D5313E32E8D288 /* LayerInk.c in Sources */ = {isa = PBXBuildFile; fileRef = 88477C2F57C99BD2714B5F7E /* LayerInk.c */; };
 		2F19E85520059CFF53D5F746 /* BrushCodec.c in Sources */ = {isa = PBXBuildFile; fileRef = 16F4327AEB74C9EA402F21E7 /* BrushCodec.c */; };
 		0C16FF748F8AB79D0D3B6595 /* ActiveTray.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22DE8F9EAF37F87CD1704C7F /* ActiveTray.swift */; };
+		EE2867FE338F50919B501E58 /* ActiveSets.swift in Sources */ = {isa = PBXBuildFile; fileRef = B96D8C920FE9DBEF22DF8792 /* ActiveSets.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -97,6 +98,7 @@
 		6617D89F8BC13DFADEB53E28 /* LayerInk.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "LayerInk.h"; sourceTree = "<group>"; };
 		131DA6628E25C5A48728B2E1 /* BrushCodec.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "BrushCodec.h"; sourceTree = "<group>"; };
 		22DE8F9EAF37F87CD1704C7F /* ActiveTray.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ActiveTray.swift"; sourceTree = "<group>"; };
+		B96D8C920FE9DBEF22DF8792 /* ActiveSets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ActiveSets.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -165,6 +167,7 @@
 				81634890E75927C9C5F52773 /* PatternLayers.swift */,
 				EC2D027F29BB29B2BA0AEFF0 /* TextEditing.swift */,
 				22DE8F9EAF37F87CD1704C7F /* ActiveTray.swift */,
+				B96D8C920FE9DBEF22DF8792 /* ActiveSets.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -311,6 +314,7 @@
 				584351E5A7D5313E32E8D288 /* LayerInk.c in Sources */,
 				2F19E85520059CFF53D5F746 /* BrushCodec.c in Sources */,
 				0C16FF748F8AB79D0D3B6595 /* ActiveTray.swift in Sources */,
+				EE2867FE338F50919B501E58 /* ActiveSets.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
