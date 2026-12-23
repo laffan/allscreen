@@ -679,23 +679,25 @@ enum SidebarIcons {
 /// order, as on the Home Screen: hold one and they all jiggle, each with a
 /// delete badge at its upper left; drag one to move it. A touch anywhere
 /// else ends it (the owner calls `setEditing(false)`). While it jiggles,
-/// tapping an item does nothing.
+/// tapping an item does nothing. Several lists can jiggle at once: the
+/// owner decides which go together (`onHold`).
 final class JiggleList: UIView {
     let stack = UIStackView()
     /// An item moved from one place to another (once the drag ends).
     var onMove: ((Int, Int) -> Void)?
     /// An item's badge deleted it.
     var onDelete: ((Int) -> Void)?
-    var onEditingChanged: ((Bool) -> Void)?
+    /// An item was held, to put the items in order: the owner makes this
+    /// list jiggle (`setEditing(true)`), and any others that go with it.
+    var onHold: ((UIView) -> Void)?
     /// The view whose upper left corner holds an item's badge.
     var badgeAnchor: (UIView) -> UIView = { $0 }
     /// Items have a delete badge while they jiggle (not the tools).
     var deletable = true
-    /// A hold on an item this rejects doesn't start putting them in order
-    /// (the tools' settings tray, which sits among them).
+    /// An item this rejects belongs to the one above it: it neither
+    /// jiggles nor is picked up, and goes where that one goes (a tool's
+    /// presets, which sit among the tools).
     var isMovable: (UIView) -> Bool = { _ in true }
-    /// Runs as the list starts to jiggle, before its items do.
-    var willBeginEditing: (() -> Void)?
     private(set) var isEditing = false
 
     private var badges: [ObjectIdentifier: UIButton] = [:]
@@ -711,9 +713,12 @@ final class JiggleList: UIView {
         stack.axis = axis
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
+        // (Short of required, so a list hidden in a stack can close up.)
+        let foot = stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -inset.bottom)
+        foot.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: topAnchor, constant: inset.top),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -inset.bottom),
+            foot,
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset.left),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset.right),
         ])
@@ -726,6 +731,15 @@ final class JiggleList: UIView {
 
     var items: [UIView] { stack.arrangedSubviews }
 
+    private var movable: [UIView] { items.filter(isMovable) }
+
+    /// The items that go with `v`: those after it, up to the next that can
+    /// be moved.
+    private func followers(of v: UIView) -> [UIView] {
+        guard let i = items.firstIndex(of: v) else { return [] }
+        return Array(items[(i + 1)...].prefix(while: { !isMovable($0) }))
+    }
+
     /// Puts these in place of the items there (they jiggle too if the list
     /// is being put in order).
     func setItems(_ views: [UIView]) {
@@ -734,27 +748,22 @@ final class JiggleList: UIView {
         for b in badges.values { b.removeFromSuperview() }
         badges.removeAll()
         for v in views { stack.addArrangedSubview(v) }
-        if views.isEmpty {
-            setEditing(false)
-        } else if isEditing {
+        if isEditing {
             layoutIfNeeded()
-            for v in views { startJiggle(v) }
+            for v in movable { startJiggle(v) }
         }
     }
 
     func setEditing(_ on: Bool) {
-        guard on != isEditing, !(on && items.isEmpty) else { return }
+        guard on != isEditing else { return }
         if !on { endDrag() }
-        if on { willBeginEditing?() }
         isEditing = on
         // While it jiggles, a short hold picks an item up.
         press.minimumPressDuration = on ? 0.15 : 0.5
         if on { layoutIfNeeded() }
-        for v in items {
+        for v in movable {
             if on { startJiggle(v) } else { stopJiggle(v) }
         }
-        if on { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
-        onEditingChanged?(on)
     }
 
     override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
@@ -769,16 +778,15 @@ final class JiggleList: UIView {
         switch g.state {
         case .began:
             guard let v = items.first(where: { $0.frame.contains(p) }) else { return }
-            var at = p
+            // Starting may move the item in the list (the tools' tray goes
+            // away): the touch stays the same distance from its centre.
+            let grab = CGPoint(x: v.center.x - p.x, y: v.center.y - p.y)
             if !isEditing {
-                // Starting may move the item (the tools' tray goes away);
-                // keep the touch the same distance from its centre.
-                let before = v.center
-                setEditing(true)
-                at.x += v.center.x - before.x
-                at.y += v.center.y - before.y
+                if let onHold { onHold(v) } else { setEditing(true) }
+                guard isEditing else { return }
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             }
-            beginDrag(v, at: at)
+            beginDrag(v, grab: grab)
         case .changed:
             dragMoved(to: p)
         case .ended, .cancelled, .failed:
@@ -863,16 +871,16 @@ final class JiggleList: UIView {
             v.removeFromSuperview()
             UIView.animate(withDuration: 0.2) { self.layoutIfNeeded() }
             self.onDelete?(i)
-            if self.items.isEmpty { self.setEditing(false) }
         })
     }
 
     // MARK: Dragging
 
     /// The item stays in the list, hidden, as the gap it will drop into;
-    /// a picture of it follows the touch along the list.
-    private func beginDrag(_ v: UIView, at p: CGPoint) {
-        guard dragged == nil, let i = items.firstIndex(of: v),
+    /// a picture of it follows the touch along the list. What goes with it
+    /// is dimmed meanwhile.
+    private func beginDrag(_ v: UIView, grab: CGPoint) {
+        guard dragged == nil, let i = movable.firstIndex(of: v),
               let snap = v.snapshotView(afterScreenUpdates: false) else { return }
         v.layer.removeAnimation(forKey: "jiggle")
         snap.frame = stack.convert(v.frame, to: self)
@@ -886,7 +894,8 @@ final class JiggleList: UIView {
         dragged = v
         ghost = snap
         dragFrom = i
-        grab = CGPoint(x: v.center.x - p.x, y: v.center.y - p.y)
+        self.grab = grab
+        for f in followers(of: v) { f.alpha = 0.4 }
         UISelectionFeedbackGenerator().selectionChanged()
     }
 
@@ -897,10 +906,19 @@ final class JiggleList: UIView {
         if vertical { c.x = v.center.x } else { c.y = v.center.y }
         snap.center = stack.convert(c, to: self)
         let along = vertical ? c.y : c.x
-        let target = items.filter { $0 !== v && (vertical ? $0.center.y : $0.center.x) < along }.count
-        guard let now = items.firstIndex(of: v), target != now else { return }
-        stack.removeArrangedSubview(v)
-        stack.insertArrangedSubview(v, at: target)
+        let others = movable.filter { $0 !== v }
+        let target = others.filter { (vertical ? $0.center.y : $0.center.x) < along }.count
+        guard let now = movable.firstIndex(of: v), target != now else { return }
+        // With what goes with it, and the room after each (which the stack
+        // forgets as it is taken out).
+        let moving = ([v] + followers(of: v)).map { ($0, stack.customSpacing(after: $0)) }
+        for (m, _) in moving { stack.removeArrangedSubview(m) }
+        var at = target < others.count ? items.firstIndex(of: others[target]) ?? items.count : items.count
+        for (m, space) in moving {
+            stack.insertArrangedSubview(m, at: at)
+            stack.setCustomSpacing(space, after: m)
+            at += 1
+        }
         UISelectionFeedbackGenerator().selectionChanged()
         UIView.animate(withDuration: 0.2) { self.layoutIfNeeded() }
     }
@@ -910,9 +928,11 @@ final class JiggleList: UIView {
         dragged = nil
         ghost = nil
         let from = dragFrom
-        let to = items.firstIndex(of: v) ?? from
+        let to = movable.firstIndex(of: v) ?? from
+        let following = followers(of: v)
         layoutIfNeeded()
         UIView.animate(withDuration: 0.2, animations: {
+            for f in following { f.alpha = 1 }
             snap.transform = .identity
             snap.frame = self.stack.convert(v.frame, to: self)
             snap.alpha = 1
@@ -928,7 +948,10 @@ final class JiggleList: UIView {
     /// Ends a drag without reporting it (the items are being replaced).
     private func dropDrag() {
         ghost?.removeFromSuperview()
-        dragged?.alpha = 1
+        if let v = dragged {
+            v.alpha = 1
+            for f in followers(of: v) { f.alpha = 1 }
+        }
         dragged = nil
         ghost = nil
     }
@@ -1524,6 +1547,62 @@ final class PaperStrip: UIView {
     private func repeats(of sheet: UIImage, from: CGFloat, to: CGFloat) -> [CGFloat] {
         let tall = sheet.size.height
         return Array(stride(from: ((from + start) / tall).rounded(.down) * tall - start, to: to, by: tall))
+    }
+}
+
+/// Hides the sidebar and brings it back: a faint arrow just right of the
+/// sidebar, pointing left, that goes along as the sidebar slides away; then
+/// it turns round, in a small dark circle at the screen's edge.
+final class SidebarToggle: UIControl {
+    static let size = CGSize(width: 30, height: 44)
+    private let circle = UIView()
+    private let arrow = UIImageView(image: UIImage(systemName: "chevron.left",
+                                                   withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
+    private(set) var isTurned = false
+
+    init() {
+        super.init(frame: .zero)
+        circle.backgroundColor = BarView.fill
+        circle.layer.cornerRadius = Self.size.width / 2
+        for v in [circle, arrow] as [UIView] {
+            v.isUserInteractionEnabled = false
+            v.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: Self.size.width),
+            heightAnchor.constraint(equalToConstant: Self.size.height),
+            circle.widthAnchor.constraint(equalToConstant: Self.size.width),
+            circle.heightAnchor.constraint(equalToConstant: Self.size.width),
+            circle.centerXAnchor.constraint(equalTo: centerXAnchor),
+            circle.centerYAnchor.constraint(equalTo: centerYAnchor),
+            arrow.centerXAnchor.constraint(equalTo: centerXAnchor),
+            arrow.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        turn(false)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// Pointing right in its circle (the sidebar is hidden), or left with
+    /// nothing round it. Animates inside an animation.
+    func turn(_ on: Bool) {
+        isTurned = on
+        circle.alpha = on ? 1 : 0
+        circle.transform = on ? .identity : CGAffineTransform(scaleX: 0.5, y: 0.5)
+        arrow.transform = on ? CGAffineTransform(rotationAngle: .pi) : .identity
+        arrow.tintColor = UIColor(white: on ? 0.85 : 0.5, alpha: 1)
+        arrow.alpha = on ? 1 : 0.55
+        accessibilityLabel = on ? "Show sidebar" : "Hide sidebar"
+    }
+
+    override var isHighlighted: Bool { didSet { alpha = isHighlighted ? 0.5 : 1 } }
+
+    /// As the bare arrow it takes little of the page beside it.
+    override func point(inside p: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: isTurned ? -6 : 4, dy: 0).contains(p)
     }
 }
 
