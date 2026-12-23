@@ -175,13 +175,18 @@ final class ActiveSetsViewController: UITableViewController {
 private final class ActiveSetCell: UITableViewCell {
     init(_ row: ActiveSetsViewController.Row, button title: String, isEnabled: Bool, onTap: @escaping () -> Void) {
         super.init(style: .default, reuseIdentifier: nil)
-        var config = UIButton.Configuration.tinted()
+        // Solid, blue or (nothing to do) grey: a disabled button's own look
+        // is see-through.
+        var config = UIButton.Configuration.filled()
+        config.baseBackgroundColor = isEnabled ? .systemBlue : .systemGray4
+        config.baseForegroundColor = isEnabled ? .white : .secondaryLabel
         config.title = title
         config.buttonSize = .small
         config.cornerStyle = .capsule
         let button = UIButton(type: .system)
         button.configuration = config
-        button.isEnabled = isEnabled
+        button.isUserInteractionEnabled = isEnabled
+        if !isEnabled { button.accessibilityTraits.insert(.notEnabled) }
         button.isHidden = row.isEmpty
         button.accessibilityValue = row.label
         button.addAction(UIAction { _ in onTap() }, for: .touchUpInside)
