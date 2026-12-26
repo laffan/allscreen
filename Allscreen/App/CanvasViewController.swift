@@ -740,7 +740,7 @@ final class CanvasViewController: UIViewController {
         progressStack = progress
         progress.isHidden = true
         // The color groups, left to right across the bar: tap one for its
-        // layers, hold one to drag it to another place.
+        // layers, hold one for its menu or to drag it to another place.
         groupChips.isHidden = true
         groupChips.onTap = { [weak self] id, chip in self?.groupChipTapped(id, from: chip) }
         groupChips.onColor = { [weak self] id, swatch in self?.pickColor(of: id, from: swatch) }
@@ -754,6 +754,8 @@ final class CanvasViewController: UIViewController {
             self?.layerAction(.moveLayer(layer, LayerSlot(folder: group, index: 0), clipped: false))
         }
         groupChips.onMove = { [weak self] id, gap in self?.moveGroup(id, toGap: gap) }
+        groupChips.onDuplicate = { [weak self] id in self?.layerAction(.duplicateGroup(id)) }
+        groupChips.onDelete = { [weak self] id in self?.confirmDeleteGroup(id) }
         groupChips.onAdd = { [weak self] in self?.layerAction(.newGroup) }
         groupChips.unassignedMenu = { [weak self] in self?.unassignedMenu() ?? [] }
         groupChips.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
@@ -2891,17 +2893,19 @@ final class CanvasViewController: UIViewController {
         pictureRuns[id] = run
         let size = r.latestDocument.canvasSize
         let k = CGFloat(size.width) / CGFloat(max(s.width, 1))
+        // Being written from here on, for what waits for the pictures.
+        picturesWriting += 1
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let ink = make(size.width, size.height, k)
             DispatchQueue.main.async {
                 guard let self = self, self.pictureRuns[id] == run, let ink = ink,
                       self.library.stack(ofLayer: id) != nil else {
+                    self?.pictureWritten()
                     done(false)
                     return
                 }
                 let version = Date()
                 self.renderer?.keepLayerInk(id, ink, version: version)
-                self.picturesWriting += 1
                 self.writeLayerPicture(id, ink, version: version, width: size.width, height: size.height)
                 done(true)
             }
@@ -5480,6 +5484,8 @@ final class CanvasViewController: UIViewController {
         case .newGroup:
             guard s.groups.count < ColorGroups.limit else { return }
             addLayer(in: nil)
+        case .duplicateGroup(let id):
+            closeLayersPanel { [weak self] in self?.duplicateGroup(id) }
         case .rename(let id, let name):
             library.renameRow(id, of: s.id, to: name)
             if r.latestDocument.id == id { r.latestDocument.name = name }
@@ -5586,6 +5592,63 @@ final class CanvasViewController: UIViewController {
         library.addLayer(doc, to: stack.id, at: slot)
         savedAt[doc.id] = doc.modified
         afterLoad()
+    }
+
+    /// Duplicate, in a color group's menu: a copy of the group and its
+    /// layers, in the same color, goes just above it (left of its chip).
+    /// The open layer stays open.
+    private func duplicateGroup(_ id: UUID) {
+        guard let r = renderer, !opening, let now = currentStack, now.groups.contains(where: { $0.id == id })
+        else { return }
+        guard now.groups.count < ColorGroups.limit else {
+            showMessage("Can't Duplicate", "A project has at most \(ColorGroups.limit) color groups.")
+            return
+        }
+        finishPlacing(apply: true)
+        // (As finishing a placement may have changed it.)
+        guard let s = currentStack, let group = s.node(id) else { return }
+        // Its files are copied, so the open layer's are brought up to date
+        // first (with a guide's marks, if it is in the group).
+        autosave(force: true, leaving: s.group(of: r.latestDocument.id)?.id == id)
+        let project = s.id
+        let name = ColorGroups.isDefaultName(group.name) ? Self.unusedName("Color", in: s) : "\(group.name) copy"
+        // Nothing else is written or opened meanwhile.
+        opening = true
+        showBusy(0, "Duplicating")
+        refreshLayerPicture { [weak self] in
+            self?.whenCanvasSaved { [weak self] in
+                self?.library.duplicateGroup(id, of: project, name: name) { [weak self] copy in
+                    guard let self = self else { return }
+                    self.opening = false
+                    self.showBusy(nil, "")
+                    guard copy != nil else {
+                        self.showMessage("Could not duplicate", "The color group could not be copied.")
+                        return
+                    }
+                    self.refreshLayersButton()
+                    self.applyLayers(thenThumbnail: true)
+                }
+            }
+        }
+    }
+
+    /// Delete, in the menu of a color group's chip: asked first.
+    private func confirmDeleteGroup(_ id: UUID) {
+        closeLayersPanel { [weak self] in
+            let alert = UIAlertController(title: "Delete this color group and its layers?",
+                                          message: "This can't be undone.", preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+            alert.addAction(UIAlertAction(title: "Delete", style: .destructive) { [weak self] _ in
+                self?.layerAction(.delete(id))
+            })
+            self?.present(alert, animated: true)
+        }
+    }
+
+    /// Runs `f` once a group's layers, if they are up, have closed.
+    private func closeLayersPanel(then f: @escaping () -> Void) {
+        guard let up = layersPanel, presentedViewController === up else { f(); return }
+        up.dismiss(animated: true, completion: f)
     }
 
     /// Merge Down (confirmed in the list): the layer's ink is drawn onto

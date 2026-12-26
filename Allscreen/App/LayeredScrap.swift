@@ -67,6 +67,16 @@ extension LayerNode {
         if clipped == true { return "arrow.turn.left.down" }
         return nil
     }
+
+    /// The row and all it holds under new ids; `ids` gets each one's new
+    /// id by its old one.
+    func copied(_ ids: inout [UUID: UUID]) -> LayerNode {
+        var n = self
+        n.id = UUID()
+        ids[id] = n.id
+        n.children = children.map { $0.copied(&ids) }
+        return n
+    }
 }
 
 /// Where a row sits: in a folder (nil: at the top level), at an index of

@@ -5,9 +5,10 @@
 // its layers' pictures) and an eye at the left, and a + menu (New Layer,
 // New Pattern Layer) and its color dot at the right, in line with the
 // canvas's dot (tap a dot for the color picker); hold the heading to
-// delete the group. Its layers are under it, top first. Tap a layer to
-// open it; drag one to move it, within its group or into another; swipe
-// or hold one to rename or delete it. Hold one for Make Clipping Layer:
+// duplicate or delete the group. Its layers are under it, top first. Tap
+// a layer to open it; drag one to move it, within its group or into
+// another; swipe or hold one to rename or delete it. Hold one for Make
+// Clipping Layer:
 // the layers clipped to it are indented over it (its name underlined);
 // drag a layer onto it, or pull one right at the top of its clipped
 // layers, to clip it, and pull one left to release it. Under the groups:
@@ -24,6 +25,8 @@ enum GroupAction {
     case newPatternLayer(group: UUID)
     /// A new group (with a layer) at the top of the list.
     case newGroup
+    /// A copy of a group and its layers, just above it.
+    case duplicateGroup(UUID)
     case rename(UUID, String)
     case toggleHidden(UUID)
     /// A group's color (sRGB 0...1); `final` once the picker closes.
@@ -276,6 +279,7 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
                 self?.onAction?(.newPatternLayer(group: id))
             },
         ])
+        header.onDuplicate = { [weak self] in self?.onAction?(.duplicateGroup(id)) }
         header.onDelete = { [weak self] in self?.confirmDelete(id, "Delete this color group and its layers?") }
         return header
     }
@@ -622,7 +626,8 @@ private final class GroupHeaderView: UIView, UIContextMenuInteractionDelegate {
     var onColor: (() -> Void)?
     /// The handle held and dragged.
     var onDrag: ((UILongPressGestureRecognizer) -> Void)?
-    /// Delete Group (held heading).
+    /// Duplicate Group and Delete Group (held heading).
+    var onDuplicate: (() -> Void)?
     var onDelete: (() -> Void)?
     let dot = ColorDot()
     let add = UIButton(type: .system)
@@ -707,6 +712,9 @@ private final class GroupHeaderView: UIView, UIContextMenuInteractionDelegate {
         guard !handle.frame.insetBy(dx: -4, dy: -4).contains(convert(location, to: handle.superview)) else { return nil }
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             UIMenu(children: [
+                UIAction(title: "Duplicate Group", image: UIImage(systemName: "plus.square.on.square")) { _ in
+                    self?.onDuplicate?()
+                },
                 UIAction(title: "Delete Group", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
                     self?.onDelete?()
                 },
@@ -810,10 +818,10 @@ private final class GroupLayerCell: UITableViewCell {
 /// The color groups, left to right (top of the list first) across the top
 /// bar, then the canvas, then +. Each group's chip has its color as a
 /// swatch filling its left end (tapped: the color picker) and the name of
-/// its layer at hand (tapped: its layers); held anywhere, it is dragged to
-/// another place among them. The canvas chip, tapped, picks the canvas
-/// color. + makes a new group.
-final class GroupChipBar: UIView {
+/// its layer at hand (tapped: its layers); held anywhere, it opens a menu
+/// (Duplicate, Delete), or is dragged to another place among them. The
+/// canvas chip, tapped, picks the canvas color. + makes a new group.
+final class GroupChipBar: UIView, UIEditMenuInteractionDelegate {
     struct Chip: Equatable {
         var id: UUID
         var color: UIColor
@@ -832,6 +840,9 @@ final class GroupChipBar: UIView {
     /// A group dropped into a new place: the gap among the groups (as they
     /// were) it goes into, 0 before the first.
     var onMove: ((UUID, Int) -> Void)?
+    /// Duplicate and Delete, in the menu of a group held.
+    var onDuplicate: ((UUID) -> Void)?
+    var onDelete: ((UUID) -> Void)?
     var onAdd: (() -> Void)?
     /// The menu of Unassigned (beside +), made as it opens: the layers
     /// and folders of a Photoshop file that are in no group.
@@ -859,8 +870,16 @@ final class GroupChipBar: UIView {
     private let unassigned = UIButton(configuration: .gray())
     private var unassignedCount = 0
     static let unassignedWidth: CGFloat = 132
-    private var drag: (id: UUID, from: Int, to: Int, ghost: UIView, grab: CGFloat)?
+    /// The chip held; `moved` once the finger has gone far enough to drag it.
+    private var drag: (id: UUID, from: Int, to: Int, ghost: UIView, grab: CGFloat, moved: Bool)?
     private var pending: (chips: [Chip], canvas: UIColor)?
+    private lazy var groupMenu = UIEditMenuInteraction(delegate: self)
+    /// The menu about to open under a chip held still.
+    private var menuDue: DispatchWorkItem?
+    /// How long after a chip lifts its menu opens, so a drag begun at once
+    /// doesn't flash it, and how far the finger goes before it is a drag.
+    private static let menuDelay: TimeInterval = 0.15
+    private static let dragSlop: CGFloat = 10
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -892,6 +911,7 @@ final class GroupChipBar: UIView {
         addSubview(canvasChip)
         addSubview(add)
         addSubview(unassigned)
+        addInteraction(groupMenu)
     }
 
     /// How many unassigned layers and folders there are (0: the button
@@ -947,6 +967,14 @@ final class GroupChipBar: UIView {
                 guard let self = self, let id = v?.groupID else { return }
                 self.onDropLayer?(layer, id)
             }
+            v.onDuplicate = { [weak self, weak v] in
+                guard let self = self, let id = v?.groupID else { return }
+                self.onDuplicate?(id)
+            }
+            v.onDelete = { [weak self, weak v] in
+                guard let self = self, let id = v?.groupID else { return }
+                self.onDelete?(id)
+            }
             v.onShift = { [weak self, weak v] by in
                 guard let self = self, let id = v?.groupID, let i = self.chips.firstIndex(where: { $0.id == id })
                 else { return false }
@@ -1000,8 +1028,9 @@ final class GroupChipBar: UIView {
         unassigned.frame = CGRect(x: x, y: y, width: Self.unassignedWidth, height: Self.height)
     }
 
-    /// Held, then dragged: a picture of the chip follows the finger and the
-    /// others make room where it would go; let go, it goes there.
+    /// Held: the chip lifts, and its menu opens under it. Dragged from
+    /// there, the menu closes, a picture of the chip follows the finger and
+    /// the others make room where it would go; let go, it goes there.
     private func dragged(_ v: GroupChipView, press: UILongPressGestureRecognizer) {
         let x = press.location(in: self).x
         switch press.state {
@@ -1016,10 +1045,21 @@ final class GroupChipBar: UIView {
             ghost.transform = CGAffineTransform(scaleX: 1.05, y: 1.05)
             addSubview(ghost)
             v.alpha = 0
-            drag = (id, from, from, ghost, x - v.center.x)
+            drag = (id, from, from, ghost, x - v.center.x, false)
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            let due = DispatchWorkItem { [weak self] in self?.openMenu(of: id) }
+            menuDue = due
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.menuDelay, execute: due)
         case .changed:
             guard var d = drag else { return }
+            if !d.moved {
+                guard abs(x - d.grab - d.ghost.center.x) > Self.dragSlop else { return }
+                d.moved = true
+                drag = d
+                menuDue?.cancel()
+                menuDue = nil
+                groupMenu.dismissMenu()
+            }
             let w = chipWidth + Self.spacing
             let middle = max(chipWidth / 2, min(x - d.grab, CGFloat(chips.count - 1) * w + chipWidth / 2))
             d.ghost.center.x = middle
@@ -1042,9 +1082,46 @@ final class GroupChipBar: UIView {
             }
             finishDrag()
             if d.to != d.from { onMove?(d.id, d.to > d.from ? d.to + 1 : d.to) }
+            // Let go in place before its menu was up: it opens now.
+            if menuDue != nil { openMenu(of: d.id) }
         default:
+            menuDue?.cancel()
+            menuDue = nil
             finishDrag()
         }
+    }
+
+    // MARK: A group's menu
+
+    private func openMenu(of id: UUID) {
+        menuDue?.cancel()
+        menuDue = nil
+        guard let v = views.first(where: { $0.groupID == id }) else { return }
+        let menu = UIEditMenuConfiguration(identifier: nil, sourcePoint: CGPoint(x: v.frame.midX, y: v.frame.midY))
+        // Under the chip, pointing up at it.
+        menu.preferredArrowDirection = .up
+        groupMenu.presentEditMenu(with: menu)
+    }
+
+    /// The group's chip under a point.
+    private func groupChip(at p: CGPoint) -> GroupChipView? { views.first { $0.frame.contains(p) } }
+
+    /// (Asked for a chip held, and for a secondary click anywhere on the bar.)
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
+                             suggestedActions: [UIMenuElement]) -> UIMenu? {
+        // An empty menu isn't shown: off the groups' chips, or once dragged.
+        guard drag?.moved != true, let id = groupChip(at: configuration.sourcePoint)?.groupID else {
+            return UIMenu(children: [])
+        }
+        return UIMenu(children: [
+            UIAction(title: "Duplicate") { [weak self] _ in self?.onDuplicate?(id) },
+            UIAction(title: "Delete", attributes: .destructive) { [weak self] _ in self?.onDelete?(id) },
+        ])
+    }
+
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction,
+                             targetRectFor configuration: UIEditMenuConfiguration) -> CGRect {
+        groupChip(at: configuration.sourcePoint)?.frame ?? .null
     }
 
     private func finishDrag() {
@@ -1088,6 +1165,9 @@ private final class GroupChipView: UIView, UIDropInteractionDelegate {
     var onPress: ((UILongPressGestureRecognizer) -> Void)?
     /// Moved left (-1) or right (+1) by VoiceOver; false if it can't be.
     var onShift: ((Int) -> Bool)?
+    /// Its menu's items, for VoiceOver.
+    var onDuplicate: (() -> Void)?
+    var onDelete: (() -> Void)?
     let swatchView = UIView()
     private let label = UILabel()
     private let kind = UIImageView()
@@ -1140,7 +1220,8 @@ private final class GroupChipView: UIView, UIDropInteractionDelegate {
         ])
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
         if !canvas {
-            // Tap to open; hold to drag (the tap waits for the hold to fail).
+            // Tap to open; hold for its menu or to drag (the tap waits for
+            // the hold to fail).
             let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
             press.minimumPressDuration = 0.35
             press.allowableMovement = 12
@@ -1156,7 +1237,7 @@ private final class GroupChipView: UIView, UIDropInteractionDelegate {
             accessibilityLabel = "Canvas color"
             accessibilityHint = "Opens the color picker"
         } else {
-            accessibilityHint = "Shows the group's layers. Hold and drag to put the groups in another order"
+            accessibilityHint = "Shows the group's layers. Hold for its menu, or hold and drag to put the groups in another order"
             accessibilityCustomActions = [
                 UIAccessibilityCustomAction(name: "Change Color") { [weak self] _ in
                     self?.onColor?()
@@ -1164,6 +1245,14 @@ private final class GroupChipView: UIView, UIDropInteractionDelegate {
                 },
                 UIAccessibilityCustomAction(name: "Move Left") { [weak self] _ in self?.onShift?(-1) ?? false },
                 UIAccessibilityCustomAction(name: "Move Right") { [weak self] _ in self?.onShift?(1) ?? false },
+                UIAccessibilityCustomAction(name: "Duplicate") { [weak self] _ in
+                    self?.onDuplicate?()
+                    return true
+                },
+                UIAccessibilityCustomAction(name: "Delete") { [weak self] _ in
+                    self?.onDelete?()
+                    return true
+                },
             ]
         }
     }
@@ -1191,7 +1280,7 @@ private final class GroupChipView: UIView, UIDropInteractionDelegate {
             accessibilityLabel = "Color group, \(c.title)" + (what.map { ", \($0)" } ?? "")
             accessibilityValue = c.open ? "Open" : nil
             accessibilityHint = (c.open ? "Shows the group's layers" : "Opens this layer, the one edited last in the group")
-                + ". Hold and drag to put the groups in another order"
+                + ". Hold for its menu, or hold and drag to put the groups in another order"
         }
     }
 

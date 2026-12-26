@@ -803,54 +803,90 @@ final class DocumentLibrary {
     func duplicateProject(_ id: UUID, name: String, then done: @escaping (UUID?) -> Void) {
         guard var s = stack(id), let e = entry(id) else { done(nil); return }
         var map: [UUID: UUID] = [id: UUID()]
-        func remap(_ rows: [LayerNode]) -> [LayerNode] {
-            rows.map { r in
-                var n = r
-                let fresh = UUID()
-                map[r.id] = fresh
-                n.id = fresh
-                n.children = remap(r.children)
-                return n
-            }
-        }
-        s.rows = remap(s.rows)
-        s.unassigned = s.unassigned.map(remap)
+        s.rows = s.rows.map { $0.copied(&map) }
+        s.unassigned = s.unassigned?.map { $0.copied(&map) }
         s.id = map[id]!
         s.current = s.current.flatMap { map[$0] }
         s.pictureOf = Dictionary(uniqueKeysWithValues: s.pictureOf.compactMap { k, v in map[k].map { ($0, v) } })
         s.modified = Date()
         let names = Dictionary(uniqueKeysWithValues: map.keys.compactMap { k in self.entry(k).map { (k, $0.name) } })
-        let files = map.map { ($0.key, $0.value) }
+        copyDrawings(map) { ok in
+            guard ok else { done(nil); return }
+            for (from, to) in map {
+                self.listCopy(of: from, as: to) { copy in
+                    if from == id { copy.name = name; copy.modified = Date() } else { copy.name = names[from] ?? copy.name }
+                }
+            }
+            _ = e
+            self.writeStack(s)
+            done(s.id)
+        }
+    }
+
+    /// Copies a color group of a project and its layers under new ids, the
+    /// copy named `name`, just above the group and in its color. `done`
+    /// gets the copy's id on the main queue (nil if it failed, or the
+    /// project has as many groups as can be: nothing is changed then).
+    func duplicateGroup(_ id: UUID, of stackID: UUID, name: String, then done: @escaping (UUID?) -> Void) {
+        guard let group = stack(stackID)?.groups.first(where: { $0.id == id }) else { done(nil); return }
+        var map: [UUID: UUID] = [:]
+        var copy = group.copied(&map)
+        copy.name = name
+        let ids = map, made = copy
+        copyDrawings(ids) { ok in
+            guard ok else { done(nil); return }
+            // The project as it is by now.
+            guard var s = self.stack(stackID), s.groups.count < ColorGroups.limit, let slot = s.slot(of: id) else {
+                for to in ids.values { self.deleteLayerFiles(to) }
+                done(nil)
+                return
+            }
+            for (from, to) in ids {
+                self.listCopy(of: from, as: to)
+                s.pictureOf[to] = s.pictureOf[from]
+            }
+            s.insert(made, at: slot)
+            s.modified = Date()
+            self.writeStack(s)
+            done(made.id)
+        }
+    }
+
+    /// Copies the files of drawings to new ids (by the old ones; a folder's
+    /// id has none), once the writes asked for so far are done. The copies'
+    /// strokes still have the old ids inside: a drawing's id is its file's
+    /// name. `done` runs on the main queue: false when a drawing could not
+    /// be copied, and no copies are left then.
+    private func copyDrawings(_ ids: [UUID: UUID], then done: @escaping (Bool) -> Void) {
         let folder = self.folder
         queue.async {
             self.canvasQueue.sync {}
             let fm = FileManager.default
             var ok = true
-            for (from, to) in files {
+            var made: [URL] = []
+            for (from, to) in ids {
                 for ext in ["carnet", "jpg", "canvas", "layer.png", "image"] {
                     let a = folder.appendingPathComponent("\(from.uuidString).\(ext)")
                     let b = folder.appendingPathComponent("\(to.uuidString).\(ext)")
                     guard fm.fileExists(atPath: a.path) else { continue }
-                    do { try fm.copyItem(at: a, to: b) } catch { if ext == "carnet" { ok = false } }
+                    do { try fm.copyItem(at: a, to: b); made.append(b) } catch { if ext == "carnet" { ok = false } }
                 }
             }
-            DispatchQueue.main.async {
-                guard ok else { done(nil); return }
-                for (from, to) in files {
-                    guard var copy = self.entries.first(where: { $0.id == from }) else { continue }
-                    copy.id = to
-                    if from == id { copy.name = name; copy.modified = Date() } else { copy.name = names[from] ?? copy.name }
-                    self.entries.append(copy)
-                    let info = folder.appendingPathComponent("\(to.uuidString).json")
-                    let entry = copy
-                    self.queue.async {
-                        if let data = try? JSONEncoder().encode(entry) { try? data.write(to: info, options: .atomic) }
-                    }
-                }
-                _ = e
-                self.writeStack(s)
-                done(s.id)
-            }
+            if !ok { for f in made { try? fm.removeItem(at: f) } }
+            DispatchQueue.main.async { done(ok) }
+        }
+    }
+
+    /// Lists a copied drawing, with the details of the one it was copied
+    /// from as `change` leaves them. (Not a folder: it has no drawing.)
+    private func listCopy(of from: UUID, as to: UUID, change: (inout Entry) -> Void = { _ in }) {
+        guard var copy = entry(from) else { return }
+        copy.id = to
+        change(&copy)
+        entries.append(copy)
+        let info = url(to, "json"), made = copy
+        queue.async {
+            if let data = try? JSONEncoder().encode(made) { try? data.write(to: info, options: .atomic) }
         }
     }
 

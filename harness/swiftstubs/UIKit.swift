@@ -705,6 +705,18 @@ public class UIContextMenuConfiguration: NSObject {
   public typealias PreviewProvider = () -> UIViewController?; public typealias ActionProvider = ([UIMenuElement]) -> UIMenu?
   public convenience init(identifier: NSCopying? = nil, previewProvider: PreviewProvider? = nil, actionProvider: ActionProvider? = nil) { self.init() }
   public var identifier: NSCopying { NSString() } }
+public enum UIEditMenuArrowDirection: Int { case automatic, up, down, left, right }
+public class UIEditMenuConfiguration: NSObject {
+  public convenience init(identifier: AnyHashable?, sourcePoint: CGPoint) { self.init() }
+  public var preferredArrowDirection: UIEditMenuArrowDirection = .automatic; public var sourcePoint: CGPoint { .zero } }
+// (Its methods are optional in UIKit: required here, so a name or type that is off is an error.)
+public protocol UIEditMenuInteractionDelegate: AnyObject {
+  func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration, suggestedActions: [UIMenuElement]) -> UIMenu?
+  func editMenuInteraction(_ interaction: UIEditMenuInteraction, targetRectFor configuration: UIEditMenuConfiguration) -> CGRect }
+public class UIEditMenuInteraction: NSObject, UIInteraction { public convenience init(delegate: UIEditMenuInteractionDelegate?) { self.init() }
+  public var view: UIView? { nil }; public func willMove(to view: UIView?) {}; public func didMove(to view: UIView?) {}
+  public func presentEditMenu(with configuration: UIEditMenuConfiguration) {}; public func dismissMenu() {}; public func reloadVisibleMenu() {}
+  public func updateVisibleMenuPosition(animated: Bool) {} }
 public protocol UIPointerInteractionDelegate: AnyObject {}
 public class UIPointerInteraction: NSObject, UIInteraction { public convenience init(delegate: UIPointerInteractionDelegate?) { self.init() }
   public var view: UIView? { nil }; public func willMove(to view: UIView?) {}; public func didMove(to view: UIView?) {}; public var isEnabled = true }
