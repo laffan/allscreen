@@ -887,6 +887,9 @@ final class DocumentLibrary {
                     DispatchQueue.main.async { done(false) }
                     return
                 }
+                // The file's name is its id (a copied layer carries its
+                // original's inside, and would be saved over it).
+                doc.id = l
                 // Project pixels per reference pixel of this drawing.
                 let k = Float(pageW) / max(doc.size.x, 1)
                 docs.append(doc.trimmed(origin: SIMD2<Float>(Float(crop.x), Float(crop.y)) / k,
