@@ -579,8 +579,9 @@ SPL_INLINE float backgroundPattern(float4 b, float2 p)
     return 0.85f * saturate(b.w) * line;
 }
 
-// Its color on a canvas of color c (both sRGB): the paper's pale blue
-// rules and grey dots printed on it, or on a dark canvas laid lighter.
+// Its color on a canvas (or, an overlay, a mark) of color c (both sRGB):
+// the paper's pale blue rules and grey dots printed on it, or on a dark
+// color laid lighter.
 SPL_INLINE float3 backgroundRuleColor(float4 b, float3 c)
 {
     float3 rule = int(b.x) == CARNET_PATTERN_DOT ? f3(0.62f, 0.65f, 0.70f) : f3(0.56f, 0.74f, 0.88f);

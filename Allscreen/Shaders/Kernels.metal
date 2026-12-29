@@ -1633,7 +1633,8 @@ kernel void k_composite(constant CarnetUniforms& U               [[buffer(BUF_UN
         // is their coverage as grey on white, alpha = coverage. A pattern
         // layer shows its tile everywhere. (The flags are the same for the
         // whole dispatch, so leaving before the barrier below is safe.)
-        // On screen, the background pattern lies on the canvas color.
+        // On screen, a background pattern that is not an overlay (see
+        // f_display) lies on the canvas color.
         if (!insideCanvas(p, U)) return;
         float cov = paperOnly ? 0.0f : patternCoverageAt(p, U, base, surf, oil, ink, stain);
         if (CARNET_COMPOSITE_MODE(U.flags) == CARNET_COMPOSITE_CLEAR) {
@@ -1820,6 +1821,20 @@ static inline float4 displayTap(texture2d<float, access::sample> image, float2 c
     return acc / float(n * n);
 }
 
+// The share of a screen pixel's footprint (n x n points of it) that the
+// background pattern covers.
+static inline float overlayCover(float4 b, float2 cp, float footprint, int n)
+{
+    float acc = 0.0f;
+    for (int j = 0; j < n; ++j) {
+        for (int i = 0; i < n; ++i) {
+            float2 o = (carnet::f2(float(i), float(j)) + 0.5f) / float(n) - 0.5f;
+            acc += carnet::backgroundPattern(b, cp + o * footprint);
+        }
+    }
+    return acc / float(n * n);
+}
+
 fragment float4 f_display(DisplayVertexOut in                     [[stage_in]],
                           constant CarnetDisplayUniforms& D        [[buffer(0)]],
                           constant CarnetPieceWarp& W              [[buffer(1)]],
@@ -1968,6 +1983,12 @@ fragment float4 f_display(DisplayVertexOut in                     [[stage_in]],
         float dx = abs(pos.x - (D.offset.x + 0.5f * D.canvasSize.x * D.scale));
         float a = 0.5f * saturate(1.75f - dx);
         c = carnet::f4(mix(c.xyz, float3(0.45f), a), c.w);
+    }
+    if (D.overlay.x > 0.5f) {
+        // The background pattern over all of it, to draw by. Shown only,
+        // never drawn into the canvas or an export.
+        float a = overlayCover(D.overlay, cp, footprint, n);
+        c = carnet::f4(carnet::lerp(c.xyz, carnet::backgroundRuleColor(D.overlay, c.xyz), a), c.w);
     }
     // The canvas's edge: where it lies on screen, cut to D.frame when one
     // is given (the renderer gives the page's own place, so nothing is cut

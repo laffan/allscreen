@@ -2,7 +2,8 @@
 //
 // The background pattern's settings, under its button in the top bar: the
 // Pattern tab of Carnet's canvas settings (none, grid, dot or isometric,
-// its spacing and its opacity), by itself.
+// its spacing and its opacity), by itself, and a checkbox for whether it
+// lies over the layers or under them.
 
 import UIKit
 
@@ -19,6 +20,7 @@ final class BackgroundPatternViewController: UIViewController {
     private let spacingLabel = UILabel()
     private let opacitySlider = UISlider()
     private let opacityLabel = UILabel()
+    private let overlayBox = UIButton(configuration: .plain())
     private let stack = UIStackView()
     private static let width: CGFloat = 400
 
@@ -62,8 +64,15 @@ final class BackgroundPatternViewController: UIViewController {
         opacitySlider.minimumValue = 0
         opacitySlider.maximumValue = 100
         opacitySlider.value = Float(background.opacity)
+        overlayBox.contentHorizontalAlignment = .leading
+        overlayBox.configuration?.title = "Overlay"
+        overlayBox.configuration?.imagePadding = 8
+        overlayBox.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0)
+        overlayBox.configuration?.baseForegroundColor = .label
+        overlayBox.accessibilityHint = "On: the pattern shows over the layers. Off: under them"
+        overlayBox.addAction(UIAction { [weak self] _ in self?.toggleOverlay() }, for: .touchUpInside)
         for v in [kindControl, row("Spacing", spacingSlider, spacingLabel),
-                  row("Opacity", opacitySlider, opacityLabel)] as [UIView] { stack.addArrangedSubview(v) }
+                  row("Opacity", opacitySlider, opacityLabel), overlayBox] as [UIView] { stack.addArrangedSubview(v) }
         stack.axis = .vertical
         stack.spacing = 14
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -77,13 +86,17 @@ final class BackgroundPatternViewController: UIViewController {
         refresh()
     }
 
-    /// The amounts beside their sliders (dimmed with no pattern).
+    /// The amounts beside their sliders, and the checkbox (dimmed with no
+    /// pattern).
     private func refresh() {
         spacingLabel.text = String(format: "%.2g×", background.spacingScale)
         opacityLabel.text = "\(background.opacity)%"
         let on = background.pattern != .none
         for s in [spacingSlider, opacitySlider] { s.isEnabled = on }
         for l in [spacingLabel, opacityLabel] { l.alpha = on ? 1 : 0.4 }
+        overlayBox.configuration?.image = UIImage(systemName: background.overlay ? "checkmark.square.fill" : "square")
+        overlayBox.accessibilityValue = background.overlay ? "On" : "Off"
+        overlayBox.isEnabled = on
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -100,6 +113,16 @@ final class BackgroundPatternViewController: UIViewController {
         next.pattern = Self.kinds[max(kindControl.selectedSegmentIndex, 0)].pattern
         next.spacing = Int(spacingSlider.value.rounded())
         next.opacity = Int(opacitySlider.value.rounded())
+        take(next)
+    }
+
+    private func toggleOverlay() {
+        var next = background
+        next.overlay.toggle()
+        take(next)
+    }
+
+    private func take(_ next: BackgroundPattern) {
         guard next != background else { return }
         background = next
         refresh()

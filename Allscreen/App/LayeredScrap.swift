@@ -116,7 +116,8 @@ struct LayerStack: Codable {
     var pictureOf: [UUID: Date] = [:]
     /// The canvas color under every group, sRGB 0...1 (nil: white).
     var canvasColor: [Float]? = nil
-    /// The background pattern on it, on screen only (nil: none).
+    /// The background pattern, over the layers or under them, on screen
+    /// only (nil: none).
     var background: BackgroundPattern? = nil
     /// Pixels per inch (nil: 300), and the units its size was given in
     /// ("in" or "cm").

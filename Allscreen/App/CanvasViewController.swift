@@ -5147,7 +5147,8 @@ final class CanvasViewController: UIViewController {
     }
 
     /// The project's background pattern, under its button: a grid, dots or
-    /// isometric rules to draw by, on screen only.
+    /// isometric rules to draw by, over the layers or under them, on
+    /// screen only.
     private func showBackgroundPattern() {
         guard presentedViewController == nil, !opening, let s = currentStack else { return }
         let panel = BackgroundPatternViewController(s.background ?? BackgroundPattern())

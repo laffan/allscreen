@@ -307,7 +307,8 @@ typedef struct {
     simd_float4 background;   // k_composite with CARNET_COMPOSITE_PRINT: the background pattern on the
                               // canvas color, under every layer: x = CARNET_PATTERN_* (0: none), y = its
                               // spacing and z = half its rules' width (canvas pixels), w = its opacity.
-                              // On screen only: left 0 for exports and thumbnails
+                              // On screen only: left 0 for exports and thumbnails, and where it is an
+                              // overlay (CarnetDisplayUniforms.overlay)
 } CarnetUniforms;            // 416 bytes
 
 // ---------------------------------------------------------------------------
@@ -372,7 +373,10 @@ typedef struct {
     // With `print`: the open group's color (sRGB), which the dragged
     // marks and a floating piece are shown in.
     simd_float4 inkColor;
-} CarnetDisplayUniforms;      // 272 bytes
+    // The background pattern as an overlay, over the layers, the guide and
+    // a floating piece: as CarnetUniforms.background. Left 0 for thumbnails.
+    simd_float4 overlay;
+} CarnetDisplayUniforms;      // 288 bytes
 
 // ---------------------------------------------------------------------------
 // Allscreen: the other layers of a project, composed on the GPU into the

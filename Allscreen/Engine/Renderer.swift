@@ -162,9 +162,9 @@ struct ToolState {
 }
 
 /// A project's background pattern (Background Pattern, in the top bar): a
-/// grid, dots or isometric rules on the canvas color, to draw by. Shown
-/// only on screen, never in an export or a thumbnail. Carnet's paper
-/// patterns, at its sizes.
+/// grid, dots or isometric rules, to draw by, over the layers or on the
+/// canvas color under them. Shown only on screen, never in an export or a
+/// thumbnail. Carnet's paper patterns, at its sizes.
 struct BackgroundPattern: Equatable, Codable {
     /// A SurfaceKind.Pattern, by its number.
     var kind = SurfaceKind.Pattern.none.rawValue
@@ -172,6 +172,8 @@ struct BackgroundPattern: Equatable, Codable {
     var spacing = SurfaceKind.usualSpacing
     /// Percent.
     var opacity = 100
+    /// Over everything on the canvas; false: under every layer.
+    var overlay = true
 
     var pattern: SurfaceKind.Pattern {
         get { SurfaceKind.Pattern(rawValue: kind) ?? .none }
@@ -191,6 +193,19 @@ struct BackgroundPattern: Equatable, Codable {
         let pitch = (pattern == .grid ? 6.35 : 5) * mm * spacingScale
         let halfWidth = max(0.085 * mm, Float(longest) / 3000)
         return SIMD4<Float>(Float(kind), pitch, halfWidth, Float(min(max(opacity, 0), 100)) / 100)
+    }
+}
+
+extension BackgroundPattern {
+    /// (A project saved before `overlay` was there has none: its pattern
+    /// is an overlay, as a new one is.)
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        kind = try c.decodeIfPresent(Int.self, forKey: .kind) ?? kind
+        spacing = try c.decodeIfPresent(Int.self, forKey: .spacing) ?? spacing
+        opacity = try c.decodeIfPresent(Int.self, forKey: .opacity) ?? opacity
+        overlay = try c.decodeIfPresent(Bool.self, forKey: .overlay) ?? overlay
     }
 }
 
@@ -675,20 +690,30 @@ final class Renderer: NSObject, MTKViewDelegate {
     var canvasColor = SIMD3<Float>(1, 1, 1) {
         didSet { if canvasColor != oldValue { needsFullComposite = true; needsPresent = true } }
     }
-    /// The background pattern on the canvas color, on screen only, and the
-    /// canvas pixels to a millimetre of the print it is measured in. Main thread.
+    /// The background pattern, on screen only, and the canvas pixels to a
+    /// millimetre of the print it is measured in. Main thread. An overlay
+    /// is laid as the canvas is shown (f_display), over whatever floats or
+    /// moves on it, and is not in `display`, so the eyedropper picks the
+    /// colors under it; the other is composited into `display`.
     var backgroundPattern = BackgroundPattern() {
-        didSet { if backgroundPattern != oldValue { needsFullComposite = true; needsPresent = true } }
+        didSet {
+            guard backgroundPattern != oldValue else { return }
+            if !backgroundPattern.overlay || !oldValue.overlay { needsFullComposite = true }
+            needsPresent = true
+        }
     }
     var printPixelsPerMM: Float = 300 / 25.4 {
         didSet {
             guard printPixelsPerMM != oldValue, backgroundPattern.pattern != .none else { return }
-            needsFullComposite = true
+            if !backgroundPattern.overlay { needsFullComposite = true }
             needsPresent = true
         }
     }
-    private var backgroundUniform: SIMD4<Float> {
-        backgroundPattern.uniform(pixelsPerMM: printPixelsPerMM, longest: max(canvasWidth, canvasHeight))
+    /// CarnetUniforms.background or (`overlay`) CarnetDisplayUniforms.overlay:
+    /// the pattern in the one it belongs in, none in the other.
+    private func backgroundUniform(overlay: Bool) -> SIMD4<Float> {
+        guard backgroundPattern.overlay == overlay else { return .zero }
+        return backgroundPattern.uniform(pixelsPerMM: printPixelsPerMM, longest: max(canvasWidth, canvasHeight))
     }
     /// k_composite's flags with the print look.
     private static func printFlags(_ flags: Int32) -> Int32 { flags | Int32(CARNET_COMPOSITE_PRINT) }
@@ -3974,9 +3999,9 @@ final class Renderer: NSObject, MTKViewDelegate {
             case .takeInk(let id, let version, let completion):
                 encodeTakeInk(cb, compute: &compute, id: id, version: version, completion: completion)
             case .thumbnail(let maxSide, let completion):
-                // The canvas as shown; without the background pattern, which
-                // is no part of the picture.
-                let plain = backgroundPattern.pattern == .none ? nil
+                // The canvas as shown; without a background pattern under
+                // its layers, which is no part of the picture.
+                let plain = backgroundPattern.pattern == .none || backgroundPattern.overlay ? nil
                     : encodeExportImage(cb, compute: &compute, transparent: false)
                 compute?.endEncoding()
                 compute = nil
@@ -4184,6 +4209,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     du.turnPivot = turnPivot()
                 }
                 du.gutter = gutterColor
+                du.overlay = backgroundUniform(overlay: true)
                 let floating = piece.flatMap { p in emptyPiece.map { (p, $0) } }
                 if let g = guide {
                     let G = pieceUniforms(g)
@@ -4808,7 +4834,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             // On screen, what a clipping layer clips away shows faintly.
             clipOpenLayer(&u, outside: 0.3)
         }
-        u.background = backgroundUniform
+        u.background = backgroundUniform(overlay: false)
         u.flags = Self.printFlags(u.flags)
         setUniforms(enc, u)
         enc.setBuffer(compositeListBuffers[fi], offset: 0, index: Int(BUF_TILES))
@@ -5098,7 +5124,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             u.tileCount = Int32(grid.count)
             u.flags = Self.printFlags(Int32(flags))
             u.layerOpacity = layerOpacity
-            u.background = backgroundUniform
+            u.background = backgroundUniform(overlay: false)
             setUniforms(enc, u)
             enc.setBuffer(list, offset: 0, index: Int(BUF_TILES))
             enc.setBuffer(wetFlagBuffers[0], offset: 0, index: Int(BUF_WET_FLAGS))
