@@ -428,8 +428,13 @@ open class UIView: UIResponder {
   open class func transition(with v: UIView, duration: TimeInterval, options: AnimationOptions = [], animations: (() -> Void)?, completion: ((Bool) -> Void)? = nil) {}
   open class func performWithoutAnimation(_ actions: () -> Void) {}; open class var areAnimationsEnabled: Bool { true }
   open class func setAnimationsEnabled(_ e: Bool) {} }
-public class UIWindow: UIView { public var windowScene: UIWindowScene?; public var rootViewController: UIViewController?; public var screen: UIScreen { UIScreen() }
-  public var isKeyWindow: Bool { false }; public func makeKeyAndVisible() {}; public func makeKey() {} }
+open class UIWindow: UIView { public init(windowScene: UIWindowScene) { super.init(frame: .zero) }; public override init(frame: CGRect) { super.init(frame: frame) }
+  public required init?(coder: NSCoder) { super.init(coder: coder) }
+  public struct Level: RawRepresentable, Hashable { public var rawValue: CGFloat; public init(rawValue: CGFloat) { self.rawValue = rawValue }; public init(_ v: CGFloat) { rawValue = v }
+    public static let normal = Level(0); public static let statusBar = Level(1000); public static let alert = Level(2000) }
+  open var windowLevel: Level = .normal; open var canBecomeKey: Bool { true }
+  open var windowScene: UIWindowScene?; open var rootViewController: UIViewController?; open var screen: UIScreen { UIScreen() }
+  open var isKeyWindow: Bool { false }; open func makeKeyAndVisible() {}; open func makeKey() {} }
 
 // MARK: Auto Layout
 public struct UILayoutPriority: RawRepresentable, Hashable, Comparable { public var rawValue: Float
@@ -787,7 +792,7 @@ open class UISheetPresentationController: UIPresentationController {
   open var detents: [Detent] = []; open var prefersGrabberVisible = false; open var preferredCornerRadius: CGFloat = 0; open var prefersScrollingExpandsWhenScrolledToEdge = true }
 open class UINavigationItem: NSObject { open var title: String?; open var titleView: UIView?; open var leftBarButtonItem: UIBarButtonItem?; open var rightBarButtonItem: UIBarButtonItem?
   open var leftBarButtonItems: [UIBarButtonItem]?; open var rightBarButtonItems: [UIBarButtonItem]?; open var hidesBackButton = false; open var prompt: String? }
-open class UIBarItem: NSObject { open var isEnabled = true; open var title: String?; open var image: UIImage? }
+open class UIBarItem: NSObject { open var accessibilityLabel: String?; open var isEnabled = true; open var title: String?; open var image: UIImage? }
 open class UIBarButtonItem: UIBarItem {
   public enum Style: Int { case plain, bordered, done }
   public enum SystemItem: Int { case done, cancel, edit, save, add, flexibleSpace, fixedSpace, compose, reply, action, organize, bookmarks, search, refresh, stop, camera, trash, play, pause, rewind, fastForward, undo, redo, pageCurl, close }
@@ -944,6 +949,8 @@ open class UITableView: UIScrollView {
   open var allowsSelectionDuringEditing = false; open var allowsMultipleSelectionDuringEditing = false; open var remembersLastFocusedIndexPath = false
   open var isEditingTable: Bool { false }; open var cellLayoutMarginsFollowReadableWidth = false
   open func register(_ c: AnyClass?, forCellReuseIdentifier id: String) {}
+  open func register(_ c: AnyClass?, forHeaderFooterViewReuseIdentifier id: String) {}; open var estimatedSectionHeaderHeight: CGFloat = 0
+  open func dequeueReusableHeaderFooterView(withIdentifier id: String) -> UITableViewHeaderFooterView? { nil }
   open func dequeueReusableCell(withIdentifier id: String) -> UITableViewCell? { nil }
   open func dequeueReusableCell(withIdentifier id: String, for indexPath: IndexPath) -> UITableViewCell { UITableViewCell() }
   open func reloadData() {}; open func reloadRows(at p: [IndexPath], with a: RowAnimation) {}; open func reconfigureRows(at p: [IndexPath]) {}
@@ -1012,5 +1019,6 @@ extension URL {
   public func stopAccessingSecurityScopedResource() {} }
 
 open class UITableViewHeaderFooterView: UIView {
-  open var textLabel: UILabel? { nil }
+  public init(reuseIdentifier: String?) { super.init(frame: .zero) }; public required init?(coder: NSCoder) { super.init(coder: coder) }
+  open var textLabel: UILabel? { nil }; open var contentView: UIView { UIView() }; open var backgroundConfiguration: UIBackgroundConfiguration?
 }

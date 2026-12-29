@@ -5,8 +5,9 @@
 # app's own code (names, types, optionals, C struct fields from
 # CarnetTypes.h) rather than the exact Apple signatures. @objc/#selector are
 # rewritten because Linux Swift has no Objective-C runtime. It emits SIL
-# (and throws it away) rather than only type-checking, so the checks that
-# run on SIL, such as definite initialisation, run too.
+# (into build/) rather than only type-checking, so the checks that run on
+# SIL, such as definite initialisation, run too. Not to /dev/null: swiftc
+# deletes its output when it fails, which as root deletes the device.
 set -e
 SWIFTC=${SWIFTC:-swiftc}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -19,6 +20,6 @@ mod Metal; mod QuartzCore; mod simd; mod UIKit; mod MetalKit; mod SwiftUI
 for f in "$ROOT"/Allscreen/App/*.swift "$ROOT"/Allscreen/Engine/*.swift; do
   sed -e 's/@objc //' -e 's/#selector(\([A-Za-z_]*\)\(([^)]*)\)\{0,1\})/Selector("\1")/g' "$f" > "$OUT/src/$(basename "$f")"
 done
-"$SWIFTC" -wmo -emit-sil -o /dev/null -Xfrontend -solver-expression-time-threshold=120 -I "$OUT" -import-objc-header "$ROOT/Allscreen/Engine/Carnet-Bridging-Header.h" \
+"$SWIFTC" -wmo -emit-sil -o "$OUT/app.sil" -Xfrontend -solver-expression-time-threshold=120 -I "$OUT" -import-objc-header "$ROOT/Allscreen/Engine/Carnet-Bridging-Header.h" \
   -Xcc -DCARNET_HARNESS -Xcc -I"$ROOT/harness" "$OUT"/src/*.swift
 echo "Swift type-check OK"

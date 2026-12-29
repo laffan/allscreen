@@ -7,6 +7,7 @@ public typealias CFData = NSData
 public typealias CFMutableData = NSMutableData
 public typealias CFString = NSString
 public typealias CFDictionary = NSDictionary
+public typealias CFArray = NSArray
 public typealias CFURL = NSURL
 public typealias CFTypeRef = AnyObject
 public struct CGVector: Equatable { public var dx: CGFloat; public var dy: CGFloat
@@ -39,6 +40,7 @@ public class NSFileCoordinator {
 public enum CGColorSpaceModel { case unknown, monochrome, rgb, cmyk, lab, deviceN, indexed, pattern, XYZ }
 public class CGColorSpace {
   public var model: CGColorSpaceModel { .rgb }
+  public func copyICCData() -> CFData? { nil }
   public static let sRGB = "kCGColorSpaceSRGB" as CFString; public static let linearSRGB = "kCGColorSpaceLinearSRGB" as CFString
   public static let genericGrayGamma2_2 = "kCGColorSpaceGenericGrayGamma2_2" as CFString; public static let displayP3 = "kCGColorSpaceDisplayP3" as CFString
   public static let linearGray = "kCGColorSpaceLinearGray" as CFString
@@ -110,7 +112,11 @@ public class CGMutablePath: CGPath {
   public func addArc(center: CGPoint, radius: CGFloat, startAngle: CGFloat, endAngle: CGFloat, clockwise: Bool, transform: CGAffineTransform = .identity) {}
   public func addPath(_ p: CGPath, transform: CGAffineTransform = .identity) {}
   public func closeSubpath() {} }
+public struct CGGradientDrawingOptions: OptionSet { public var rawValue: UInt32; public init(rawValue: UInt32) { self.rawValue = rawValue }
+  public static let drawsBeforeStartLocation = CGGradientDrawingOptions(rawValue: 1); public static let drawsAfterEndLocation = CGGradientDrawingOptions(rawValue: 2) }
+public class CGGradient { public init?(colorsSpace: CGColorSpace?, colors: CFArray, locations: UnsafePointer<CGFloat>?) {} }
 public class CGContext {
+  public func drawLinearGradient(_ g: CGGradient, start: CGPoint, end: CGPoint, options: CGGradientDrawingOptions) {}
   public init?(data: UnsafeMutableRawPointer?, width: Int, height: Int, bitsPerComponent: Int, bytesPerRow: Int, space: CGColorSpace, bitmapInfo: UInt32) {}
   public var data: UnsafeMutableRawPointer? { nil }; public var width: Int { 0 }; public var height: Int { 0 }; public var bytesPerRow: Int { 0 }
   public var interpolationQuality: CGInterpolationQuality = .default; public var ctm: CGAffineTransform { .identity }

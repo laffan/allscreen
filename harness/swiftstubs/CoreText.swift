@@ -1,7 +1,6 @@
 // Type-checking stub of the subset of CoreText used by the app. Not runnable.
 @_exported import CoreGraphics
 import Foundation
-public typealias CFArray = NSArray
 public typealias CFError = NSError
 public final class CTFont {}
 public final class CTFontDescriptor {}
