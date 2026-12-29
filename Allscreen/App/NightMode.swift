@@ -2,8 +2,9 @@
 //
 // Night Mode (in the top bar's menu): everything on the screen is dimmed
 // but for one hole, which keeps its normal brightness, until it is turned
-// off again. Two handles in the shade are all there is to it: the bar
-// under the hole moves it, the arc at its lower right corner sizes it.
+// off again. Three handles in the shade are all there is to it: the bar
+// under the hole moves it, the arc at its lower right corner sizes it, and
+// the bar to its right is a slider for how dark the shade is.
 
 import UIKit
 
@@ -83,7 +84,7 @@ enum NightHole {
     static let corner: CGFloat = 20
     static let smallest = CGSize(width: 120, height: 120)
     /// Kept in the shade right of the hole and under it, for the handles.
-    static let margin = CGSize(width: 16, height: 32)
+    static let margin = CGSize(width: 32, height: 32)
 
     /// The hole before it has been moved: the middle of the screen.
     static func standard(in bounds: CGRect) -> CGRect {
@@ -123,25 +124,72 @@ enum NightHole {
     }
 }
 
-private final class NightView: UIView {
-    /// How dark the shade is (0 clear, 1 black).
-    private static let darkness: CGFloat = 0.65
+/// How dark the shade is (0 clear, 1 black).
+enum NightShade {
+    /// From where the shade still shows for what it is to where the app
+    /// can still be made out under it.
+    static let range: ClosedRange<CGFloat> = 0.3...0.95
+    static let standard: CGFloat = 0.65
 
+    /// How far up its slider a darkness is, 0...1: up is brighter.
+    static func level(_ darkness: CGFloat) -> CGFloat {
+        (range.upperBound - darkness) / (range.upperBound - range.lowerBound)
+    }
+
+    /// The darkness that far up the slider, kept to its ends.
+    static func darkness(at level: CGFloat) -> CGFloat {
+        range.upperBound - min(max(level, 0), 1) * (range.upperBound - range.lowerBound)
+    }
+
+    // Kept between launches, as the hole is.
+    private static let key = "NightModeDarkness"
+
+    static var saved: CGFloat {
+        get {
+            guard let v = UserDefaults.standard.object(forKey: key) as? Double else { return standard }
+            return min(max(CGFloat(v), range.lowerBound), range.upperBound)
+        }
+        set { UserDefaults.standard.set(Double(newValue), forKey: key) }
+    }
+}
+
+private final class NightView: UIView {
     private let shade = CAShapeLayer()
     private let mover = NightHandle(.move)
     private let sizer = NightHandle(.size)
+    private let dimmer = NightHandle(.dim)
+    private var darkness = NightShade.saved {
+        didSet { showDarkness() }
+    }
     /// Where it was last put; shown fitted to the window as it is now.
     private var hole: CGRect?
     private var shown = CGRect.zero
-    /// The hole as a drag began.
+    /// The hole, and how far up the slider was, as a drag began.
     private var held = CGRect.zero
+    private var heldLevel: CGFloat = 0
 
     init() {
         super.init(frame: .zero)
         isOpaque = false
         shade.fillRule = .evenOdd
-        shade.fillColor = UIColor(white: 0, alpha: Self.darkness).cgColor
         layer.addSublayer(shade)
+        showDarkness()
+        // (The sizer last: it is over the ends of the two bars where they
+        // reach it, round a small hole.)
+        addSubview(dimmer)
+        dimmer.onBegan = { [weak self] in
+            guard let self = self else { return }
+            self.heldLevel = NightShade.level(self.darkness)
+        }
+        // The slider's end goes as far as the finger does.
+        dimmer.onDrag = { [weak self] d in
+            guard let self = self else { return }
+            self.darkness = NightShade.darkness(at: self.heldLevel - d.height / NightHandle.barLength)
+        }
+        dimmer.onEnded = { [weak self] in
+            guard let self = self else { return }
+            NightShade.saved = self.darkness
+        }
         for h in [mover, sizer] {
             addSubview(h)
             h.onBegan = { [weak self] in
@@ -162,6 +210,14 @@ private final class NightView: UIView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
+    private func showDarkness() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        shade.fillColor = UIColor(white: 0, alpha: darkness).cgColor
+        dimmer.level = NightShade.level(darkness)
+        CATransaction.commit()
+    }
+
     private func put(_ r: CGRect) {
         hole = r
         setNeedsLayout()
@@ -181,17 +237,24 @@ private final class NightView: UIView {
         CATransaction.commit()
         mover.frame = CGRect(x: shown.midX - NightHandle.moverSize.width / 2, y: shown.maxY + 1,
                              width: NightHandle.moverSize.width, height: NightHandle.moverSize.height)
+        dimmer.frame = CGRect(x: shown.maxX + 1, y: shown.midY - NightHandle.dimmerSize.height / 2,
+                              width: NightHandle.dimmerSize.width, height: NightHandle.dimmerSize.height)
         sizer.frame = CGRect(x: shown.maxX - NightHole.corner, y: shown.maxY - NightHole.corner,
                              width: NightHandle.sizerSide, height: NightHandle.sizerSide)
     }
 }
 
 /// A handle of the hole, in the shade outside it, so a stroke in the hole
-/// never lands on one: a short bar, or an arc round the hole's corner.
+/// never lands on one: a short bar, an arc round the hole's corner, or a
+/// bar as long as the first, on end, lit up to its `level`.
 private final class NightHandle: UIView {
-    enum Kind { case move, size }
+    enum Kind { case move, size, dim }
+    /// How long the bars are, and how far their middles are into the handle.
+    static let barLength: CGFloat = 56
+    private static let barInset: CGFloat = 12
     /// Larger than they look, for a finger.
     static let moverSize = CGSize(width: 100, height: 31)
+    static let dimmerSize = CGSize(width: moverSize.height, height: moverSize.width)
     /// From the middle of the hole's corner arc.
     static let sizerSide: CGFloat = 52
 
@@ -199,9 +262,15 @@ private final class NightHandle: UIView {
     /// How far it has been dragged since it was taken.
     var onDrag: ((CGSize) -> Void)?
     var onEnded: (() -> Void)?
+    /// How much of the slider is lit, from its foot (0...1).
+    var level: CGFloat = 0 {
+        didSet { lit.strokeEnd = level }
+    }
 
     private let kind: Kind
     private let mark = CAShapeLayer()
+    /// The lit part of the slider, over the rest of it (`mark`).
+    private let lit = CAShapeLayer()
     private var touch: UITouch?
     private var from = CGPoint.zero
     private static let quiet: Float = 0.45
@@ -212,27 +281,39 @@ private final class NightHandle: UIView {
         let path = UIBezierPath()
         switch kind {
         case .move:
-            let middle = CGPoint(x: Self.moverSize.width / 2, y: 12)
-            path.move(to: CGPoint(x: middle.x - 28, y: middle.y))
-            path.addLine(to: CGPoint(x: middle.x + 28, y: middle.y))
+            let middle = CGPoint(x: Self.moverSize.width / 2, y: Self.barInset)
+            path.move(to: CGPoint(x: middle.x - Self.barLength / 2, y: middle.y))
+            path.addLine(to: CGPoint(x: middle.x + Self.barLength / 2, y: middle.y))
         case .size:
             path.append(UIBezierPath(arcCenter: .zero, radius: NightHole.corner + 9, startAngle: .pi * 0.06,
                                      endAngle: .pi * 0.44, clockwise: true))
+        case .dim:
+            // From its foot up, as it is lit.
+            let middle = CGPoint(x: Self.barInset, y: Self.dimmerSize.height / 2)
+            path.move(to: CGPoint(x: middle.x, y: middle.y + Self.barLength / 2))
+            path.addLine(to: CGPoint(x: middle.x, y: middle.y - Self.barLength / 2))
         }
-        mark.path = path.cgPath
-        mark.fillColor = nil
-        mark.strokeColor = UIColor.white.cgColor
-        mark.lineWidth = 5
-        mark.lineCap = .round
+        for m in [mark, lit] {
+            m.path = path.cgPath
+            m.fillColor = nil
+            m.strokeColor = UIColor.white.cgColor
+            m.lineWidth = 5
+            m.lineCap = .round
+        }
         mark.opacity = Self.quiet
         layer.addSublayer(mark)
+        if kind == .dim {
+            mark.strokeColor = UIColor(white: 1, alpha: 0.4).cgColor
+            lit.strokeEnd = level
+            mark.addSublayer(lit)
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         guard bounds.contains(point) else { return false }
-        return kind == .move || hypot(point.x, point.y) >= NightHole.corner + 1
+        return kind != .size || hypot(point.x, point.y) >= NightHole.corner + 1
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {

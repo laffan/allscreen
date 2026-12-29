@@ -61,7 +61,7 @@ The button between Projects and the menu opens the background pattern, the **Pat
 
 ### Night Mode
 
-**Night Mode**, at the foot of the menu (☰), dims the whole screen but for one hole, which keeps its normal brightness; choose it again to turn it off. Drag the bar under the hole to move it and the arc at its lower right corner to size it. Every other touch, in the hole or the dimmed part, goes to the app as usual, and where a handle lies over a button or a panel, that takes the touch. The hole comes back where it was left; Night Mode itself is off at each launch. How dark it is: `darkness` in `NightMode.swift`.
+**Night Mode**, at the foot of the menu (☰), dims the whole screen but for one hole, which keeps its normal brightness; choose it again to turn it off. Drag the bar under the hole to move it and the arc at its lower right corner to size it. The bar to its right is a slider for the dimming: drag up for brighter, down for darker. Every other touch, in the hole or the dimmed part, goes to the app as usual, and where a handle lies over a button or a panel, that takes the touch. The hole and the dimming come back as they were left; Night Mode itself is off at each launch. How dark it can go, and starts: `NightShade` in `NightMode.swift`.
 
 ## Tools
 
