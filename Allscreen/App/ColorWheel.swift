@@ -4,7 +4,8 @@
 // around the outside and a square inside for saturation (left to right)
 // and brightness (top to bottom) of the chosen hue, with the color before
 // and now above it and the recent colors and palettes under it. Colors
-// change as the finger or Pencil moves.
+// change as the finger or Pencil moves. And the field a swatch in the top
+// bar opens into while it is held (HeldColorField), for a color at once.
 
 import UIKit
 
@@ -413,6 +414,164 @@ final class ColorWheelView: UIControl {
         case 4: return (x, 0, 1)
         default: return (1, 0, x)
         }
+    }
+}
+
+/// The colors a held swatch grows into, over the page under its chip: the
+/// hue across and the lightness down (white at the top, black at the
+/// bottom), at the color's own saturation (a grey's: full). It is there
+/// for as long as the touch lasts. The color stays as it was until the
+/// finger comes down into the field; from then on it follows the finger,
+/// the ring on it. Carnet's color strip, held.
+final class HeldColorField: UIView {
+    private static let size = CGSize(width: 400, height: 160)
+    /// Between the chip and the field, and between it and the screen's edges.
+    private static let gap: CGFloat = 8, margin: CGFloat = 12
+    /// Under this saturation a color is a grey, which has no hue to keep.
+    private static let grey: CGFloat = 0.1
+
+    /// The color picked (nil: the finger has not come into the field yet).
+    private(set) var picked: [Float]?
+    private var hue: CGFloat
+    private var lightness: CGFloat
+    private let saturation: CGFloat
+    /// Where it grew from, and is, in the window.
+    private let home: CGRect
+    private let place: CGRect
+    private let image = UIImageView()
+    private let ring = UIView()
+
+    /// Grows out of `swatch`, under it, in its window (nil: it is in none).
+    init?(from swatch: UIView, color: UIColor) {
+        guard let window = swatch.window else { return nil }
+        let c = Self.hsl(of: color)
+        hue = c.h
+        lightness = c.l
+        saturation = c.s < Self.grey ? 1 : c.s
+        home = swatch.convert(swatch.bounds, to: window)
+        let room = window.bounds.inset(by: window.safeAreaInsets).insetBy(dx: Self.margin, dy: 0)
+        let width = min(Self.size.width, room.width)
+        place = CGRect(x: max(min(home.minX, room.maxX - width), room.minX), y: home.maxY + Self.gap,
+                       width: width, height: Self.size.height)
+        super.init(frame: home)
+        isUserInteractionEnabled = false
+        accessibilityElementsHidden = true
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.4
+        layer.shadowRadius = 8
+        layer.shadowOffset = CGSize(width: 0, height: 3)
+        image.image = Self.picture(saturation: saturation)
+        image.contentMode = .scaleToFill
+        image.layer.cornerRadius = 7
+        image.layer.cornerCurve = .continuous
+        image.clipsToBounds = true
+        image.frame = bounds
+        image.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(image)
+        ring.bounds = CGRect(x: 0, y: 0, width: 22, height: 22)
+        ring.layer.cornerRadius = 11
+        ring.layer.borderWidth = 3
+        ring.layer.borderColor = UIColor.white.cgColor
+        ring.layer.shadowColor = UIColor.black.cgColor
+        ring.layer.shadowOpacity = 0.5
+        ring.layer.shadowRadius = 1.5
+        ring.layer.shadowOffset = .zero
+        ring.backgroundColor = color
+        addSubview(ring)
+        placeRing()
+        window.addSubview(self)
+        alpha = 0
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut], animations: {
+            self.alpha = 1
+            self.frame = self.place
+            self.placeRing()
+        }, completion: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// The finger is at `p` in the window. True once it has a color picked:
+    /// off the field's edge it keeps to the edge.
+    func move(to p: CGPoint) -> Bool {
+        guard picked != nil || place.contains(p) else { return false }
+        hue = min(max((p.x - place.minX) / place.width, 0), 0.9999)
+        lightness = 1 - min(max((p.y - place.minY) / place.height, 0), 1)
+        let c = Self.rgb(h: hue, s: saturation, l: lightness)
+        picked = [Float(c.r), Float(c.g), Float(c.b)]
+        ring.backgroundColor = UIColor(red: c.r, green: c.g, blue: c.b, alpha: 1)
+        placeRing()
+        return true
+    }
+
+    /// The touch is over: back into the swatch, and gone.
+    func close() {
+        UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .beginFromCurrentState], animations: {
+            self.alpha = 0
+            self.frame = self.home
+            self.placeRing()
+        }, completion: { _ in self.removeFromSuperview() })
+    }
+
+    private func placeRing() {
+        ring.center = CGPoint(x: hue * bounds.width, y: (1 - lightness) * bounds.height)
+    }
+
+    private static func picture(saturation: CGFloat) -> UIImage? {
+        let w = 120, h = 32
+        var px = [UInt8](repeating: 255, count: w * h * 4)
+        for y in 0..<h {
+            let l = 1 - (CGFloat(y) + 0.5) / CGFloat(h)
+            for x in 0..<w {
+                let c = rgb(h: (CGFloat(x) + 0.5) / CGFloat(w), s: saturation, l: l)
+                let i = (y * w + x) * 4
+                px[i] = UInt8(min(max(c.r, 0), 1) * 255 + 0.5)
+                px[i + 1] = UInt8(min(max(c.g, 0), 1) * 255 + 0.5)
+                px[i + 2] = UInt8(min(max(c.b, 0), 1) * 255 + 0.5)
+            }
+        }
+        return SidebarIcons.cgImage(px, width: w, height: h, alpha: false).map { UIImage(cgImage: $0) }
+    }
+
+    /// HSL (each 0...1) to sRGB.
+    static func rgb(h: CGFloat, s: CGFloat, l: CGFloat) -> (r: CGFloat, g: CGFloat, b: CGFloat) {
+        let c = (1 - abs(2 * l - 1)) * s
+        let hp = (h - h.rounded(.down)) * 6
+        let x = c * (1 - abs(hp.truncatingRemainder(dividingBy: 2) - 1))
+        let m = l - c / 2
+        switch Int(hp) {
+        case 0: return (c + m, x + m, m)
+        case 1: return (x + m, c + m, m)
+        case 2: return (m, c + m, x + m)
+        case 3: return (m, x + m, c + m)
+        case 4: return (x + m, m, c + m)
+        default: return (c + m, m, x + m)
+        }
+    }
+
+    /// sRGB to HSL (each 0...1); a grey has hue 0 and saturation 0.
+    static func hsl(of color: UIColor) -> (h: CGFloat, s: CGFloat, l: CGFloat) {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        color.getRed(&r, green: &g, blue: &b, alpha: &a)
+        r = min(max(r, 0), 1)
+        g = min(max(g, 0), 1)
+        b = min(max(b, 0), 1)
+        let hi = max(r, g, b), lo = min(r, g, b)
+        let l = (hi + lo) / 2
+        let d = hi - lo
+        guard d > 1e-6 else { return (0, 0, l) }
+        let s = d / max(1 - abs(2 * l - 1), 1e-6)
+        var h: CGFloat
+        if hi == r {
+            h = (g - b) / d
+        } else if hi == g {
+            h = (b - r) / d + 2
+        } else {
+            h = (r - g) / d + 4
+        }
+        h /= 6
+        if h < 0 { h += 1 }
+        return (h, min(s, 1), l)
     }
 }
 

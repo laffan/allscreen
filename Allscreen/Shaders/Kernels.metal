@@ -1633,6 +1633,7 @@ kernel void k_composite(constant CarnetUniforms& U               [[buffer(BUF_UN
         // is their coverage as grey on white, alpha = coverage. A pattern
         // layer shows its tile everywhere. (The flags are the same for the
         // whole dispatch, so leaving before the barrier below is safe.)
+        // On screen, the background pattern lies on the canvas color.
         if (!insideCanvas(p, U)) return;
         float cov = paperOnly ? 0.0f : patternCoverageAt(p, U, base, surf, oil, ink, stain);
         if (CARNET_COMPOSITE_MODE(U.flags) == CARNET_COMPOSITE_CLEAR) {
@@ -1640,6 +1641,10 @@ kernel void k_composite(constant CarnetUniforms& U               [[buffer(BUF_UN
             return;
         }
         float3 col = U.canvasColor.xyz;
+        if (U.background.x > 0.5f) {
+            float line = carnet::backgroundPattern(U.background, carnet::toF2(p) + 0.5f);
+            col = carnet::lerp(col, carnet::backgroundRuleColor(U.background, col), line);
+        }
         if (layered) {
             float4 below = layersUnder.read(c);
             col = col * (1.0f - below.w) + below.xyz;

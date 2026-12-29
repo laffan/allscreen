@@ -47,6 +47,8 @@
 		2F19E85520059CFF53D5F746 /* BrushCodec.c in Sources */ = {isa = PBXBuildFile; fileRef = 16F4327AEB74C9EA402F21E7 /* BrushCodec.c */; };
 		0C16FF748F8AB79D0D3B6595 /* ActiveTray.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22DE8F9EAF37F87CD1704C7F /* ActiveTray.swift */; };
 		EE2867FE338F50919B501E58 /* ActiveSets.swift in Sources */ = {isa = PBXBuildFile; fileRef = B96D8C920FE9DBEF22DF8792 /* ActiveSets.swift */; };
+		6C05DCC5A4F57A4ACCFC8425 /* NightMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C3E76C05FA4098A7125D06F /* NightMode.swift */; };
+		94CC7F472A3432FB16156160 /* BackgroundPatternPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3C2CAC4A5B3E14B89057EDA /* BackgroundPatternPanel.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -99,6 +101,8 @@
 		131DA6628E25C5A48728B2E1 /* BrushCodec.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "BrushCodec.h"; sourceTree = "<group>"; };
 		22DE8F9EAF37F87CD1704C7F /* ActiveTray.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ActiveTray.swift"; sourceTree = "<group>"; };
 		B96D8C920FE9DBEF22DF8792 /* ActiveSets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ActiveSets.swift"; sourceTree = "<group>"; };
+		0C3E76C05FA4098A7125D06F /* NightMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NightMode.swift"; sourceTree = "<group>"; };
+		E3C2CAC4A5B3E14B89057EDA /* BackgroundPatternPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BackgroundPatternPanel.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -168,6 +172,8 @@
 				EC2D027F29BB29B2BA0AEFF0 /* TextEditing.swift */,
 				22DE8F9EAF37F87CD1704C7F /* ActiveTray.swift */,
 				B96D8C920FE9DBEF22DF8792 /* ActiveSets.swift */,
+				0C3E76C05FA4098A7125D06F /* NightMode.swift */,
+				E3C2CAC4A5B3E14B89057EDA /* BackgroundPatternPanel.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -315,6 +321,8 @@
 				2F19E85520059CFF53D5F746 /* BrushCodec.c in Sources */,
 				0C16FF748F8AB79D0D3B6595 /* ActiveTray.swift in Sources */,
 				EE2867FE338F50919B501E58 /* ActiveSets.swift in Sources */,
+				6C05DCC5A4F57A4ACCFC8425 /* NightMode.swift in Sources */,
+				94CC7F472A3432FB16156160 /* BackgroundPatternPanel.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

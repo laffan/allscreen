@@ -161,6 +161,39 @@ struct ToolState {
     }
 }
 
+/// A project's background pattern (Background Pattern, in the top bar): a
+/// grid, dots or isometric rules on the canvas color, to draw by. Shown
+/// only on screen, never in an export or a thumbnail. Carnet's paper
+/// patterns, at its sizes.
+struct BackgroundPattern: Equatable, Codable {
+    /// A SurfaceKind.Pattern, by its number.
+    var kind = SurfaceKind.Pattern.none.rawValue
+    /// As SurfaceKind's: 0.5x * 2^(step / 10), 10 its usual size.
+    var spacing = SurfaceKind.usualSpacing
+    /// Percent.
+    var opacity = 100
+
+    var pattern: SurfaceKind.Pattern {
+        get { SurfaceKind.Pattern(rawValue: kind) ?? .none }
+        set { kind = newValue.rawValue }
+    }
+
+    /// How many times the pattern's usual size.
+    var spacingScale: Float { 0.5 * pow(2, Float(spacing) / 10) }
+
+    /// CarnetUniforms.background, on a canvas `longest` pixels long at
+    /// `pixelsPerMM`. A rule is as wide as Carnet's (0.17 mm), or on a
+    /// large sheet as wide as it takes to show with the whole sheet on
+    /// the screen, a couple of thousand pixels of it.
+    func uniform(pixelsPerMM mm: Float, longest: Int) -> SIMD4<Float> {
+        guard pattern != .none, mm > 0 else { return .zero }
+        // A quarter inch between a grid's rules, 5 mm for the others.
+        let pitch = (pattern == .grid ? 6.35 : 5) * mm * spacingScale
+        let halfWidth = max(0.085 * mm, Float(longest) / 3000)
+        return SIMD4<Float>(Float(kind), pitch, halfWidth, Float(min(max(opacity, 0), 100)) / 100)
+    }
+}
+
 /// The paper: one of four textures (CARNET_SURFACE_FLAT ... DOT) in light
 /// or dark stock, or one set in the canvas settings (`custom`): a texture
 /// from smooth bristol to cold-press watercolor (`grain`), a printed
@@ -641,6 +674,21 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
     var canvasColor = SIMD3<Float>(1, 1, 1) {
         didSet { if canvasColor != oldValue { needsFullComposite = true; needsPresent = true } }
+    }
+    /// The background pattern on the canvas color, on screen only, and the
+    /// canvas pixels to a millimetre of the print it is measured in. Main thread.
+    var backgroundPattern = BackgroundPattern() {
+        didSet { if backgroundPattern != oldValue { needsFullComposite = true; needsPresent = true } }
+    }
+    var printPixelsPerMM: Float = 300 / 25.4 {
+        didSet {
+            guard printPixelsPerMM != oldValue, backgroundPattern.pattern != .none else { return }
+            needsFullComposite = true
+            needsPresent = true
+        }
+    }
+    private var backgroundUniform: SIMD4<Float> {
+        backgroundPattern.uniform(pixelsPerMM: printPixelsPerMM, longest: max(canvasWidth, canvasHeight))
     }
     /// k_composite's flags with the print look.
     private static func printFlags(_ flags: Int32) -> Int32 { flags | Int32(CARNET_COMPOSITE_PRINT) }
@@ -3926,9 +3974,13 @@ final class Renderer: NSObject, MTKViewDelegate {
             case .takeInk(let id, let version, let completion):
                 encodeTakeInk(cb, compute: &compute, id: id, version: version, completion: completion)
             case .thumbnail(let maxSide, let completion):
+                // The canvas as shown; without the background pattern, which
+                // is no part of the picture.
+                let plain = backgroundPattern.pattern == .none ? nil
+                    : encodeExportImage(cb, compute: &compute, transparent: false)
                 compute?.endEncoding()
                 compute = nil
-                encodeThumbnail(cb, maxSide: maxSide, completion: completion)
+                encodeThumbnail(cb, of: plain ?? display, maxSide: maxSide, completion: completion)
             case .paperSwatch(let width, let height, let completion):
                 compute?.endEncoding()
                 compute = nil
@@ -4756,6 +4808,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             // On screen, what a clipping layer clips away shows faintly.
             clipOpenLayer(&u, outside: 0.3)
         }
+        u.background = backgroundUniform
         u.flags = Self.printFlags(u.flags)
         setUniforms(enc, u)
         enc.setBuffer(compositeListBuffers[fi], offset: 0, index: Int(BUF_TILES))
@@ -4860,7 +4913,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     // MARK: - Thumbnail
 
-    private func encodeThumbnail(_ cb: MTLCommandBuffer, maxSide: Int,
+    private func encodeThumbnail(_ cb: MTLCommandBuffer, of image: MTLTexture?, maxSide: Int,
                                  completion: @escaping (Data?, Int, Int) -> Void) {
         let w = canvasWidth, h = canvasHeight
         let s = min(Float(maxSide) / Float(max(w, h, 1)), 1)
@@ -4892,7 +4945,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // No piece: the copies' warp is all zero, but f_display reads it.
         var warp = pieceWarp(nil, styled: false)
         re.setFragmentBytes(&warp, length: MemoryLayout<CarnetPieceWarp>.stride, index: 1)
-        for i in 0...12 { re.setFragmentTexture(display, index: i) }
+        for i in 0...12 { re.setFragmentTexture(image, index: i) }
         re.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         re.endEncoding()
         let blit = cb.makeBlitCommandEncoder()!
@@ -5045,6 +5098,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             u.tileCount = Int32(grid.count)
             u.flags = Self.printFlags(Int32(flags))
             u.layerOpacity = layerOpacity
+            u.background = backgroundUniform
             setUniforms(enc, u)
             enc.setBuffer(list, offset: 0, index: Int(BUF_TILES))
             enc.setBuffer(wetFlagBuffers[0], offset: 0, index: Int(BUF_WET_FLAGS))

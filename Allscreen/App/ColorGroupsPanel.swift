@@ -817,10 +817,11 @@ private final class GroupLayerCell: UITableViewCell {
 
 /// The color groups, left to right (top of the list first) across the top
 /// bar, then the canvas, then +. Each group's chip has its color as a
-/// swatch filling its left end (tapped: the color picker) and the name of
-/// its layer at hand (tapped: its layers); held anywhere, it opens a menu
-/// (Duplicate, Delete), or is dragged to another place among them. The
-/// canvas chip, tapped, picks the canvas color. + makes a new group.
+/// swatch filling its left end (tapped: the color picker; held: a field of
+/// colors, to slide down into) and the name of its layer at hand (tapped:
+/// its layers; held: a menu, Duplicate and Delete, or it is dragged to
+/// another place among them). The canvas chip, tapped or held, picks the
+/// canvas color. + makes a new group.
 final class GroupChipBar: UIView, UIEditMenuInteractionDelegate {
     struct Chip: Equatable {
         var id: UUID
@@ -837,6 +838,9 @@ final class GroupChipBar: UIView, UIEditMenuInteractionDelegate {
     var onTap: ((UUID, UIView) -> Void)?
     /// A swatch tapped: the group's (nil: the canvas's), and the swatch.
     var onColor: ((UUID?, UIView) -> Void)?
+    /// A swatch held (or anywhere on the canvas's chip), for as long as the
+    /// touch lasts: the group's (nil: the canvas's), the swatch, the hold.
+    var onHoldColor: ((UUID?, UIView, UILongPressGestureRecognizer) -> Void)?
     /// A group dropped into a new place: the gap among the groups (as they
     /// were) it goes into, 0 before the first.
     var onMove: ((UUID, Int) -> Void)?
@@ -908,6 +912,10 @@ final class GroupChipBar: UIView, UIEditMenuInteractionDelegate {
             guard let self = self else { return }
             self.onColor?(nil, self.canvasChip.swatchView)
         }
+        canvasChip.onHoldColor = { [weak self] press in
+            guard let self = self else { return }
+            self.onHoldColor?(nil, self.canvasChip.swatchView, press)
+        }
         addSubview(canvasChip)
         addSubview(add)
         addSubview(unassigned)
@@ -954,6 +962,10 @@ final class GroupChipBar: UIView, UIEditMenuInteractionDelegate {
             v.onColor = { [weak self, weak v] in
                 guard let self = self, let v = v, let id = v.groupID else { return }
                 self.onColor?(id, v.swatchView)
+            }
+            v.onHoldColor = { [weak self, weak v] press in
+                guard let self = self, let v = v, let id = v.groupID else { return }
+                self.onHoldColor?(id, v.swatchView, press)
             }
             v.onPress = { [weak self, weak v] press in
                 guard let self = self, let v = v else { return }
@@ -1028,7 +1040,7 @@ final class GroupChipBar: UIView, UIEditMenuInteractionDelegate {
         unassigned.frame = CGRect(x: x, y: y, width: Self.unassignedWidth, height: Self.height)
     }
 
-    /// Held: the chip lifts, and its menu opens under it. Dragged from
+    /// Its name held: the chip lifts, and its menu opens under it. Dragged from
     /// there, the menu closes, a picture of the chip follows the finger and
     /// the others make room where it would go; let go, it goes there.
     private func dragged(_ v: GroupChipView, press: UILongPressGestureRecognizer) {
@@ -1162,7 +1174,12 @@ private final class GroupChipView: UIView, UIDropInteractionDelegate {
     var onTap: (() -> Void)?
     /// The swatch tapped (anywhere on the canvas's chip).
     var onColor: (() -> Void)?
+    /// The swatch held (anywhere on the canvas's chip).
+    var onHoldColor: ((UILongPressGestureRecognizer) -> Void)?
+    /// The name held (a group's chip).
     var onPress: ((UILongPressGestureRecognizer) -> Void)?
+    /// Whether the hold under way began on the swatch.
+    private var holdsColor = false
     /// Moved left (-1) or right (+1) by VoiceOver; false if it can't be.
     var onShift: ((Int) -> Bool)?
     /// Its menu's items, for VoiceOver.
@@ -1218,16 +1235,14 @@ private final class GroupChipView: UIView, UIDropInteractionDelegate {
             name.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -10),
             name.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
+        // Tap to open; hold the swatch for its colors, the name for its
+        // menu or to drag it (the tap waits for the hold to fail).
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
-        if !canvas {
-            // Tap to open; hold for its menu or to drag (the tap waits for
-            // the hold to fail).
-            let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
-            press.minimumPressDuration = 0.35
-            press.allowableMovement = 12
-            addGestureRecognizer(press)
-            tap.require(toFail: press)
-        }
+        let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
+        press.minimumPressDuration = 0.35
+        press.allowableMovement = 12
+        addGestureRecognizer(press)
+        tap.require(toFail: press)
         addGestureRecognizer(tap)
         // A layer from a group's panel can be dropped on a group's chip.
         if !canvas { addInteraction(UIDropInteraction(delegate: self)) }
@@ -1237,7 +1252,7 @@ private final class GroupChipView: UIView, UIDropInteractionDelegate {
             accessibilityLabel = "Canvas color"
             accessibilityHint = "Opens the color picker"
         } else {
-            accessibilityHint = "Shows the group's layers. Hold for its menu, or hold and drag to put the groups in another order"
+            accessibilityHint = "Shows the group's layers. Hold the name for its menu, or hold and drag to put the groups in another order"
             accessibilityCustomActions = [
                 UIAccessibilityCustomAction(name: "Change Color") { [weak self] _ in
                     self?.onColor?()
@@ -1280,7 +1295,7 @@ private final class GroupChipView: UIView, UIDropInteractionDelegate {
             accessibilityLabel = "Color group, \(c.title)" + (what.map { ", \($0)" } ?? "")
             accessibilityValue = c.open ? "Open" : nil
             accessibilityHint = (c.open ? "Shows the group's layers" : "Opens this layer, the one edited last in the group")
-                + ". Hold for its menu, or hold and drag to put the groups in another order"
+                + ". Hold the name for its menu, or hold and drag to put the groups in another order"
         }
     }
 
@@ -1334,16 +1349,24 @@ private final class GroupChipView: UIView, UIDropInteractionDelegate {
         onDropLayer?(id)
     }
 
+    /// The swatch, a little past it for the finger (the canvas's chip:
+    /// all of it), picks the color.
+    private func isOnColor(_ g: UIGestureRecognizer) -> Bool {
+        isCanvas || g.location(in: self).x < Self.swatchWidth + 4
+    }
+
     @objc private func tapped(_ g: UITapGestureRecognizer) {
-        // The swatch (a little past it, for the finger) picks the color.
-        if isCanvas || g.location(in: self).x < Self.swatchWidth + 4 {
+        if isOnColor(g) {
             onColor?()
         } else {
             onTap?()
         }
     }
 
-    @objc private func pressed(_ g: UILongPressGestureRecognizer) { onPress?(g) }
+    @objc private func pressed(_ g: UILongPressGestureRecognizer) {
+        if g.state == .began { holdsColor = isOnColor(g) }
+        if holdsColor { onHoldColor?(g) } else { onPress?(g) }
+    }
 }
 
 // MARK: - Color versions

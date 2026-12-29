@@ -238,6 +238,7 @@ final class CanvasViewController: UIViewController {
     /// The top bar's menu: Paste, Export, Clear.
     private var menuButton = UIButton()
     private var docsButton = UIButton()
+    private var backgroundButton = UIButton()
     // The top bar and sidebar: the canvas is fitted beside them, not under.
     private weak var topPanel: UIView?
     private weak var sidebarView: UIView?
@@ -292,6 +293,8 @@ final class CanvasViewController: UIViewController {
     private var autosaveTimer: Timer?
     /// The grid of projects the app opens to (over the canvas).
     private var browser: ProjectBrowserViewController?
+    /// The dimmed screen with a bright hole in it (see NightMode.swift).
+    private let nightMode = NightMode()
     /// Runs once the drawing being opened is on the canvas (Export from the grid).
     private var afterOpen: (() -> Void)?
     /// A document is being read from disk.
@@ -710,17 +713,19 @@ final class CanvasViewController: UIViewController {
         panel.clipsToBounds = true
         view.addSubview(panel)
 
-        // Back to the projects, and a menu of Paste, Export and Clear,
-        // joined in one piece.
+        // Back to the projects, the background pattern, and a menu of
+        // Paste, Export and Clear, joined in one piece.
         docsButton = makeSegment("chevron.backward", label: "Projects")
         docsButton.addTarget(self, action: #selector(documentsTapped), for: .touchUpInside)
+        backgroundButton = makeSegment("squareshape.split.3x3", label: "Background Pattern")
+        backgroundButton.addAction(UIAction { [weak self] _ in self?.showBackgroundPattern() }, for: .touchUpInside)
         menuButton = makeSegment("line.3.horizontal", label: "Menu")
         menuButton.showsMenuAsPrimaryAction = true
         // Built as it opens, so Paste shows whether there is an image.
         menuButton.menu = UIMenu(children: [
             UIDeferredMenuElement.uncached { [weak self] done in done(self?.menuItems() ?? []) },
         ])
-        let nav = UIStackView(arrangedSubviews: [docsButton, menuButton])
+        let nav = UIStackView(arrangedSubviews: [docsButton, backgroundButton, menuButton])
         nav.axis = .horizontal
         nav.spacing = 1
         // The hairlines between the pieces are the gutter showing through.
@@ -740,10 +745,13 @@ final class CanvasViewController: UIViewController {
         progressStack = progress
         progress.isHidden = true
         // The color groups, left to right across the bar: tap one for its
-        // layers, hold one for its menu or to drag it to another place.
+        // layers, hold its name for its menu or to drag it to another
+        // place; tap its swatch for the color picker, or hold it and slide
+        // down for a color at once.
         groupChips.isHidden = true
         groupChips.onTap = { [weak self] id, chip in self?.groupChipTapped(id, from: chip) }
         groupChips.onColor = { [weak self] id, swatch in self?.pickColor(of: id, from: swatch) }
+        groupChips.onHoldColor = { [weak self] id, swatch, press in self?.holdColor(of: id, swatch: swatch, press: press) }
         // A layer dragged out of a group's panel onto another group's chip
         // goes to the top of that group.
         groupChips.acceptsLayer = { [weak self] layer, group in
@@ -805,7 +813,7 @@ final class CanvasViewController: UIViewController {
             groupChips.heightAnchor.constraint(equalToConstant: GroupChipBar.height),
             snug,
         ])
-        editButtons = [dryButton, docsButton, menuButton, captureButton]
+        editButtons = [dryButton, docsButton, backgroundButton, menuButton, captureButton]
 
         let stack = UIStackView(arrangedSubviews: [topRow])
         stack.axis = .vertical
@@ -911,7 +919,8 @@ final class CanvasViewController: UIViewController {
 
     /// The menu: Paste Image, Import Brush (the sheet where Procreate
     /// brushes are tried and given a picture), Import Font, Export (Colors,
-    /// for the print shop, first) and Clear Layer (it can't be undone).
+    /// for the print shop, first), Clear Layer (it can't be undone) and
+    /// Night Mode.
     private func menuItems() -> [UIMenuElement] {
         let exportMenu = UIMenu(title: "Export", image: UIImage(systemName: "square.and.arrow.up"),
                                 children: ExportFormat.menu.map { item in
@@ -935,7 +944,8 @@ final class CanvasViewController: UIViewController {
         let importBrush = UIAction(title: "Import Brush…", image: UIImage(systemName: "paintbrush.pointed")) { [weak self] _ in
             self?.showImportBrushSheet()
         }
-        var items: [UIMenuElement] = [paste, importBrush, fonts, exportMenu, clear]
+        var items: [UIMenuElement] = [paste, importBrush, fonts, exportMenu, clear,
+                                      UIMenu(options: .displayInline, children: [nightModeItem()])]
         // Turned with two fingers: back square in one tap.
         if let r = renderer, r.viewTurn != 0 {
             items.insert(UIAction(title: "Straighten Page", image: UIImage(systemName: "rotate.left")) { [weak self] _ in
@@ -952,6 +962,20 @@ final class CanvasViewController: UIViewController {
             items.insert(UIMenu(options: .displayInline, children: [crop]), at: 0)
         }
         return items
+    }
+
+    /// Night Mode, checked while it is on.
+    private func nightModeItem() -> UIMenuElement {
+        let on = nightMode.isOn
+        return UIAction(title: "Night Mode", image: UIImage(systemName: on ? "moon.fill" : "moon"),
+                        state: on ? .on : .off) { [weak self] _ in
+            guard let self = self else { return }
+            self.nightMode.toggle(over: self.view) { [weak self] in
+                guard let self = self else { return [] }
+                let grounds: [UIView?] = [self.canvasView, self.browser?.view]
+                return grounds.compactMap { $0 }
+            }
+        }
     }
 
     /// One piece of the joined buttons at the top left: an icon.
@@ -5083,6 +5107,64 @@ final class CanvasViewController: UIViewController {
         present(picker, animated: true)
     }
 
+    /// The colors open under a swatch held in the top bar.
+    private var heldColors: HeldColorField?
+
+    /// A swatch in the top bar held (nil: the canvas's): its colors open
+    /// under it, and the group or canvas takes the one the finger slides
+    /// to, live, until it lifts.
+    private func holdColor(of group: UUID?, swatch: UIView, press: UILongPressGestureRecognizer) {
+        switch press.state {
+        case .began:
+            if let up = layersPanel, presentedViewController === up { up.dismiss(animated: false) }
+            else if presentedViewController != nil { return }
+            guard heldColors == nil, !opening, let s = currentStack else { return }
+            finishPlacing(apply: true)
+            let start: SIMD3<Float>
+            if let g = group {
+                guard let node = s.node(g) else { return }
+                start = LayerStack.color(of: node)
+            } else {
+                start = s.paper
+            }
+            heldColors = HeldColorField(from: swatch, color: ColorPresets.uiColor([start.x, start.y, start.z]))
+        case .changed:
+            guard let field = heldColors, field.move(to: press.location(in: nil)), let rgb = field.picked else { return }
+            setHeldColor(rgb, of: group, final: false)
+        default:
+            guard let field = heldColors else { return }
+            heldColors = nil
+            field.close()
+            guard let rgb = field.picked else { return }
+            setHeldColor(rgb, of: group, final: true)
+            Recents.saveColors(Recents.adding(rgb, to: Recents.loadColors()))
+        }
+    }
+
+    private func setHeldColor(_ rgb: [Float], of group: UUID?, final: Bool) {
+        if let g = group { layerAction(.setColor(g, rgb, final: final)) }
+        else { layerAction(.setCanvasColor(rgb)) }
+    }
+
+    /// The project's background pattern, under its button: a grid, dots or
+    /// isometric rules to draw by, on screen only.
+    private func showBackgroundPattern() {
+        guard presentedViewController == nil, !opening, let s = currentStack else { return }
+        let panel = BackgroundPatternViewController(s.background ?? BackgroundPattern())
+        panel.onChange = { [weak self] b in
+            guard let self = self, var s = self.currentStack else { return }
+            s.background = b.pattern == .none ? nil : b
+            self.library.writeStack(s)
+            self.renderer?.backgroundPattern = b
+        }
+        if let pop = panel.popoverPresentationController {
+            pop.sourceView = backgroundButton
+            pop.sourceRect = backgroundButton.bounds
+            pop.permittedArrowDirections = .up
+        }
+        present(panel, animated: true)
+    }
+
     // MARK: - Color undo
 
     /// A change of colors (a pick, an eyedropper pick, a version used):
@@ -5297,6 +5379,7 @@ final class CanvasViewController: UIViewController {
             r.showLayersAlone()
             r.inkColor = SIMD3<Float>(0, 0, 0)
             r.canvasColor = SIMD3<Float>(1, 1, 1)
+            r.backgroundPattern = BackgroundPattern()
             refreshToolArt()
             done?()
             return
@@ -5305,6 +5388,8 @@ final class CanvasViewController: UIViewController {
         if let p = colorPreview { s.applyColors(p) }
         r.inkColor = s.inkColor(of: doc.id)
         r.canvasColor = s.paper
+        r.printPixelsPerMM = s.resolution * canvasPerProjectPixel / 25.4
+        r.backgroundPattern = s.background ?? BackgroundPattern()
         refreshToolArt()
         // Bottom first: every layer, its group (in printOrder), whether
         // the group shows, and its opacity in the group.
@@ -5515,6 +5600,7 @@ final class CanvasViewController: UIViewController {
             s.modified = Date()
             library.writeStack(s)
             r.canvasColor = s.paper
+            refreshLayersButton()
             recolorTimer?.invalidate()
             recolorTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
                 self?.saveScrapThumbnail()

@@ -553,6 +553,41 @@ SPL_INLINE float paperPattern(int pattern, float spacing, float2 p, float mm)
     return saturate(line * (0.80f + 0.25f * gl)) * 0.85f;
 }
 
+// Allscreen's background pattern (CarnetUniforms.background): the paper's
+// grid, dots or isometric rules as a drawing aid, 0..1 at canvas pixel p.
+// Clean, with no paper under it to break it up, and counted from the
+// canvas's top left corner, as the rulers are.
+SPL_INLINE float backgroundPattern(float4 b, float2 p)
+{
+    int pattern = int(b.x);
+    float pitch = max(b.y, 1.0f), halfWidth = b.z;
+    if (pattern == CARNET_PATTERN_NONE) return 0.0f;
+    if (pattern == CARNET_PATTERN_DOT) {
+        float2 d = (fract(p / pitch + f2(0.5f, 0.5f)) - float2(0.5f)) * pitch;
+        // As much larger than a rule is wide as on dot paper.
+        float r = 2.8f * halfWidth;
+        return 0.9f * saturate(b.w) * (1.0f - smoothstep(r - 0.6f, r + 0.6f, length(d)));
+    }
+    float line = paperRule(p.x + 0.5f * pitch, pitch, halfWidth);
+    if (pattern == CARNET_PATTERN_GRID) {
+        line = max(line, paperRule(p.y + 0.5f * pitch, pitch, halfWidth));
+    } else {
+        // The other two at 30 degrees either way, through the same crossings.
+        float across = 0.5f * (p.x + pitch), down = 0.8660254f * p.y;
+        line = max(line, max(paperRule(across + down, pitch, halfWidth), paperRule(across - down, pitch, halfWidth)));
+    }
+    return 0.85f * saturate(b.w) * line;
+}
+
+// Its color on a canvas of color c (both sRGB): the paper's pale blue
+// rules and grey dots printed on it, or on a dark canvas laid lighter.
+SPL_INLINE float3 backgroundRuleColor(float4 b, float3 c)
+{
+    float3 rule = int(b.x) == CARNET_PATTERN_DOT ? f3(0.62f, 0.65f, 0.70f) : f3(0.56f, 0.74f, 0.88f);
+    if (dot(c, f3(0.2126f, 0.7152f, 0.0722f)) > 0.35f) return c * rule;
+    return lerp(c, rule, 0.5f);
+}
+
 // A paper set in the canvas settings: the bristol's grain giving way to
 // the cold-press sheet's as its texture rises, with its pattern printed.
 SPL_INLINE PaperSample paperCustom(int kind, float2 p, float mm)

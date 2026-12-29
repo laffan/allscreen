@@ -18,22 +18,23 @@ The app opens to a grid of projects, newest first, with no title over it. Each t
 * US print-shop presets: Half Letter, Letter, Legal, Tabloid, 12 × 18, 18 × 24 and 24 × 36. Each comes in portrait or landscape.
 * 300 dpi, unless **Change DPI** sets another resolution. The sheet shows the pixel size, and warns when a size is too large for the iPad.
 
-A project is a layered drawing that maps onto a Photoshop file (see [Photoshop files](#photoshop-files)). Carnet's notebooks, scraps, desk and scratch paper are gone. So are its paper, canvas and color options: the canvas lies on dark grey.
+A project is a layered drawing that maps onto a Photoshop file (see [Photoshop files](#photoshop-files)). Carnet's notebooks, scraps, desk and scratch paper are gone. So are its paper, canvas and color options, but for the patterns of its paper (see [Background pattern](#background-pattern)): the canvas lies on dark grey.
 
 ## Color groups
 
-The color groups run left to right along the top bar, after the Projects and menu buttons, the top of the list first. After them comes the **Canvas** chip, then a **+** that makes a new group (dimmed once there are five). Each group's chip has its color as a swatch filling its left end, then a layer's name: the open layer in the open layer's group (that group's chip is lighter, with a white outline), otherwise the layer edited last in that group (its drawing's last change; of layers changed within a second of each other the higher one, so a group nothing has been drawn in since it was made or imported gives its top layer), or the layer last open in it, or its top layer. Beside the name, a small symbol shows the layer's kind: **T** (textformat) for a text layer, a photo for an image layer, a grid for a pattern layer, two squares for a clipping layer (a mask) and an arrow for a layer clipped to one; a plain drawing layer has none. The group chips share the bar's width, up to 195 points each.
+The color groups run left to right along the top bar, after the Projects, Background Pattern and menu buttons, the top of the list first. After them comes the **Canvas** chip, then a **+** that makes a new group (dimmed once there are five). Each group's chip has its color as a swatch filling its left end, then a layer's name: the open layer in the open layer's group (that group's chip is lighter, with a white outline), otherwise the layer edited last in that group (its drawing's last change; of layers changed within a second of each other the higher one, so a group nothing has been drawn in since it was made or imported gives its top layer), or the layer last open in it, or its top layer. Beside the name, a small symbol shows the layer's kind: **T** (textformat) for a text layer, a photo for an image layer, a grid for a pattern layer, two squares for a clipping layer (a mask) and an arrow for a layer clipped to one; a plain drawing layer has none. The group chips share the bar's width, up to 195 points each.
 
 * **Tap the swatch** to open the color picker for that group, under it. On the Canvas chip, a tap anywhere opens the picker for the canvas color, the paper the print is shown on (it goes into exports).
+* **Hold the swatch** (or anywhere on the Canvas chip) for a third of a second and it grows into a field of colors over the page, hue from left to right and lightness from top to bottom, as Carnet's color strip does when it is held. Slide down into it without lifting and the group or the canvas follows the finger, a ring marking the color; lift to keep it. The color doesn't change until the finger is in the field, and lifting before then leaves it as it was. The field is at the color's own saturation, or full saturation for a black, white or grey, so a muted color stays muted; the picker sets saturation (`HeldColorField` in `ColorWheel.swift`).
 * **Tap the name** of a group that isn't the open layer's to open the layer its chip names, the one edited last in that group (a panel that is up closes). **Tap the name of the open layer's group** to open its panel under it, its layers, and tap it again to close the panel. A group with no layers opens its panel.
-* **Hold** a group for about half a second for its menu, which opens under it and stays when the finger lifts (a secondary click opens it too):
+* **Hold the name** of a group for its menu, which opens under it and stays when the finger lifts (a secondary click opens it too):
   * **Duplicate** makes a copy of the group and all its layers, in the same color, just to its left (above it in print). The open layer stays open. A project with five groups can't take another, and says so. A guide held over the open layer is released first when that layer is in the group, so the copy has its marks.
   * **Delete** deletes the group and its layers, after asking. It can't be undone.
-* **Hold** a group and drag it left or right to reorder the groups; its menu closes, or never opens if the drag starts at once, and the others move aside to show where it will go. The Canvas chip stays put. With VoiceOver, each group chip has **Change Color**, **Move Left**, **Move Right**, **Duplicate** and **Delete** actions.
+* **Hold the name** of a group and drag it left or right to reorder the groups; its menu closes, or never opens if the drag starts at once, and the others move aside to show where it will go. The Canvas chip stays put. With VoiceOver, each group chip has **Change Color**, **Move Left**, **Move Right**, **Duplicate** and **Delete** actions.
 * The color picker has a big color wheel, recent colors, and the palettes under the wheel. At the top, a swatch split in two shows the original color and the new one side by side. It scrolls only when the drag starts on its grey background: a touch on the wheel, a swatch or the compared colors is theirs alone.
 * The **eyedropper**, at the picker's top right, leaves the picker open. Touch the canvas and drag: a loupe shows the color under the finger and a magnifier the pixels round it. Lifting the finger puts that color (from the canvas as shown) into the picker, as if it had been picked there, so the group or the canvas takes it. **Cancel** in the note at the top gives up, and so does closing the picker.
 
-Each color pick can be undone and redone (two-finger and three-finger tap, or Command-Z and Command-Shift-Z), in step with the strokes: Undo takes back the latest of the two. A drag on the wheel, a swatch tapped and an eyedropper pick are each one step (picks for the same group, or the canvas, less than 0.6 s apart join into one). Using a color version is one step too. Color steps are kept while the project stays open.
+Each color pick can be undone and redone (two-finger and three-finger tap, or Command-Z and Command-Shift-Z), in step with the strokes: Undo takes back the latest of the two. A drag on the wheel or in a held swatch's field, a swatch tapped and an eyedropper pick are each one step (picks for the same group, or the canvas, less than 0.6 s apart join into one). Using a color version is one step too. Color steps are kept while the project stays open.
 
 The panel shows the one group it was opened from:
 
@@ -53,6 +54,14 @@ At the right of the top bar are two joined buttons. **+**, at the far right, kee
 Versions are saved with the project. Showing a version on hover changes nothing in the project.
 
 On the canvas, the open layer draws live in its group's color. The other layers lie under and over it in their own groups' colors. The canvas shows marks as print ink: their coverage, with no light, relief or texture on top.
+
+### Background pattern
+
+The button between Projects and the menu opens the background pattern, the **Pattern** tab of Carnet's canvas settings: **None**, **Grid**, **Dot** or **Isometric**, with sliders for **Spacing** (half to twice the usual size, a quarter inch between a grid's rules and 5 mm between dots or isometric rules, at the size the page prints) and **Opacity**. The pattern lies on the canvas color, under every layer: pale blue rules or grey dots, laid lighter on a dark canvas. It is there to draw by, so it shows only on screen, never in an export, a film or a project's thumbnail. Each project keeps its own (`BackgroundPatternPanel.swift`; `backgroundPattern()` in `CarnetCore.h`). It has nothing to do with [pattern layers](#pattern-layers), which print.
+
+### Night Mode
+
+**Night Mode**, at the foot of the menu (☰), dims the whole screen but for one hole, which keeps its normal brightness; choose it again to turn it off. Drag the bar under the hole to move it and the arc at its lower right corner to size it. Every other touch, in the hole or the dimmed part, goes to the app as usual, and where a handle lies over a button or a panel, that takes the touch. The hole comes back where it was left; Night Mode itself is off at each launch. How dark it is: `darkness` in `NightMode.swift`.
 
 ## Tools
 
@@ -193,7 +202,7 @@ Limits on Photoshop round trips:
 ## Files
 
 Projects are kept in Application Support/Drawings:
-* Each project has a `<id>.layers` file (JSON): its groups and layers, anything unassigned from a Photoshop file, canvas color, resolution and units.
+* Each project has a `<id>.layers` file (JSON): its groups and layers, anything unassigned from a Photoshop file, canvas color, background pattern, resolution and units.
 * Each layer is a drawing:
   * `<id>.carnet`: the recorded strokes (the engine's format; from version 16, a pattern layer's tile and repeat too; version 17 is written only when a placement is flipped, as a negative scale);
   * `.json`: name and size;
