@@ -11,6 +11,7 @@
 #   make tips      your own brushes drawn by the iPad's renderer, on a Mac
 #   make pencil    a test sheet of the pencil's grades (build/out)
 #   make stamp     a test sheet of rubber stamp prints (build/out)
+#   make guides    the guides' curve and its stems, and the ruler's middle
 #   make run       build everything, render all scenarios on all surfaces
 #                  into build/out/*.png
 #
@@ -25,7 +26,7 @@ BUILD    := build
 SCENARIOS := ink wash pencil oil mixed interact blend
 SURFACES  := 0 1 2
 
-.PHONY: all check test run clean psd brush library tips pencil stamp projectfiles
+.PHONY: all check test run clean psd brush library tips pencil stamp projectfiles guides
 
 all: $(BUILD)/run $(BUILD)/strokegen
 
@@ -160,7 +161,15 @@ $(BUILD)/projectfiles: ../Floodfill/App/ProjectFiles.swift projectfiles/main.swi
 projectfiles: $(BUILD)/projectfiles
 	$(BUILD)/projectfiles
 
-test: $(BUILD)/media_test $(BUILD)/erase_test $(BUILD)/tip_test $(BUILD)/place_test $(BUILD)/stroke_test $(BUILD)/style_test psd brush
+# The guides' geometry (App/GuideGeometry.swift, plain Swift).
+$(BUILD)/guide_test: ../Floodfill/App/GuideGeometry.swift guide_test/main.swift | $(BUILD)
+	$(SWIFTC) -O ../Floodfill/App/GuideGeometry.swift guide_test/main.swift -o $@
+
+guides: $(BUILD)/guide_test
+	$(BUILD)/guide_test
+
+test: $(BUILD)/guide_test $(BUILD)/media_test $(BUILD)/erase_test $(BUILD)/tip_test $(BUILD)/place_test $(BUILD)/stroke_test $(BUILD)/style_test psd brush
+	$(BUILD)/guide_test
 	$(BUILD)/style_test
 	$(BUILD)/stroke_test
 	OMP_NUM_THREADS=1 $(BUILD)/media_test

@@ -77,6 +77,9 @@ final class CanvasView: MTKView {
     /// True while the Pencil is down on the canvas (a move-tool touch that
     /// has not moved yet does not count; see Renderer.isMoving).
     var isDrawing: Bool { activeTouch != nil && moveStart == nil }
+    /// The Pencil itself is down on the canvas, whatever it is doing there
+    /// (`isDrawing` counts a finger that draws, cuts or drags).
+    var pencilDown: Bool { activeTouch?.type == .pencil }
     /// The move tool's touch is dragging a picture or text layer, or a
     /// color group (it draws nothing: the layer floats and follows it).
     var isDraggingLayer: Bool { activeTouch != nil && layerDragging }

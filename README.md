@@ -97,7 +97,7 @@ The sidebar holds the brush tools and the selection, stamp and text tools. From 
 | Imported brushes | Brushes made for Procreate, brought in through **Import Brush…** in the menu; each is a tool of its own, in a section under the presets. See below. |
 | **Oil** | Paint from a flat brush, printed flat: one even ink with no highlights or shadows, however thick the paint lies. A loaded brush covers the whole width of its stroke; a dry one breaks into its bristles' streaks. Its ends are square and ragged with its bristles, and lifted on the move it frays into streaks. |
 | **Cut** | Select marks to float them. Cut's tray (under the scissors, as the ruler's is) has **Shape**: **Lasso** (draw round them, the default), **Rectangle** (shown as **Rect** on the button) and **Ellipse** (drag from corner to corner), or **Polygon** (tap corner after corner; tap the first corner, which is ringed, or tap the last one again to close it; the corners stay on the page if it is slid or zoomed between taps). The tray's **Invert** inverts a floating selection, or with none selects the whole layer. While a selection, picture or text floats, everything outside it is shaded 30% so it stands out. Then move, turn, scale, repeat, tear, copy, remove, or **Fill** the outline with ink (the bucket). **Flip Horizontal** and **Flip Vertical** flip the selection as it is seen, about its frame's middle (a pasted image or a guide being moved flips too). **Invert Selection** puts the selection down where it is and selects the rest of the layer instead; inverting again gives the shape back. The layers button (**To New Layer**) has **Copy to New Layer** and **Cut to New Layer**: the marks as they float (torn and recolored, without their repeats) go onto a new layer just above this one, where they lie, as a placed picture, and that layer opens; Cut also takes them off this layer (Undo there brings them back). An outline round nothing stays up as an empty selection: only Fill and Cancel can be used on it, and the other tools are dimmed until it is filled. After Fill the selection stays up, holding the fill (and anything under it), ready to move, copy and the rest; tap outside it to put it down. Color tools such as Tint are gone. |
-| **Ruler** | Carnet's guides: ruler, circle, square and curve. |
+| **Ruler** | Carnet's guides: ruler, circle, square and curve. See [below](#the-ruler-and-its-shapes). |
 | **Stamp** | Carnet's stamps, printed clean: the stamp's shape laid flat at full ink, without the paper's grain, the pad's clouds or grit. Drag it to move it; drag a corner, or pinch with the first finger on it, to scale it (always evenly, so a stamp is never stretched), from about a quarter of an inch to 16 inches, its size in the project's units beside it; the knob, or two fingers, turns it. The size is kept between sessions and for every stamp, and holds for a moment at the standard 2.67 inches. **Random** in its settings turns every print a different way: the knob goes away, two fingers no longer turn the stamp, and the stamp over the page already shows the turn the next print will have. **Tap** prints with a single tap: a finger or the Pencil tapped anywhere on the page moves the stamp there, its middle under the tap, and prints it at once (on a guide's line too). Dragging, sizing and turning the stamp are as before, and a finger dragged off it still slides the page. The two toggles work together. Without Tap, a tap on the stamp prints it where it is. The Pencil down elsewhere on the page brings the stamp there; off the page, or while a color picker is open, it doesn't. |
 | **Text** | Tap to set text. Tap text to select it: its frame shows, with handles to move, scale or turn it. Double-tap selected text, or use Edit Text, to type in it; a tap outside the text while typing ends typing and goes back to the frame. Put down with Done or a tap off the frame; with another tool, a tap on the canvas brings the frame back. See below. |
 
@@ -135,6 +135,20 @@ Above the tools are five buttons, in a dark tray of their own that comes out of 
 On the canvas, a two-finger tap undoes and a three-finger tap redoes.
 
 A stroke may start off the page. It is drawn as if the page went on past its edge, so where it crosses onto the page it has the width, pressure and ink it would have there. Only the part on the page leaves marks. A stroke that never comes within 48 points of the page is dropped. A tap on a text or image layer, or with the text tool, still has to land on the page.
+
+### The ruler and its shapes
+
+The **Ruler** tool lays a shape over the canvas that strokes are drawn against (`Guides.swift`; the curve's geometry is in `GuideGeometry.swift`). It is not the **Guides** button, which shows the rulers along the page.
+
+* **Ruler:** one finger on it moves it, with its markings. Three fingers, anywhere on the canvas, slide its markings along it.
+* **Circle and square:** one finger on the edge sizes them.
+* **Curve:** one finger on a point moves it. Tap the curve to add a point, and double tap a point to take it away.
+  * **Hold** a point to pick it. Its two rotation controls grow out of it, in line with each other: drag either to turn the curve there and set how far it swings. An end point has one.
+  * **Hold** a rotation control to free it, so that it moves without the other and the curve can turn a corner. A small reset button shows at the foot of its stem while it is free: tap it to bring the control back in line.
+  * Tap anywhere off the point to let go of it. The controls go back in, and the curve keeps its shape.
+* **Any of them:** two fingers move and turn it (it holds at each 45°).
+
+No finger moves a guide while the Pencil is drawing. The guide isn't saved.
 
 ### Reference images
 
@@ -271,6 +285,7 @@ These run on Linux or macOS from `harness/`:
 * `make check` mock-compiles `Kernels.metal` and checks the Metal names.
 * `make test` runs the engine's stroke, style, media, erase and placement tests and the PSD codec tests.
 * `./build/strokegen pattern <grid|brick|half|mirror|radial> out.dabs` draws strokes across a pattern tile's edges, inside it and on a far copy, and prints the `CARNET_PATTERN=…` setting to render them with: `CARNET_PATTERN=… CARNET_PRINT=1 ./build/run out.dabs 0 out`. The Swift that draws strokes into the tile (`Engine/PatternRepeat.swift`) and the shader code that shows it (`patternSource` in `CarnetCore.h`) are the app's own.
+* `make guides` runs the tests of the guides' geometry: the curve, its stems and the corners they make, and how the ruler stays on the screen. `make test` runs it too.
 * `make brush`, `make library` and (on a Mac) `make tips` check and draw imported brushes; see `docs/imported-brushes.md`. Keep Procreate's images out of the repository.
 * `make projectfiles` runs the tests for color groups, coverage, levels and threshold, composites, the PSD import plan (hex-named groups too), print sizes and the flood fill (FloodFill, kept for a fill of a closed shape though no tool uses it now).
 

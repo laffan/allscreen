@@ -67,6 +67,7 @@ struct ActiveSet: Codable, Equatable {
 final class ActiveTrayView: UIView {
     static let width: CGFloat = 64
     static let gripHeight: CGFloat = 20
+    private static let emptyHeight: CGFloat = 38
     static let chipSide: CGFloat = 28
     private static let corner: CGFloat = 14
 
@@ -81,7 +82,8 @@ final class ActiveTrayView: UIView {
     private let box = UIView()
     private let bar = UIView()
     private let line = UIView()
-    private let hint = UIStackView()
+    /// The room in it while it is empty.
+    private let hint = UIView()
     private let outline = CAShapeLayer()
     private var isEmpty = true
     private var lifted = false
@@ -118,14 +120,6 @@ final class ActiveTrayView: UIView {
         colorList.stack.spacing = 10
         line.backgroundColor = UIColor(white: 1, alpha: 0.14)
 
-        let arrow = UIImageView(image: UIImage(systemName: "tray.and.arrow.down",
-                                               withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)))
-        arrow.tintColor = UIColor(white: 0.55, alpha: 1)
-        hint.addArrangedSubview(arrow)
-        hint.axis = .vertical
-        hint.alignment = .center
-        hint.isLayoutMarginsRelativeArrangement = true
-        hint.layoutMargins = UIEdgeInsets(top: 12, left: 0, bottom: 4, right: 0)
         hint.isAccessibilityElement = true
         hint.accessibilityLabel = "Active brushes, empty"
         hint.accessibilityHint = "Pull a brush to the right out of the sidebar, or a color down, to keep it here"
@@ -141,8 +135,10 @@ final class ActiveTrayView: UIView {
         // (Short of required, so the stack can close them up when hidden.)
         let gripTall = grip.heightAnchor.constraint(equalToConstant: Self.gripHeight)
         let lineTall = line.heightAnchor.constraint(equalToConstant: 1)
+        let hintTall = hint.heightAnchor.constraint(equalToConstant: Self.emptyHeight)
         gripTall.priority = UILayoutPriority(999)
         lineTall.priority = UILayoutPriority(999)
+        hintTall.priority = UILayoutPriority(999)
         addSubview(box)
         box.addSubview(content)
         NSLayoutConstraint.activate([
@@ -162,6 +158,7 @@ final class ActiveTrayView: UIView {
             bar.centerXAnchor.constraint(equalTo: grip.centerXAnchor),
             bar.centerYAnchor.constraint(equalTo: grip.centerYAnchor),
             lineTall,
+            hintTall,
         ])
         showParts(brushes: false, colors: false)
     }
@@ -273,21 +270,12 @@ final class ActiveDock: UIControl {
     var look = Look.taken { didSet { if look != oldValue { show() } } }
 
     private let outline = CAShapeLayer()
-    private let icon = UIImageView(image: UIImage(systemName: "tray.and.arrow.down",
-                                                  withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)))
 
     init() {
         super.init(frame: .zero)
         outline.lineWidth = 1.5
         outline.lineDashPattern = [5, 4]
         layer.addSublayer(outline)
-        icon.isUserInteractionEnabled = false
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(icon)
-        NSLayoutConstraint.activate([
-            icon.centerXAnchor.constraint(equalTo: centerXAnchor),
-            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
         accessibilityLabel = "Dock active brushes"
         accessibilityHint = "Puts the tray of active brushes back in the sidebar"
         accessibilityTraits = .button
@@ -303,8 +291,6 @@ final class ActiveDock: UIControl {
         let color = look == .open ? UIColor.systemBlue : UIColor(white: 0.5, alpha: 0.8)
         outline.strokeColor = color.cgColor
         outline.fillColor = look == .open ? UIColor.systemBlue.withAlphaComponent(0.14).cgColor : nil
-        icon.tintColor = color
-        icon.isHidden = look == .taken
     }
 
     override func layoutSubviews() {

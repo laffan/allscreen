@@ -561,12 +561,15 @@ final class CanvasViewController: UIViewController {
             self?.updateToolPalette()
         }
         cv.strokeSnap = { [weak self] p in self?.rulerOverlay.snap(startingAt: p) }
+        rulerOverlay.pencilDown = { [weak self] in self?.canvasView?.pencilDown ?? false }
         // Two fingers on the stamp turn the stamp, not the guide.
         // (Nor do fingers on a reference image.)
         rulerOverlay.yieldsTouch = { [weak self] t in
             guard let self = self else { return false }
             return self.stampOverlay.claims(t) || self.referenceOverlay.claims(t)
         }
+        // One thing in hand at a time.
+        rulerOverlay.onPointPicked = { [weak self] in self?.referenceOverlay.pick(nil) }
         stampOverlay.frame = cv.bounds
         stampOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         stampOverlay.onPrint = { [weak self] p, angle in self?.printStamp(at: p, angle: angle) }
@@ -575,10 +578,11 @@ final class CanvasViewController: UIViewController {
         stampOverlay.comesToPencil = { [weak self] p in self?.stampComes(to: p) ?? false }
         // In tap mode a tap on a page guide's line prints (guides are only
         // dragged), one on the rulers or the straight edge doesn't. With a
-        // reference image picked, a finger's tap lets go of that first.
+        // reference image or a curve's point picked, a finger's tap lets go
+        // of that first.
         stampOverlay.leavesTap = { [weak self] p in
             guard let self = self else { return true }
-            return self.referenceOverlay.selected != nil || self.pageRulers.isOnRulers(p)
+            return self.referenceOverlay.selected != nil || self.rulerOverlay.hasPickedPoint || self.pageRulers.isOnRulers(p)
                 || (self.rulerOverlay.isShown && self.rulerOverlay.isOnGuide(p))
         }
         // Under the piece's frame, which takes every touch while it is up.
@@ -641,6 +645,7 @@ final class CanvasViewController: UIViewController {
             guard let self = self, let cv = self.canvasView else { return false }
             let p = t.location(in: cv)
             return self.pageRulers.claims(p) || (self.rulerOverlay.isShown && self.rulerOverlay.isOnGuide(p))
+                || self.rulerOverlay.hasPickedPoint
                 || (self.stampMode && (self.stampOverlay.claims(t) || self.stampOverlay.tapsPage(t)))
         }
         referenceOverlay.install(on: cv)
@@ -1130,7 +1135,7 @@ final class CanvasViewController: UIViewController {
         cutButton = cutB
         sidebarButtons["cut"] = cutB
         let rulerB = makeArtButton(label: "Ruler")
-        rulerB.accessibilityHint = "Shows or hides the guide (a ruler, circle, square or curve): two fingers move and turn it"
+        rulerB.accessibilityHint = "Shows or hides the guide (a ruler, circle, square or curve): one finger moves the ruler or shapes the others, two move and turn it"
         rulerB.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
             self.rulerOverlay.setShown(!self.rulerOverlay.isShown)
