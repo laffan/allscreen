@@ -79,7 +79,7 @@ final class ReferenceOverlay: UIView, UIGestureRecognizerDelegate {
         didSet {
             guard isShown != oldValue else { return }
             isHidden = !isShown
-            if !isShown { select(nil) }
+            if !isShown { pick(nil) }
             for g in gestures { g.isEnabled = isShown && allowsTouches }
             refresh()
         }
@@ -88,7 +88,7 @@ final class ReferenceOverlay: UIView, UIGestureRecognizerDelegate {
     var allowsTouches = true {
         didSet {
             guard allowsTouches != oldValue else { return }
-            if !allowsTouches { select(nil) }
+            if !allowsTouches { pick(nil) }
             for g in gestures { g.isEnabled = isShown && allowsTouches }
         }
     }
@@ -223,8 +223,8 @@ final class ReferenceOverlay: UIView, UIGestureRecognizerDelegate {
                 v.accessibilityLabel = "Reference image"
                 let id = r.id
                 v.accessibilityCustomActions = [
-                    UIAccessibilityCustomAction(name: "Select") { [weak self] _ in self?.select(id); return true },
-                    UIAccessibilityCustomAction(name: "Delete") { [weak self] _ in self?.delete(id); return true },
+                    UIAccessibilityCustomAction(name: "Select") { [weak self] _ in self?.pick(id); return true },
+                    UIAccessibilityCustomAction(name: "Delete") { [weak self] _ in self?.remove(id); return true },
                 ]
                 views[r.id] = v
                 load?(r.id) { [weak v] image in
@@ -239,7 +239,7 @@ final class ReferenceOverlay: UIView, UIGestureRecognizerDelegate {
         refresh()
     }
 
-    func select(_ id: UUID?) {
+    func pick(_ id: UUID?) {
         selected = id.flatMap { id in images.contains { $0.id == id } ? id : nil }
         hold = nil
         twisted = nil
@@ -248,12 +248,12 @@ final class ReferenceOverlay: UIView, UIGestureRecognizerDelegate {
         refresh()
     }
 
-    func delete(_ id: UUID) {
+    func remove(_ id: UUID) {
         let was = images
         guard let i = images.firstIndex(where: { $0.id == id }) else { return }
         var now = images
         now.remove(at: i)
-        select(nil)
+        pick(nil)
         set(now)
         onChange?(was, now)
     }
@@ -414,11 +414,11 @@ final class ReferenceOverlay: UIView, UIGestureRecognizerDelegate {
 
     @objc private func tapped(_ g: UITapGestureRecognizer) {
         let p = g.location(in: self)
-        if let id = selected, isOnTrash(p) { delete(id); return }
+        if let id = selected, isOnTrash(p) { remove(id); return }
         if isOnKnob(p) || isOnCorner(p) { return }
         // The topmost there; the one picked already is let go of.
         let hit = images.last { isOn($0, p) }?.id
-        select(hit == selected ? nil : hit)
+        pick(hit == selected ? nil : hit)
     }
 
     private func change(_ edit: (inout ReferenceImage) -> Void) {

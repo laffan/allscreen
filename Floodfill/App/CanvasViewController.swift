@@ -3918,7 +3918,7 @@ final class CanvasViewController: UIViewController {
     @objc private func cancelKey() { finishPlacing(apply: false) }
     @objc private func removeKey() { removePiece() }
     @objc private func removeReferenceKey() {
-        if let id = referenceOverlay.selected { referenceOverlay.delete(id) }
+        if let id = referenceOverlay.selected { referenceOverlay.remove(id) }
     }
     @objc private func copyKey() { copyPiece() }
     @objc private func cutKey() { cutPiece() }
@@ -4368,7 +4368,7 @@ final class CanvasViewController: UIViewController {
                     after.append(r)
                 }
                 self.changeReferences(from: before, to: after)
-                self.referenceOverlay.select(after.last?.id)
+                self.referenceOverlay.pick(after.last?.id)
             }
         }
     }
