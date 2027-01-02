@@ -5084,7 +5084,7 @@ final class CanvasViewController: UIViewController {
         }
         let picker = GroupColorViewController(color: UIColor(red: CGFloat(start.x), green: CGFloat(start.y),
                                                              blue: CGFloat(start.z), alpha: 1),
-                                              title: group == nil ? "Canvas" : "Group Color")
+                                              title: group == nil ? "Paper" : "Group Color")
         picker.onChange = { [weak self] rgb in
             if let g = group { self?.layerAction(.setColor(g, rgb, final: false)) }
             else { self?.layerAction(.setCanvasColor(rgb)) }

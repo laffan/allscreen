@@ -136,9 +136,9 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
         // with the groups' dots.
         let rule = PanelStyle.rule()
         let canvasLabel = UILabel()
-        canvasLabel.text = "Canvas"
+        canvasLabel.text = "Paper"
         canvasLabel.font = .systemFont(ofSize: 15, weight: .medium)
-        canvasDot.accessibilityLabel = "Canvas color"
+        canvasDot.accessibilityLabel = "Paper color"
         canvasDot.addAction(UIAction { [weak self] _ in self?.pickCanvasColor() }, for: .touchUpInside)
         let canvasRow = UIStackView(arrangedSubviews: [canvasLabel, UIView(), canvasDot])
         canvasRow.alignment = .center
@@ -497,7 +497,7 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
     private func pickCanvasColor() {
         let c = stack()?.paper ?? SIMD3<Float>(1, 1, 1)
         let picker = GroupColorViewController(color: UIColor(red: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z),
-                                                             alpha: 1), title: "Canvas")
+                                                             alpha: 1), title: "Paper")
         picker.onChange = { [weak self] rgb in
             self?.onAction?(.setCanvasColor(rgb))
             self?.canvasDot.color = SIMD3<Float>(rgb[0], rgb[1], rgb[2])
@@ -950,7 +950,7 @@ final class GroupChipBar: UIView, UIEditMenuInteractionDelegate {
         add.accessibilityHint = canAdd ? nil : "A project has at most \(ColorGroups.limit) color groups"
         // Not while one is being dragged: shown once it is let go.
         guard drag == nil else { pending = (new, canvas); return }
-        canvasChip.show(GroupChipBar.Chip(id: UUID(), color: canvas, title: "Canvas", open: false))
+        canvasChip.show(GroupChipBar.Chip(id: UUID(), color: canvas, title: "Paper", open: false))
         guard new != chips else { return }
         chips = new
         while views.count < chips.count {
@@ -1156,7 +1156,7 @@ final class GroupChipBar: UIView, UIEditMenuInteractionDelegate {
 }
 
 /// One chip in the top bar: a swatch of its color filling its left end,
-/// and its layer's name (or "Canvas"); the open layer's group lighter and
+/// and its layer's name (or "Paper"); the open layer's group lighter and
 /// outlined.
 private final class GroupChipView: UIView, UIDropInteractionDelegate {
     var groupID: UUID?
@@ -1249,7 +1249,7 @@ private final class GroupChipView: UIView, UIDropInteractionDelegate {
         isAccessibilityElement = true
         accessibilityTraits = .button
         if canvas {
-            accessibilityLabel = "Canvas color"
+            accessibilityLabel = "Paper color"
             accessibilityHint = "Opens the color picker"
         } else {
             accessibilityHint = "Shows the group's layers. Hold the name for its menu, or hold and drag to put the groups in another order"
