@@ -2348,13 +2348,89 @@ SPL_INLINE SolventOut solventLift(float w, float4 base, float4 oil, float dryH)
     return o;
 }
 
+// ---------------------------------------------------------------------------
+// Floodfill's print look (CARNET_COMPOSITE_PRINT): how much of the paper
+// the marks cover, as flat ink: no light, relief, gloss, damp or dry
+// shift. Every medium is drawn in black and printed as one color (the
+// layer's color group), so coverage is all a layer keeps. Ink is
+// opaque: past a thin wash it covers fully, so its pools, runs and
+// feathered edges keep their shapes without the greys between; paint
+// does too, whatever its thickness; pencil covers as its graphite does.
+// ---------------------------------------------------------------------------
+SPL_CONSTANT float PRINT_INK_LO = 0.04f;   // ink darkness (sRGB, on white) that starts to print
+SPL_CONSTANT float PRINT_INK_HI = 0.28f;   // and that prints solid
+
+SPL_CONSTANT float PRINT_PAINT_LO = 0.15f; // wet paint's cover (oilCoverage) that starts to print
+SPL_CONSTANT float PRINT_PAINT_HI = 0.75f; // and that prints solid
+
+// Wet paint as it prints: flat, covering whole past a thin smear, so how
+// thickly it lies never shows as light and dark along a stroke.
+SPL_INLINE float printPaint(float volume)
+{
+    return smoothstep(PRINT_PAINT_LO, PRINT_PAINT_HI, oilCoverage(volume));
+}
+
+// How dark a color (linear) reads on white, in sRGB: its darkest channel.
+SPL_INLINE float printDarkness(float3 linear)
+{
+    float3 s = linearToSrgb(clamp(linear, float3(0.0f), float3(1.0f)));
+    return 1.0f - min(s.x, min(s.y, s.z));
+}
+
+// Ink (optical densities, dry and suspended together) as it prints.
+SPL_INLINE float printInk(float3 density)
+{
+    return smoothstep(PRINT_INK_LO, PRINT_INK_HI, printDarkness(exp(-max(density, float3(0.0f)))));
+}
+
+// base: the base layer's rgb; oil: wet paint (rgb = color, a = volume);
+// ink: stain and suspended ink together; graphite: surf.x.
+SPL_INLINE float printCoverageOf(float3 base, float4 oil, float3 ink, float graphite)
+{
+    // What is baked into the base (paint dried under fresh paint, a
+    // pasted picture), as it reads on white; then wet paint over it, ink
+    // over that, and pencil on top.
+    float d = printDarkness(base);
+    d = mix(d, printDarkness(oil.xyz), printPaint(oil.w));
+    d = 1.0f - (1.0f - d) * (1.0f - printInk(ink));
+    return saturate(mix(d, 1.0f, graphiteCoverage(graphite)));
+}
+
+// A mark folded into another layer keeps the cover it prints with. Ink
+// and pencil print solid well before they are black, and wet paint before
+// it hides what is under it, so a color mixed as Carnet mixes it prints
+// paler than the marks did: a pale line along a paint stroke's edges over
+// dark ink, where the brush touched and laid next to nothing. `c` (rgb,
+// and in a the share of the paper still showing) made to print as `d`,
+// its hue kept.
+SPL_INLINE float4 printedAs(float4 c, float d)
+{
+    float have = srgbToLinear(1.0f - printDarkness(c.xyz));
+    float want = srgbToLinear(1.0f - saturate(d));
+    if (want == have) return c;
+    if (have >= 1.0f) return f4(float3(want), c.w * want);
+    // Darkness is the darkest channel's: nearer to white or further from
+    // it, so a colored mark darkens to its full color, not to black.
+    float k = (1.0f - want) / (1.0f - have);
+    float3 rgb = max(float3(1.0f) - (float3(1.0f) - c.xyz) * k, float3(0.0f));
+    return f4(rgb, want < have ? c.w * (want / have) : 1.0f - (1.0f - c.w) * k);
+}
+
+// Wet paint (rgb = color, a = volume) dried into the base under it.
+SPL_INLINE float4 paintDried(float4 base, float4 oil)
+{
+    float cov = oilCoverage(oil.w);
+    return printedAs(f4(lerp(base.xyz, oil.xyz, cov), base.w * (1.0f - cov)),
+                     printCoverageOf(base.xyz, oil, float3(0.0f), 0.0f));
+}
+
 struct OilSide {
     float3 c;
     float  v;
 };
 
 // Paint, ink and pencil that end up under fresh paint are folded into
-// both the base and the wet paint color, which leaves the composite
+// both the base and the wet paint color, which leaves what prints
 // unchanged at that instant and puts them below the new paint. The base
 // keeps how much paper still shows (its alpha) so the paper can change.
 struct OilBakeOut {
@@ -2371,8 +2447,10 @@ SPL_INLINE OilBakeOut oilBake(float4 base, float3 oilC, float4 inkStain, float g
     float3 lc = leadColor(lead);
     float bc = inkBodyCover(inkStain.w);
     float3 under = inkBodyOver(base.xyz * t, inkDens, inkStain.w, bc);
-    o.base = f4(lerp(under, lc, cg), base.w * luminance(t) * (1.0f - bc) * (1.0f - cg));
-    o.oil = lerp(inkBodyOver(oilC * t, inkDens, inkStain.w, bc), lc, cg);
+    o.base = printedAs(f4(lerp(under, lc, cg), base.w * luminance(t) * (1.0f - bc) * (1.0f - cg)),
+                       printCoverageOf(base.xyz, float4(0.0f), inkDens, g));
+    o.oil = printedAs(f4(lerp(inkBodyOver(oilC * t, inkDens, inkStain.w, bc), lc, cg), 0.0f),
+                      printCoverageOf(oilC, float4(0.0f), inkDens, g)).xyz;
     return o;
 }
 
@@ -3348,41 +3426,6 @@ SPL_INLINE float4 composite(CompositeIn c, CarnetSurfaceParams S, float3 L)
     return f4(col + spec, hidden);
 }
 
-// ---------------------------------------------------------------------------
-// Floodfill's print look (CARNET_COMPOSITE_PRINT): how much of the paper
-// the marks cover, as flat ink: no light, relief, gloss, damp or dry
-// shift. Every medium is drawn in black and printed as one color (the
-// layer's color group), so coverage is all a layer keeps. Ink is
-// opaque: past a thin wash it covers fully, so its pools, runs and
-// feathered edges keep their shapes without the greys between; paint
-// does too, whatever its thickness; pencil covers as its graphite does.
-// ---------------------------------------------------------------------------
-SPL_CONSTANT float PRINT_INK_LO = 0.04f;   // ink darkness (sRGB, on white) that starts to print
-SPL_CONSTANT float PRINT_INK_HI = 0.28f;   // and that prints solid
-
-SPL_CONSTANT float PRINT_PAINT_LO = 0.15f; // wet paint's cover (oilCoverage) that starts to print
-SPL_CONSTANT float PRINT_PAINT_HI = 0.75f; // and that prints solid
-
-// Wet paint as it prints: flat, covering whole past a thin smear, so how
-// thickly it lies never shows as light and dark along a stroke.
-SPL_INLINE float printPaint(float volume)
-{
-    return smoothstep(PRINT_PAINT_LO, PRINT_PAINT_HI, oilCoverage(volume));
-}
-
-// How dark a color (linear) reads on white, in sRGB: its darkest channel.
-SPL_INLINE float printDarkness(float3 linear)
-{
-    float3 s = linearToSrgb(clamp(linear, float3(0.0f), float3(1.0f)));
-    return 1.0f - min(s.x, min(s.y, s.z));
-}
-
-// Ink (optical densities, dry and suspended together) as it prints.
-SPL_INLINE float printInk(float3 density)
-{
-    return smoothstep(PRINT_INK_LO, PRINT_INK_HI, printDarkness(exp(-max(density, float3(0.0f)))));
-}
-
 // The marker's ink (markerDensity) for a pixel its nib covers `m` of: thin
 // enough that printInk gives back m, so its streaks and edges print as
 // they cover; a pixel covered whole gets the ink's full density.
@@ -3467,19 +3510,6 @@ SPL_INLINE bool patternInside(float2 p, float4 rect)
     return p.x >= rect.x && p.y >= rect.y && p.x < rect.x + rect.z && p.y < rect.y + rect.w;
 }
 
-// base: the base layer's rgb; oil: wet paint (rgb = color, a = volume);
-// ink: stain and suspended ink together; graphite: surf.x.
-SPL_INLINE float printCoverageOf(float3 base, float4 oil, float3 ink, float graphite)
-{
-    // What is baked into the base (paint dried under fresh paint, a
-    // pasted picture), as it reads on white; then wet paint over it, ink
-    // over that, and pencil on top.
-    float d = printDarkness(base);
-    d = mix(d, printDarkness(oil.xyz), printPaint(oil.w));
-    d = 1.0f - (1.0f - d) * (1.0f - printInk(ink));
-    return saturate(mix(d, 1.0f, graphiteCoverage(graphite)));
-}
-
 SPL_INLINE float printCoverage(CompositeIn c)
 {
     return printCoverageOf(c.base.xyz, f4(c.oilC, c.oilV), c.stain + c.susp, c.graphite);
@@ -3540,7 +3570,7 @@ SPL_INLINE float4 pieceImageBase(float4 rgba)
 
 // Ink and pencil folded into a base, as when fresh paint covers them
 // (oilBake with no paint): the result on white paper, and the paper
-// still showing through. The composite of what is left is unchanged.
+// still showing through. What prints is unchanged.
 SPL_INLINE float4 foldedBase(float4 base, float4 stain, float graphite, float3 lead)
 {
     float3 t = exp(-max(stain.xyz, float3(0.0f)));
@@ -3548,7 +3578,8 @@ SPL_INLINE float4 foldedBase(float4 base, float4 stain, float graphite, float3 l
     float3 lc = leadColor(lead);
     float bc = inkBodyCover(stain.w);
     float3 under = inkBodyOver(base.xyz * t, stain.xyz, stain.w, bc);
-    return f4(lerp(under, lc, cg), base.w * luminance(t) * (1.0f - bc) * (1.0f - cg));
+    return printedAs(f4(lerp(under, lc, cg), base.w * luminance(t) * (1.0f - bc) * (1.0f - cg)),
+                     printCoverageOf(base.xyz, float4(0.0f), stain.xyz, graphite));
 }
 
 // The piece folded the same way, as paint over black (rgb) and the share
@@ -3560,10 +3591,7 @@ SPL_INLINE float4 pieceLookWith(Piece p, bool withOil)
 {
     float w = 1.0f - saturate(p.base.w);
     float4 b = f4(p.base.xyz + float3(w), w);
-    if (withOil && p.oil.w > 1e-6f) {
-        float cov = oilCoverage(p.oil.w);
-        b = f4(lerp(b.xyz, pieceOilColor(p), cov), b.w * (1.0f - cov));
-    }
+    if (withOil && p.oil.w > 1e-6f) b = paintDried(b, f4(pieceOilColor(p), p.oil.w));
     float4 f = foldedBase(b, p.stain, p.surf.x, p.lead.xyz);
     return f4(f.xyz - float3(f.w), f.w);
 }
@@ -3597,7 +3625,8 @@ SPL_INLINE float3 pieceOilFolded(Piece p)
     float3 t = exp(-max(p.stain.xyz, float3(0.0f)));
     float bc = inkBodyCover(p.stain.w);
     float3 c = inkBodyOver(pieceOilColor(p) * t, p.stain.xyz, p.stain.w, bc);
-    return lerp(c, leadColor(p.lead.xyz), graphiteCoverage(p.surf.x));
+    return printedAs(f4(lerp(c, leadColor(p.lead.xyz), graphiteCoverage(p.surf.x)), 0.0f),
+                     printCoverageOf(pieceOilColor(p), float4(0.0f), p.stain.xyz, p.surf.x)).xyz;
 }
 
 // How much of the paper the piece hides: what counts as marks when the
@@ -3646,8 +3675,7 @@ SPL_INLINE PieceCanvas piecePlace(PieceCanvas c, Piece p)
     float3 oilC = pieceOilColor(p);
     if (!pieceDryIsEmpty(p)) {
         if (c.oil.w > 0.0f) {
-            float cov = oilCoverage(c.oil.w);
-            c.base = f4(lerp(c.base.xyz, c.oil.xyz, cov), c.base.w * (1.0f - cov));
+            c.base = paintDried(c.base, c.oil);
             c.surf = f4(c.surf.x, c.surf.y, c.surf.z + c.oil.w, c.surf.w);
             c.oil = float4(0.0f);
         }

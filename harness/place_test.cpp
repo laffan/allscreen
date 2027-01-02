@@ -376,23 +376,24 @@ void liftAndCopy(const std::string& dir)
 void colorAndRepeat(const std::string& dir)
 {
     // A full turn of the hue folds the piece into paint and changes
-    // nothing that shows.
+    // nothing that prints.
     Engine e;
     e.init(320, 140, CARNET_SURFACE_FLAT, 264.0f / 25.4f);
     drawMarks(e);
     std::vector<uint8_t> before, after;
-    e.composite(before);
+    e.compositePrint(before);
     Engine::PieceTex piece;
     Tex4 mask = boxMask(140, 130);
     e.liftPiece(mask, 2, 5, piece);
     piece.P.hue = 1.0f;
     Engine::pieceMapping(piece, carnet::f2(2 + 70.0f + 170, 5 + 65.0f), 1, 0);
     e.placePiece(piece);
-    e.composite(after);
+    e.compositePrint(after);
     save(e, dir, "transform_folded");
     Diff d = diff(before, e.W, 18, 18, after, e.W, 188, 18, 104, 104);
-    std::printf("folded (a full turn of hue): mean %.3f against the original\n", d.mean);
-    check(d.mean < 4.0, "folding a piece to recolor it keeps how it looks (pencil loses only its sheen)");
+    std::printf("folded (a full turn of hue): mean %.3f, worst %.0f levels against the original, as printed\n",
+                d.mean, d.worst);
+    check(d.mean < 1.0, "folding a piece to recolor it keeps how it prints");
 
     // A third of a turn: the red ink goes green-ish, the blue oil red-ish.
     Engine f;

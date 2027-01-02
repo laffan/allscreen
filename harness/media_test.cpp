@@ -1009,8 +1009,57 @@ void moveTool()
     }
 }
 
+// Floodfill: a paint stroke across dark marks never prints lighter than
+// they did, at its edges (where the brush barely touches) or anywhere
+// else, nor once it has dried. Ink and pencil print solid before they are
+// black, so folding them under the paint as they look left a pale line
+// round the stroke.
+void paintOverDark()
+{
+    const char* names[] = {"thin ink", "ink", "pencil", "dry paint", "wet paint"};
+    for (int kind = 0; kind < 5; ++kind) {
+        Engine e;
+        e.init(140, 72, CARNET_SURFACE_FLAT, 264.0f / 25.4f);
+        for (int y = 0; y < e.H; ++y) for (int x = 0; x < e.W; ++x) {
+            if (kind < 2) e.stain.write(carnet::f4(carnet::f3(1, 1, 1) * (kind ? 1.2f : .55f), 0), x, y);
+            if (kind == 2) { auto s = e.surf.read(x, y); s.x = .45f; e.surf.write(s, x, y); }
+            if (kind == 3) e.base.write(carnet::f4(0, 0, 0, 0), x, y);
+            if (kind == 4) e.oil.write(carnet::f4(0, 0, 0, .5f), x, y);
+        }
+        std::vector<uint8_t> before, after, dried;
+        e.compositePrint(before);
+        e.U.tool.kind = CARNET_TOOL_OIL;
+        e.U.tool.radius = 24;
+        e.U.tool.load = 1;
+        e.U.tool.bristles = 30;
+        e.U.tool.color = carnet::f4(0, 0, 0, 1);
+        std::vector<CarnetDab> stroke;
+        for (float x = 20; x <= 120; x += 1.5f) {
+            auto d = contact(x, 36 + 6 * std::sin(x * .06f), .6f * std::min(1.0f, (x - 19) / 15));
+            d.ds = 1.5f;
+            d.dt = 1.0f / 240;
+            d.reservoir = 1;
+            d.travel = x - 20;
+            stroke.push_back(d);
+        }
+        e.oilBrushLoad(stroke[0], 1);
+        for (auto& d : stroke) e.oilDab(d);
+        e.compositePrint(after);
+        e.dryAll();
+        e.compositePrint(dried);
+        int wet = 0, dry = 0;
+        for (size_t i = 0; i < before.size(); i += 3) {
+            wet = std::max(wet, int(after[i]) - int(before[i]));
+            dry = std::max(dry, int(dried[i]) - int(before[i]));
+        }
+        std::printf("paint across %s: lighter by at most %d, dried %d (of 255)\n", names[kind], wet, dry);
+        check(wet <= 2 && dry <= 2, "paint drawn across dark marks leaves no pale outline");
+    }
+}
+
 int main()
 {
+    paintOverDark();
     auto light = pencilLine(.2f), medium = pencilLine(.50f), heavy = pencilLine(1.0f);
     std::printf("pencil, centre sRGB (mean ± SD): %.1f ± %.1f, %.1f ± %.1f, %.1f ± %.1f\n",
                 light.mean, light.deviation, medium.mean, medium.deviation, heavy.mean, heavy.deviation);

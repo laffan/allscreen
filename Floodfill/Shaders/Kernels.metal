@@ -1186,8 +1186,7 @@ kernel void k_dryAll(constant CarnetUniforms& U                   [[buffer(BUF_U
     if (ol.w > 0.0f && U.flags != CARNET_DRY_INK_ONLY) {
         float4 b = base.read(gid);
         float4 sf = surf.read(gid);
-        float cov = carnet::oilCoverage(ol.w);
-        base.write(carnet::f4(carnet::lerp(b.xyz, ol.xyz, cov), b.w * (1.0f - cov)), gid);
+        base.write(carnet::paintDried(b, ol), gid);
         surf.write(carnet::f4(sf.x, sf.y, sf.z + ol.w, sf.w), gid);
         oil.write(zero, gid);
     }

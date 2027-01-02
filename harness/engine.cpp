@@ -1108,8 +1108,7 @@ void Engine::dryAll(bool inkOnly)
             if (ol.w > 0.0f && !inkOnly) {
                 float4 b = base.read(x, y);
                 float4 sf = surf.read(x, y);
-                float cov = oilCoverage(ol.w);
-                base.write(toHalf(f4(lerp(b.xyz, ol.xyz, cov), b.w * (1.0f - cov))), x, y);
+                base.write(toHalf(paintDried(b, ol)), x, y);
                 surf.write(f4(sf.x, sf.y, sf.z + ol.w, sf.w), x, y);
                 oil.write(z, x, y);
             }
