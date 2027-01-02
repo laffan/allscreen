@@ -131,6 +131,9 @@ final class PageRulers: UIView, UIGestureRecognizerDelegate {
         return topBand.contains(p) || leftBand.contains(p) || guide(near: p) != nil
     }
 
+    /// Whether `p` (view points) is on the rulers themselves.
+    func isOnRulers(_ p: CGPoint) -> Bool { !isHidden && (topBand.contains(p) || leftBand.contains(p)) }
+
     // MARK: Geometry
 
     /// The view's affine map of the page: where project pixel 0 lands and

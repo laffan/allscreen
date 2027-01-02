@@ -12,7 +12,8 @@
 // distorted), and tap it to print it in the current color (see
 // Renderer.printStamp and carnet::stampCover for the print itself). With
 // random rotation on, each press lands turned some other way: the turn
-// shows before it prints, and turning by hand is off.
+// shows before it prints, and turning by hand is off. In tap mode a tap
+// anywhere on the page brings the stamp there and prints it at once.
 
 import UIKit
 
@@ -40,6 +41,7 @@ final class StampStore {
     private static let inkKey = "stampInk"
     private static let sideKey = "stampSide"
     private static let randomTurnKey = "stampRandomTurn"
+    private static let tapModeKey = "stampTapMode"
 
     private init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -94,6 +96,12 @@ final class StampStore {
     var randomTurn: Bool {
         get { UserDefaults.standard.bool(forKey: Self.randomTurnKey) }
         set { UserDefaults.standard.set(newValue, forKey: Self.randomTurnKey) }
+    }
+
+    /// A tap anywhere on the page prints the stamp there.
+    var tapMode: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.tapModeKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.tapModeKey) }
     }
 
     /// The face as drawn (dark rubber on white).
@@ -1626,6 +1634,12 @@ final class StampOverlay: UIView, UIGestureRecognizerDelegate {
     /// brings the stamp to it: on the page, but not where it was reaching
     /// for something over the page (a swatch, a tray).
     var comesToPencil: (CGPoint) -> Bool = { _ in true }
+    /// Tap mode: a tap anywhere on the page, a finger's or the Pencil's,
+    /// brings the stamp there and prints it. Drags are as ever.
+    var tapMode = false
+    /// Whether a finger's tap on the page in tap mode is something else's
+    /// (the rulers, a guide, a reference image to let go of).
+    var leavesTap: (CGPoint) -> Bool = { _ in false }
     private(set) var isActive = false
     /// The stamp was sized: the width asked for on screen (view points).
     /// Whoever keeps the size sets `side` to what it becomes.
@@ -1679,6 +1693,8 @@ final class StampOverlay: UIView, UIGestureRecognizerDelegate {
     private var steadier = PoseSteadier()
     /// The tap's touch was the Pencil's.
     private var tapByPencil = false
+    /// Counts the prints, so only the last one's fade brings the frame back.
+    private var prints = 0
     /// Touches the stamp has claimed and that are still down: while a
     /// finger is on it, a second finger anywhere joins it (to turn it).
     private var held: [UITouch] = []
@@ -1876,8 +1892,18 @@ final class StampOverlay: UIView, UIGestureRecognizerDelegate {
         return mine
     }
 
+    /// A finger (not a resting palm) on the page in tap mode: its tap
+    /// prints there. Only the tap is the stamp's: a drag off the stamp
+    /// still slides the page, and two fingers' tap still undoes.
+    func tapsPage(_ touch: UITouch) -> Bool {
+        guard isActive, tapMode, touch.type != .pencil,
+              touch.majorRadius - touch.majorRadiusTolerance < 55 else { return false }
+        let p = touch.location(in: self)
+        return comesToPencil(p) && !leavesTap(p)
+    }
+
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        guard claims(touch) else { return false }
+        guard claims(touch) || (g === tap && tapsPage(touch)) else { return false }
         if g === tap { tapByPencil = touch.type == .pencil }
         return true
     }
@@ -1892,25 +1918,43 @@ final class StampOverlay: UIView, UIGestureRecognizerDelegate {
 
     @objc private func tapped(_ g: UITapGestureRecognizer) {
         let p = g.location(in: self)
-        if isOnStamp(p, slop: 0), let c = stampCenter {
-            onPrint?(c, angle)
-            // The next press's turn.
-            if randomTurn {
-                angle = Self.anyAngle()
-                layoutStamp()
-            }
-            // The print shows: the blue steps aside for a moment.
-            faceView.alpha = 0
-            frameLayer.opacity = 0.4
-            UIView.animate(withDuration: 0.35, delay: 0.9, options: [.allowUserInteraction]) {
-                self.faceView.alpha = 1
-            } completion: { _ in
-                self.frameLayer.opacity = 1
-            }
+        if tapMode {
+            // There and then, on the stamp as anywhere on the page.
+            guard comesToPencil(p) else { return }
+            stampCenter = clamped(p)
+            layoutStamp()
+            press()
+        } else if isOnStamp(p, slop: 0) {
+            press()
         } else if tapByPencil {
             // The Pencil away from the stamp: the stamp comes to it.
             stampCenter = clamped(p)
             layoutStamp()
+        }
+    }
+
+    /// Prints the stamp where it is.
+    private func press() {
+        guard let c = stampCenter else { return }
+        onPrint?(c, angle)
+        // The next press's turn.
+        if randomTurn {
+            angle = Self.anyAngle()
+            layoutStamp()
+        }
+        // The print shows: the blue steps aside for a moment.
+        prints += 1
+        let n = prints
+        faceView.alpha = 0
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        frameLayer.opacity = 0.4
+        CATransaction.commit()
+        UIView.animate(withDuration: 0.35, delay: 0.9, options: [.allowUserInteraction]) {
+            self.faceView.alpha = 1
+        } completion: { _ in
+            // (Not while a later print's is still to come.)
+            if self.prints == n { self.frameLayer.opacity = 1 }
         }
     }
 

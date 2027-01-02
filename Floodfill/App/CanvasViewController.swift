@@ -138,6 +138,7 @@ final class CanvasViewController: UIViewController {
     private var stampButton = UIButton()
     private let stampScrub = ScrubControl(title: "Stamp")
     private let randomTurnButton = UIButton(type: .system)
+    private let tapModeButton = UIButton(type: .system)
     private let stampOverlay = StampOverlay()
     /// The stamp tool: the Pencil and fingers move, turn and print the
     /// stamp instead of drawing. The brush stays selected underneath.
@@ -568,6 +569,14 @@ final class CanvasViewController: UIViewController {
         stampOverlay.onResize = { [weak self] side in self?.resizeStamp(to: side) }
         stampOverlay.sizeText = { [weak self] in self?.stampSizeText() ?? "" }
         stampOverlay.comesToPencil = { [weak self] p in self?.stampComes(to: p) ?? false }
+        // In tap mode a tap on a page guide's line prints (guides are only
+        // dragged), one on the rulers or the straight edge doesn't. With a
+        // reference image picked, a finger's tap lets go of that first.
+        stampOverlay.leavesTap = { [weak self] p in
+            guard let self = self else { return true }
+            return self.referenceOverlay.selected != nil || self.pageRulers.isOnRulers(p)
+                || (self.rulerOverlay.isShown && self.rulerOverlay.isOnGuide(p))
+        }
         // Under the piece's frame, which takes every touch while it is up.
         pageRulers.frame = cv.bounds
         pageRulers.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -628,7 +637,7 @@ final class CanvasViewController: UIViewController {
             guard let self = self, let cv = self.canvasView else { return false }
             let p = t.location(in: cv)
             return self.pageRulers.claims(p) || (self.rulerOverlay.isShown && self.rulerOverlay.isOnGuide(p))
-                || (self.stampMode && self.stampOverlay.claims(t))
+                || (self.stampMode && (self.stampOverlay.claims(t) || self.stampOverlay.tapsPage(t)))
         }
         referenceOverlay.install(on: cv)
         cv.yieldsTouch = { [weak self] t in self?.referenceOverlay.claims(t) ?? false }
@@ -1207,7 +1216,8 @@ final class CanvasViewController: UIViewController {
         tipNameLabel.isHidden = true
         // The tray is as wide as the tool's button, less a sliver each side.
         for v in [tipNameLabel, sizeScrub, gradeScrub, loadScrub, densityScrub,
-                  solubleButton, chiselButton, dryTimeScrub, dryButton, stampScrub, randomTurnButton] as [UIView] {
+                  solubleButton, chiselButton, dryTimeScrub, dryButton, stampScrub, randomTurnButton,
+                  tapModeButton] as [UIView] {
             v.widthAnchor.constraint(equalToConstant: Self.toolButtonWidth - 4).isActive = true
             toolOptions.addArrangedSubview(v)
         }
@@ -1851,8 +1861,9 @@ final class CanvasViewController: UIViewController {
     // MARK: - The stamp
 
     /// The stamp's settings: which stamp (a small picture of it; slide to
-    /// go through them), and random rotation, each press turned some other
-    /// way. It always prints with a full pad of ink.
+    /// go through them), random rotation, each press turned some other
+    /// way, and tap mode, a tap on the page printing it there. It always
+    /// prints with a full pad of ink.
     private func buildStampOptions() {
         stampScrub.picture = { [weak self] v in self?.stampThumbnail(forValue: v) }
         stampScrub.format = { [weak self] v in
@@ -1878,6 +1889,23 @@ final class CanvasViewController: UIViewController {
             UISelectionFeedbackGenerator().selectionChanged()
         }, for: .touchUpInside)
         updateRandomTurn()
+        buildSmallButton(tapModeButton, title: "Tap", image: nil)
+        tapModeButton.accessibilityLabel = "Tap mode"
+        tapModeButton.accessibilityHint = "A single tap on the page moves the stamp there and prints it."
+        tapModeButton.addAction(UIAction { [weak self] _ in
+            StampStore.shared.tapMode.toggle()
+            self?.updateTapMode()
+            UISelectionFeedbackGenerator().selectionChanged()
+        }, for: .touchUpInside)
+        updateTapMode()
+    }
+
+    private func updateTapMode() {
+        let on = StampStore.shared.tapMode
+        stampOverlay.tapMode = on
+        tapModeButton.configuration?.image = SidebarIcons.tapMode(on: on)
+        tapModeButton.configuration?.baseForegroundColor = on ? UIColor.tintColor : UIColor.secondaryLabel
+        tapModeButton.accessibilityValue = on ? "On" : "Off"
     }
 
     private func updateRandomTurn() {
@@ -2424,6 +2452,7 @@ final class CanvasViewController: UIViewController {
         dryButton.isHidden = kind != .ink
         stampScrub.isHidden = brush
         randomTurnButton.isHidden = brush
+        tapModeButton.isHidden = brush
         addPresetButton.isHidden = !brush
         addPresetButton.accessibilityHint = kind == .imported
             ? "Saves the brush with its size and opacity; its presets show under the imported brushes."

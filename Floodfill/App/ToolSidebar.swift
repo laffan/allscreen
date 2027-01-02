@@ -658,6 +658,11 @@ enum SidebarIcons {
         toggled("arrow.triangle.2.circlepath", fallback: "arrow.clockwise", on: on, pointSize: pointSize)
     }
 
+    /// The stamp's tap mode toggle: a finger tapping.
+    static func tapMode(on: Bool, pointSize: CGFloat = 17) -> UIImage? {
+        toggled("hand.tap", fallback: "hand.point.up.left", on: on, pointSize: pointSize)
+    }
+
     /// A toggle's symbol, with a green check on it when on.
     private static func toggled(_ symbol: String, fallback: String?, on: Bool, pointSize: CGFloat) -> UIImage? {
         let config = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .regular)
