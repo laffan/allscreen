@@ -87,7 +87,7 @@ The button between Projects and the menu opens the background pattern, the **Pat
 
 ## Tools
 
-The sidebar holds the brush tools and the selection, stamp and text tools. From the top it has Move, Zoom, Guides and Recent brushes, then the active brushes, the tools with their presets, and the imported brushes with theirs. Hold any of the tools, presets, imported brushes or active brushes (in the sidebar) and all of them jiggle at once, the sidebar staying where it is: drag one to put it elsewhere in its own section (a tool takes its presets along), tap the × on a preset, an imported brush or anything in the active tray to remove it, and tap outside to finish. The brushes (and their presets and recent brushes) are shown in the color of the open layer's color group, the color their marks will print in.
+The sidebar holds the brush tools and the selection, stamp and text tools. From the top it has Move, Zoom, Guides, Reference images and Recent brushes, then the active brushes, the tools with their presets, and the imported brushes with theirs. Hold any of the tools, presets, imported brushes or active brushes (in the sidebar) and all of them jiggle at once, the sidebar staying where it is: drag one to put it elsewhere in its own section (a tool takes its presets along), tap the × on a preset, an imported brush or anything in the active tray to remove it, and tap outside to finish. The brushes (and their presets and recent brushes) are shown in the color of the open layer's color group, the color their marks will print in.
 
 | Tool | What it does |
 | --- | --- |
@@ -123,15 +123,29 @@ It holds up to 10 brushes and 10 colors. Cut, Ruler, Stamp and Text can't go in 
 
 **Hiding the sidebar:** the faint arrow just right of the sidebar, halfway down, slides it off the screen's left edge and goes along with it, then turns round in a small dark circle, which brings the sidebar back. The page stays where it is, and so does a tray of active brushes floating over the canvas; one in its dock goes with the sidebar. Docking a floating tray brings the sidebar back (with it hidden, drag the tray right to the screen's edge). Hidden or not is kept between launches. Scrolling with a trackpad or a mouse's wheel, with the pointer over the sidebar, slides it as a drag does.
 
-Above the tools are four buttons, in a dark tray of their own that comes out of the screen's left edge, so they show over a light background or page:
+Above the tools are five buttons, in a dark tray of their own that comes out of the screen's left edge, so they show over a light background or page:
 * **Move**: while it is on, no other tool is. A drag (finger or Pencil) moves everything in the open layer: a drawing layer's marks, or an image or text layer itself, which is put down where it is let go. Tap it again to go back to the tool.
 * **Zoom** (a magnifying glass with the size it shows in its lens) has three sizes, and a tap goes on to the next: **1:1**, the page at the size it prints (the default: every page opens at the size last chosen, this one at first); a double arrow, the whole page fitted between the bars; and **2×** (or 3×, 4×), that many times the size it prints, so an inch on paper is two on the screen. Hold Zoom to choose 2×, 3× or 4×: Zoom uses it until it is changed (kept between launches). The size it prints is the page's inches at its dpi: the project's size, in inches or centimetres, at its resolution. The screen's density is taken from the iPad's model (163 points to the inch on an iPad mini, 132 on the other iPads), as iOS doesn't give it. Each size zooms about the middle of the screen; the whole page goes back to the middle. Crop shows the whole page while its box is up, then goes back to the size chosen. A tap on the page's angle puts it back square, at the size chosen, in the middle. The turn is kept with the project to the nearest quarter turn, and the project opens turned that way: a landscape page left turned 90° opens as portrait, fitted on its side (one left at 30° opens square). The project's thumbnail in the file list is shown turned the same way. Only the view turns: the pixels and exports keep the page's own orientation.
 * **Guides**: rulers along the top and left of the page, in the project's units (inches or centimetres). Drag from a ruler to make a guide across the page (dropped back on the ruler, or off the page, it isn't made). Each guide has a marker on the ruler it crosses: drag the marker along the ruler, or the guide itself with a finger, to move it; tap the marker to remove the guide, after a confirmation. While a guide is dragged, its distances to the nearest page edge or guide on each side (of the same direction) are shown, measured in the project's units, beside the finger. A guide moved off the page stops at its edge. Guides are saved with the project and hide when the rulers do.
+* **Reference images**: shows or hides the pictures kept to look at or trace. While they show, an **Opacity** slider sits under the button. See [below](#reference-images).
 * **Recent brushes**: the brushes used last.
 
 On the canvas, a two-finger tap undoes and a three-finger tap redoes.
 
 A stroke may start off the page. It is drawn as if the page went on past its edge, so where it crosses onto the page it has the width, pressure and ink it would have there. Only the part on the page leaves marks. A stroke that never comes within 48 points of the page is dropped. A tap on a text or image layer, or with the text tool, still has to land on the page.
+
+### Reference images
+
+Reference images are a layer of their own over the canvas, for pictures to look at or trace. It is hidden until **Reference images**, under Guides in the sidebar, is turned on, and again whenever another project opens. Its images are the project's, not a color group's: they are on screen only, never in an export, a film, a Photoshop file or a project's thumbnail (`ReferenceImages.swift`).
+
+* **Add** an image by dragging it in from another app or pasting it while they show. It goes to the reference images, where otherwise it would make an image layer, and comes in at half the page's size, where it was dropped or in the middle of the view. Several dragged together all come in.
+* **Tap** an image with a finger to pick it: a frame shows with its handles. Drag it to move it, a corner to size it (always evenly), or the knob to turn it (it holds at each 45°). Two fingers do all three.
+* The small **trash can** beside the picked image deletes it (so does Delete on a keyboard).
+* Tap it again, or anywhere off it, to let go of it. An image that isn't picked lets the page slide under a finger.
+* The Pencil draws through them, on the open layer. With an image picked, it can also take the image's handles and the trash can.
+* **Opacity** is for all of them together, 50% to start, and is kept with the project.
+
+Undo and redo take changes to them along with the strokes, until they are hidden. An image is kept at no more than 2400 pixels on its longer side, in color.
 
 ### Crop
 
@@ -233,6 +247,7 @@ Projects are kept in Application Support/Drawings:
   * `<id>.layer.png`: its picture, black with alpha as the ink;
   * `<id>.guide`: only while the app is away with a guide up (a property list: the guide's picture, place, tint and opacity).
 * An image layer also keeps `<id>.image`, its original picture.
+* Each reference image is a `<id>.reference` (a JPEG, or a PNG when some of it is clear); where it sits is in the project's `.layers` file.
 
 ## Build and run
 
@@ -269,4 +284,6 @@ These run on Linux or macOS from `harness/`:
 * Rasterizing an image layer for the lasso is not undone by Undo: Undo takes the rasterized picture off the layer, and the original image is gone.
 * A project too large for the iPad's memory opens on a smaller canvas (fewer pixels, same page). Image and text layers keep their place in the project's pixels, so they sit the same on any iPad; their pictures under the canvas are drawn at the canvas's resolution.
 * Pattern layers: wet ink and paint flow only where they were drawn, so a pool that spreads across the tile's edge after the stroke does not carry on at the far edge, and can leave a slight seam. Undo takes back strokes, not a change of tile or repeat. Merge Down onto a pattern layer repeats what is merged (only its part inside the tile shows).
+* The eyedropper picks colors from the canvas, not from the reference images over it.
+* Crop hides the reference images; they keep their place on the page.
 * Carnet's engine notes in docs/ENGINE.md still describe features Floodfill hides (paper surfaces, color mixing, the scratch paper).

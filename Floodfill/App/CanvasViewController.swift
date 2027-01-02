@@ -342,6 +342,14 @@ final class CanvasViewController: UIViewController {
     private let patternZone = PatternZoneOverlay()
     private let patternBar = PatternOptionsBar()
     private var guidesButton = UIButton()
+    /// The reference images over the canvas, their sidebar button, and how
+    /// strongly they show (under the button while they do).
+    private let referenceOverlay = ReferenceOverlay()
+    private var referencesButton = UIButton()
+    private let referenceScrub = ScrubControl(title: "Opacity")
+    /// Reference images deleted, whose pictures are kept while Undo could
+    /// bring them back.
+    private var droppedReferences: Set<UUID> = []
     private static let guidesShownKey = "pageGuidesShown"
     /// The ruler (the sidebar's Ruler shows and hides it).
     private let rulerOverlay = RulerOverlay()
@@ -516,6 +524,7 @@ final class CanvasViewController: UIViewController {
             if Thread.isMainThread {
                 self?.guideOverlay.refresh()
                 self?.pageRulers.refresh()
+                self?.referenceOverlay.refresh()
                 self?.patternZone.refresh()
                 self?.updateViewControls()
                 self?.updateStampSide()
@@ -525,6 +534,7 @@ final class CanvasViewController: UIViewController {
                 DispatchQueue.main.async {
                     self?.guideOverlay.refresh()
                     self?.pageRulers.refresh()
+                    self?.referenceOverlay.refresh()
                     self?.patternZone.refresh()
                     self?.updateViewControls()
                     self?.updateStampSide()
@@ -547,7 +557,11 @@ final class CanvasViewController: UIViewController {
         }
         cv.strokeSnap = { [weak self] p in self?.rulerOverlay.snap(startingAt: p) }
         // Two fingers on the stamp turn the stamp, not the guide.
-        rulerOverlay.yieldsTouch = { [weak self] t in self?.stampOverlay.claims(t) ?? false }
+        // (Nor do fingers on a reference image.)
+        rulerOverlay.yieldsTouch = { [weak self] t in
+            guard let self = self else { return false }
+            return self.stampOverlay.claims(t) || self.referenceOverlay.claims(t)
+        }
         stampOverlay.frame = cv.bounds
         stampOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         stampOverlay.onPrint = { [weak self] p, angle in self?.printStamp(at: p, angle: angle) }
@@ -597,11 +611,28 @@ final class CanvasViewController: UIViewController {
         patternZone.yields = { [weak self] p in
             guard let self = self else { return false }
             return self.pageRulers.claims(p) || (self.rulerOverlay.isShown && self.rulerOverlay.isOnGuide(p))
+                || self.referenceOverlay.isOnPicked(p)
         }
         let tileDrag = patternZone.install(on: cv)
         panGesture?.require(toFail: tileDrag)
         // A handle of the tile is taken before a guide under it.
         guideDrag.require(toFail: tileDrag)
+        // The reference images, under all the rest.
+        referenceOverlay.frame = cv.bounds
+        referenceOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        referenceOverlay.toView = pageRulers.toView
+        referenceOverlay.toPage = pageRulers.toPage
+        referenceOverlay.load = { [weak self] id, done in self?.library.readReference(id, then: done) }
+        referenceOverlay.onChange = { [weak self] before, after in self?.changeReferences(from: before, to: after) }
+        referenceOverlay.yields = { [weak self] t in
+            guard let self = self, let cv = self.canvasView else { return false }
+            let p = t.location(in: cv)
+            return self.pageRulers.claims(p) || (self.rulerOverlay.isShown && self.rulerOverlay.isOnGuide(p))
+                || (self.stampMode && self.stampOverlay.claims(t))
+        }
+        referenceOverlay.install(on: cv)
+        cv.yieldsTouch = { [weak self] t in self?.referenceOverlay.claims(t) ?? false }
+        cv.addSubview(referenceOverlay)
         cv.addSubview(patternZone)
         cv.addSubview(pageRulers)
         cv.addSubview(guideOverlay)
@@ -690,6 +721,7 @@ final class CanvasViewController: UIViewController {
         pageRulers.origin = CGPoint(x: left, y: top)
         r.setDisplayInsets(top: top + rule, left: left + rule, bottom: m, right: m, scale: cv.contentScaleFactor)
         pageRulers.refresh()
+        referenceOverlay.clear = UIEdgeInsets(top: top + rule, left: left + rule, bottom: m, right: m)
         placeSidebarToggle()
         r.cornerRadius = 0
     }
@@ -952,7 +984,7 @@ final class CanvasViewController: UIViewController {
             self?.clearTapped()
         }
         clear.subtitle = "This can't be undone."
-        let paste = UIAction(title: "Paste Image", image: UIImage(systemName: "doc.on.clipboard"),
+        let paste = UIAction(title: referenceOverlay.isShown ? "Paste Reference Image" : "Paste Image", image: UIImage(systemName: "doc.on.clipboard"),
                              attributes: UIPasteboard.general.hasImages && editsEnabled ? [] : .disabled) { [weak self] _ in
             self?.placeImage()
         }
@@ -1052,6 +1084,20 @@ final class CanvasViewController: UIViewController {
         guidesB.addAction(UIAction { [weak self] _ in self?.toggleGuides() }, for: .touchUpInside)
         guidesButton = guidesB
         Self.squareOffCorners(guidesB)
+        let referencesB = makeSidebarIcon("photo.on.rectangle", label: "Reference images")
+        referencesB.accessibilityHint = "Shows or hides the reference images. While they show, images dragged or pasted in join them"
+        referencesB.addAction(UIAction { [weak self] _ in self?.toggleReferences() }, for: .touchUpInside)
+        referencesButton = referencesB
+        Self.squareOffCorners(referencesB)
+        referenceScrub.value = ReferenceImages.usualOpacity
+        referenceScrub.accessibilityLabel = "Reference images' opacity"
+        referenceScrub.isHidden = true
+        referenceScrub.widthAnchor.constraint(equalToConstant: Self.toolButtonWidth - 4).isActive = true
+        referenceScrub.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            self.referenceOverlay.opacity = self.referenceScrub.value
+        }, for: .valueChanged)
+        referenceScrub.addAction(UIAction { [weak self] _ in self?.saveReferenceOpacity() }, for: .editingDidEnd)
         let cutB = makeArtButton(label: "Cut")
         cutB.accessibilityHint = "Draw around marks to cut them out, then move, turn or scale them"
         cutB.addAction(UIAction { [weak self] _ in self?.selectCut() }, for: .touchUpInside)
@@ -1218,10 +1264,13 @@ final class CanvasViewController: UIViewController {
         // Move, Zoom, Guides and the recent brushes in a tray of their own, as the
         // brush settings are, so they show over a light page or background.
         // The tray comes out of the screen's left edge.
-        let viewTrayStack = UIStackView(arrangedSubviews: [moveB, zoomB, guidesButton, recentBrushButton])
+        let viewTrayStack = UIStackView(arrangedSubviews: [moveB, zoomB, guidesButton, referencesButton, referenceScrub,
+                                                           recentBrushButton])
         viewTrayStack.axis = .vertical
         viewTrayStack.alignment = .center
         viewTrayStack.spacing = 8
+        // The opacity belongs to the button over it.
+        viewTrayStack.setCustomSpacing(2, after: referencesButton)
         viewTrayStack.layoutMargins = UIEdgeInsets(top: 6, left: 0, bottom: 4, right: 0)
         viewTrayStack.isLayoutMarginsRelativeArrangement = true
         viewTrayStack.translatesAutoresizingMaskIntoConstraints = false
@@ -2776,6 +2825,11 @@ final class CanvasViewController: UIViewController {
     /// PictureLayers), and floats it to be placed: centred on `point`
     /// (canvas view points) when given.
     private func placeImage(_ image: UIImage? = nil, at point: CGPoint? = nil) {
+        // While the reference images show, it is one of them.
+        if referenceOverlay.isShown {
+            if let picture = image ?? UIPasteboard.general.image { addReferences([picture], at: point) }
+            return
+        }
         guard let r = renderer, let cv = canvasView, editsEnabled, canvasShowing, presentedViewController == nil,
               !opening, !cv.isDrawing, !r.isRedrawing, currentStack != nil,
               let picture = image ?? UIPasteboard.general.image else { return }
@@ -3290,6 +3344,7 @@ final class CanvasViewController: UIViewController {
             g.isEnabled = free && !(rulerOverlay.isShown && zoomGestures.contains(where: { $0 === g }))
         }
         rulerOverlay.gesturesAllowed = free
+        referenceOverlay.allowsTouches = free
     }
 
     /// Copy: the cut marks go back and a copy floats in the frame.
@@ -3568,6 +3623,8 @@ final class CanvasViewController: UIViewController {
         endCrop()
         guard let r = renderer, !opening, let s = currentStack else { return }
         finishPlacing(apply: true)
+        // (They move with the page; the steps to undo hold where they were.)
+        showReferences(false)
         r.releaseGuide()
         autosave(force: true)
         let project = s.id, open = r.latestDocument.id
@@ -3820,7 +3877,13 @@ final class CanvasViewController: UIViewController {
         redo.discoverabilityTitle = "Redo"
         guard placing else {
             guard canvasShowing, presentedViewController == nil else { return super.keyCommands }
-            guard toneTray != nil else { return (super.keyCommands ?? []) + [undo, redo] }
+            guard toneTray != nil else {
+                guard referenceOverlay.selected != nil else { return (super.keyCommands ?? []) + [undo, redo] }
+                // A reference image picked: Delete takes it away.
+                let remove = UIKeyCommand(input: "\u{8}", modifierFlags: [], action: #selector(removeReferenceKey))
+                remove.discoverabilityTitle = "Delete Reference Image"
+                return (super.keyCommands ?? []) + [undo, redo, remove]
+            }
             let done = UIKeyCommand(input: "\r", modifierFlags: [], action: #selector(placeKey))
             done.discoverabilityTitle = "Done"
             let cancel = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(cancelKey))
@@ -3854,6 +3917,9 @@ final class CanvasViewController: UIViewController {
     @objc private func placeKey() { finishPlacing(apply: true) }
     @objc private func cancelKey() { finishPlacing(apply: false) }
     @objc private func removeKey() { removePiece() }
+    @objc private func removeReferenceKey() {
+        if let id = referenceOverlay.selected { referenceOverlay.delete(id) }
+    }
     @objc private func copyKey() { copyPiece() }
     @objc private func cutKey() { cutPiece() }
 
@@ -3892,16 +3958,18 @@ final class CanvasViewController: UIViewController {
     /// The brush palette fills the current tool's button.
     private func updateToolPalette() {
         let buttons: [(ToolKind?, UIButton)] = paletteButtons.map { ($0.key, $0.value) } +
-            [(nil, moveButton), (nil, cutButton), (nil, stampButton), (nil, textButton), (nil, guidesButton)]
+            [(nil, moveButton), (nil, cutButton), (nil, stampButton), (nil, textButton), (nil, guidesButton),
+             (nil, referencesButton)]
         rulerButton.accessibilityTraits = rulerOverlay.isShown ? [.button, .selected] : .button
         for (kind, b) in buttons {
             let on = b === moveButton ? moveMode : b === guidesButton ? !pageRulers.isHidden
+                : b === referencesButton ? referenceOverlay.isShown
                 : b === cutButton ? cutMode : b === stampButton ? stampMode
                 : b === textButton ? textMode
                 : (brushActive && activeInHand == nil && kind == currentTool)
             b.accessibilityTraits = on ? [.button, .selected] : .button
-            if b === moveButton || b === guidesButton {
-                // Move and Guides have no picture: an icon on a blue fill,
+            if b === moveButton || b === guidesButton || b === referencesButton {
+                // Move, Guides and References have no picture: an icon on a blue fill,
                 // rounded by its mask (SidebarButton).
                 var config = b.configuration
                 config?.background.backgroundColor = .clear
@@ -4237,6 +4305,104 @@ final class CanvasViewController: UIViewController {
         UserDefaults.standard.set(!pageRulers.isHidden, forKey: Self.guidesShownKey)
         updateCanvasInsets()
         updateToolPalette()
+    }
+
+    // MARK: - Reference images
+
+    /// The sidebar's Reference Images: they show over the canvas, and what
+    /// is dragged or pasted in joins them, until it is tapped again.
+    private func toggleReferences() {
+        guard currentStack != nil, !opening else { return }
+        showReferences(!referenceOverlay.isShown)
+    }
+
+    private func showReferences(_ on: Bool) {
+        guard on != referenceOverlay.isShown else { return }
+        if on, let s = currentStack {
+            referenceOverlay.opacity = s.referenceOpacity ?? ReferenceImages.usualOpacity
+            referenceScrub.value = referenceOverlay.opacity
+            referenceOverlay.set(s.references ?? [])
+        }
+        referenceOverlay.isShown = on
+        referenceScrub.isHidden = !on
+        if !on { forgetReferenceSteps() }
+        updateToolPalette()
+        // (The sidebar is taller or shorter now.)
+        view.setNeedsLayout()
+    }
+
+    private func saveReferenceOpacity() {
+        guard var s = currentStack, s.referenceOpacity != referenceScrub.value else { return }
+        s.referenceOpacity = referenceScrub.value
+        library.writeStack(s)
+    }
+
+    /// Images dropped (at a view point) or pasted while the references
+    /// show: added to them, each half the page's size, the last one picked.
+    private func addReferences(_ pictures: [UIImage], at point: CGPoint?) {
+        guard editsEnabled, canvasShowing, !opening, presentedViewController == nil, let cv = canvasView,
+              let s = currentStack, !pictures.isEmpty else { return }
+        let project = s.id
+        let page = SIMD2<Float>(Float(s.width), Float(s.height))
+        var middle = page * 0.5
+        if let p = referenceOverlay.toPage?(point ?? CGPoint(x: cv.bounds.midX, y: cv.bounds.midY)) {
+            middle = point == nil ? simd_clamp(p, SIMD2<Float>(0, 0), page) : p
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let kept = pictures.compactMap { ReferenceImages.kept($0) }
+            DispatchQueue.main.async {
+                guard let self = self, let s = self.currentStack, s.id == project else { return }
+                guard !kept.isEmpty else {
+                    self.showMessage("Can't Add Reference", "This image could not be read.")
+                    return
+                }
+                let before = s.references ?? []
+                var after = before
+                for (i, k) in kept.enumerated() {
+                    // Several at once: each a little down and right.
+                    let at = middle + page * (0.03 * Float(i))
+                    let r = ReferenceImage(id: UUID(), width: k.width, height: k.height,
+                                           placement: ReferenceImages.placed(width: k.width, height: k.height,
+                                                                             on: page, at: at))
+                    self.library.writeReference(r.id, k.data)
+                    after.append(r)
+                }
+                self.changeReferences(from: before, to: after)
+                self.referenceOverlay.select(after.last?.id)
+            }
+        }
+    }
+
+    /// The reference images changed (added, moved, sized, turned or
+    /// deleted), as a step to undo.
+    private func changeReferences(from before: [ReferenceImage], to after: [ReferenceImage]) {
+        guard let r = renderer, let s = currentStack, before != after else { return }
+        let colors = s.capturedColors(name: "", withPlanning: true)
+        redoSteps.removeAll()
+        colorUndo.append(ColorStep(project: s.id, target: "references", before: colors, after: colors, at: Date(),
+                                   layer: r.latestDocument.id, session: loadSession,
+                                   mark: r.latestDocument.lastEditID, references: (before, after)))
+        if colorUndo.count > 100 { colorUndo.removeFirst() }
+        keepReferences(after)
+    }
+
+    private func keepReferences(_ now: [ReferenceImage]) {
+        guard var s = currentStack else { return }
+        let ids = Set(now.map(\.id))
+        droppedReferences.formUnion((s.references ?? []).map(\.id).filter { !ids.contains($0) })
+        s.references = now.isEmpty ? nil : now
+        s.modified = Date()
+        library.writeStack(s)
+        if referenceOverlay.isShown { referenceOverlay.set(now) }
+    }
+
+    /// The references hidden, or another project opened: Undo leaves them
+    /// alone from now on, and the pictures of those deleted go.
+    private func forgetReferenceSteps() {
+        colorUndo.removeAll { $0.references != nil }
+        redoSteps.removeAll { if case .color(let c) = $0 { return c.references != nil } else { return false } }
+        library.deleteReferences(Array(droppedReferences))
+        droppedReferences = []
     }
 
     /// A text layer, once open, shows its frame at once: its handles move,
@@ -4800,6 +4966,7 @@ final class CanvasViewController: UIViewController {
         let item = stack?.id ?? id
         // As it was left: a quarter turn shows a landscape page as
         // portrait (and back).
+        if item != turnedItem { showReferences(false) }
         if item != turnedItem { r.viewTurn = Float((stack?.quarterTurns ?? 0) % 4) * .pi / 2 }
         turnedItem = item
     }
@@ -4864,14 +5031,13 @@ final class CanvasViewController: UIViewController {
             guard let step = redoSteps.popLast() else { return }
             switch step {
             case .color(var c):
-                if let t = c.tone { keepTone(t.after, of: t.layer) } else { setColors(c.after) }
+                apply(c, back: false)
                 c.layer = r.latestDocument.id
                 c.session = loadSession
                 c.mark = r.latestDocument.lastEditID
                 c.at = .distantPast
                 colorUndo.append(c)
-                UIAccessibility.post(notification: .announcement,
-                                     argument: c.tone == nil ? "Color redone" : "Adjustment redone")
+                UIAccessibility.post(notification: .announcement, argument: "\(c.name) redone")
                 return
             case .canvas:
                 // Something new was done on the layer since: nothing
@@ -5320,7 +5486,24 @@ final class CanvasViewController: UIViewController {
         var mark: Int?
         /// A layer's levels, curve and threshold changed (not colors).
         var tone: (layer: UUID, before: LayerTone?, after: LayerTone?)? = nil
+        /// The reference images changed (not colors).
+        var references: (before: [ReferenceImage], after: [ReferenceImage])? = nil
+
+        /// What it is called aloud.
+        var name: String { tone != nil ? "Adjustment" : references != nil ? "Reference image" : "Color" }
     }
+
+    /// What a step changed put back (Undo), or made again (Redo).
+    private func apply(_ step: ColorStep, back: Bool) {
+        if let t = step.tone {
+            keepTone(back ? t.before : t.after, of: t.layer)
+        } else if let r = step.references {
+            keepReferences(back ? r.before : r.after)
+        } else {
+            setColors(back ? step.before : step.after)
+        }
+    }
+
     private enum RedoStep { case canvas, color(ColorStep) }
     private var colorUndo: [ColorStep] = []
     /// What Redo puts back, newest last: the open layer's edits (the
@@ -5392,10 +5575,9 @@ final class CanvasViewController: UIViewController {
     private func undoColorStep() -> Bool {
         guard let step = colorUndo.last, isNewest(step) else { return false }
         colorUndo.removeLast()
-        if let t = step.tone { keepTone(t.before, of: t.layer) } else { setColors(step.before) }
+        apply(step, back: true)
         redoSteps.append(.color(step))
-        UIAccessibility.post(notification: .announcement,
-                             argument: step.tone == nil ? "Color undone" : "Adjustment undone")
+        UIAccessibility.post(notification: .announcement, argument: "\(step.name) undone")
         return true
     }
 
@@ -7608,8 +7790,13 @@ extension CanvasViewController: UIDropInteractionDelegate {
         let point = session.location(in: interaction.view ?? view)
         // Delivered on the main queue.
         _ = session.loadObjects(ofClass: UIImage.self) { [weak self] items in
-            guard let image = items.compactMap({ $0 as? UIImage }).first else { return }
-            self?.placeImage(image, at: point)
+            let images = items.compactMap { $0 as? UIImage }
+            guard let self = self, let image = images.first else { return }
+            if self.referenceOverlay.isShown {
+                self.addReferences(images, at: point)
+            } else {
+                self.placeImage(image, at: point)
+            }
         }
     }
 }
@@ -7623,6 +7810,8 @@ extension CanvasViewController: UIGestureRecognizerDelegate {
         if g === sidebarPan || g === toolPull || g === activeTrayPan || isColorPull(g) { return slidesSidebar(touch) }
         // The stamp's own touches (on it, or the Pencil) are the stamp's.
         if stampMode && stampOverlay.claims(touch) { return false }
+        // So are a reference image's, once it is picked.
+        if referenceOverlay.claims(touch) { return false }
         // A palm resting while the Pencil draws does not slide the page.
         guard g === panGesture else { return true }
         return touch.majorRadius - touch.majorRadiusTolerance < 55

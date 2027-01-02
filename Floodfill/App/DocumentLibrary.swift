@@ -52,6 +52,7 @@ final class DocumentLibrary {
         folder = base.appendingPathComponent("Drawings", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         reload()
+        sweepReferences()
     }
 
     private func url(_ id: UUID, _ ext: String) -> URL {
@@ -320,6 +321,47 @@ final class DocumentLibrary {
         }
     }
 
+    // MARK: Reference images
+
+    /// Keeps a reference image's picture (ReferenceImages.kept); the
+    /// caller puts the image in its project.
+    func writeReference(_ id: UUID, _ data: Data) {
+        let file = url(id, "reference")
+        queue.async { try? data.write(to: file, options: .atomic) }
+    }
+
+    /// A reference image's picture, read once the writes queued so far are
+    /// done; `done` runs on the main queue.
+    func readReference(_ id: UUID, then done: @escaping (UIImage?) -> Void) {
+        let file = url(id, "reference")
+        queue.async {
+            let data = try? Data(contentsOf: file)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let image = data.flatMap { UIImage(data: $0) }
+                let ready = image?.preparingForDisplay() ?? image
+                DispatchQueue.main.async { done(ready) }
+            }
+        }
+    }
+
+    /// Deletes the pictures of reference images no project has any more.
+    func deleteReferences(_ ids: [UUID]) {
+        let kept = Set(stacks.flatMap { ($0.references ?? []).map(\.id) })
+        let files = ids.filter { !kept.contains($0) }.map { url($0, "reference") }
+        guard !files.isEmpty else { return }
+        queue.async { for f in files { try? FileManager.default.removeItem(at: f) } }
+    }
+
+    /// The pictures left of reference images deleted when the app was
+    /// ended before it let go of them (deleting one can be undone until
+    /// then). Not when a project's file can't be read: they may be its.
+    private func sweepReferences() {
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        guard files.filter({ $0.pathExtension == "layers" }).count == stacks.count else { return }
+        deleteReferences(files.filter { $0.pathExtension == "reference" }
+            .compactMap { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) })
+    }
+
     /// Takes a row out of a layered scrap: a layer's drawing and picture,
     /// or a folder with all it holds. The scrap keeps at least one layer
     /// (the caller checks).
@@ -555,6 +597,7 @@ final class DocumentLibrary {
         let own = ["carnet", "json", "jpg", "canvas"].reduce(0) { $0 + size(url(id, $1)) }
         if let s = stack(id) {
             return own + size(url(id, "layers"))
+                + (s.references ?? []).reduce(0) { $0 + size(url($1.id, "reference")) }
                 + s.allLayerIDs.reduce(0) { $0 + bytesOnDisk($1) + size(layerPictureURL($1)) }
         }
         return own
@@ -748,6 +791,7 @@ final class DocumentLibrary {
             let file = url(id, "layers")
             queue.async { try? FileManager.default.removeItem(at: file) }
             for l in s.allLayerIDs { deleteLayerFiles(l) }
+            deleteReferences((s.references ?? []).map(\.id))
         }
         entries.removeAll { $0.id == id }
         rebuildItems()
@@ -824,6 +868,13 @@ final class DocumentLibrary {
         s.rows = s.rows.map { $0.copied(&map) }
         s.unassigned = s.unassigned?.map { $0.copied(&map) }
         s.planning = s.planning?.copied(&map)
+        s.references = s.references?.map { r in
+            var r = r
+            let to = UUID()
+            map[r.id] = to
+            r.id = to
+            return r
+        }
         s.id = map[id]!
         s.current = s.current.flatMap { map[$0] }
         s.pictureOf = Dictionary(uniqueKeysWithValues: s.pictureOf.compactMap { k, v in map[k].map { ($0, v) } })
@@ -884,7 +935,7 @@ final class DocumentLibrary {
             var ok = true
             var made: [URL] = []
             for (from, to) in ids {
-                for ext in ["carnet", "jpg", "canvas", "layer.png", "image"] {
+                for ext in ["carnet", "jpg", "canvas", "layer.png", "image", "reference"] {
                     let a = folder.appendingPathComponent("\(from.uuidString).\(ext)")
                     let b = folder.appendingPathComponent("\(to.uuidString).\(ext)")
                     guard fm.fileExists(atPath: a.path) else { continue }
@@ -986,6 +1037,13 @@ final class DocumentLibrary {
                 }
                 walk(&s.rows)
                 if var u = s.unassigned { walk(&u); s.unassigned = u }
+                // (The reference images stay whole, where they lie.)
+                s.references = s.references?.map { r in
+                    var r = r
+                    let m = r.placement.middle - shift
+                    r.placement.center = [m.x, m.y]
+                    return r
+                }
                 s.guides = s.guides?.compactMap { g in
                     var g = g
                     g.position -= g.vertical ? shift.x : shift.y

@@ -299,8 +299,11 @@ final class CanvasView: MTKView {
         return super.gestureRecognizerShouldBegin(g)
     }
 
+    /// Whether a touch is a reference image's, picked up over the canvas.
+    var yieldsTouch: ((UITouch) -> Bool)?
+
     private func accepts(_ t: UITouch) -> Bool {
-        if drawingDisabled { return false }
+        if drawingDisabled || yieldsTouch?(t) == true { return false }
         if layerTapMode || textMode { return t.type == .pencil || t.type == .direct || t.type == .indirectPointer }
         if stampMode { return false }
         #if targetEnvironment(simulator)

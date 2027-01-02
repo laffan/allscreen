@@ -50,6 +50,7 @@
 		6C05DCC5A4F57A4ACCFC8425 /* NightMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C3E76C05FA4098A7125D06F /* NightMode.swift */; };
 		94CC7F472A3432FB16156160 /* BackgroundPatternPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3C2CAC4A5B3E14B89057EDA /* BackgroundPatternPanel.swift */; };
 		086D5C4B2D8839D331948536 /* ToneTray.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6B14C0E0180A6B7B6B433D8 /* ToneTray.swift */; };
+		EBA06B76D121F593ADA1354E /* ReferenceImages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81532D20A23FDC65FA08A759 /* ReferenceImages.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -105,6 +106,7 @@
 		0C3E76C05FA4098A7125D06F /* NightMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NightMode.swift"; sourceTree = "<group>"; };
 		E3C2CAC4A5B3E14B89057EDA /* BackgroundPatternPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BackgroundPatternPanel.swift"; sourceTree = "<group>"; };
 		B6B14C0E0180A6B7B6B433D8 /* ToneTray.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ToneTray.swift"; sourceTree = "<group>"; };
+		81532D20A23FDC65FA08A759 /* ReferenceImages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ReferenceImages.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -177,6 +179,7 @@
 				0C3E76C05FA4098A7125D06F /* NightMode.swift */,
 				E3C2CAC4A5B3E14B89057EDA /* BackgroundPatternPanel.swift */,
 				B6B14C0E0180A6B7B6B433D8 /* ToneTray.swift */,
+				81532D20A23FDC65FA08A759 /* ReferenceImages.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -327,6 +330,7 @@
 				6C05DCC5A4F57A4ACCFC8425 /* NightMode.swift in Sources */,
 				94CC7F472A3432FB16156160 /* BackgroundPatternPanel.swift in Sources */,
 				086D5C4B2D8839D331948536 /* ToneTray.swift in Sources */,
+				EBA06B76D121F593ADA1354E /* ReferenceImages.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

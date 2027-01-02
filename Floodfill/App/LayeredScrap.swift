@@ -149,6 +149,11 @@ struct LayerStack: Codable {
     /// every group on screen and is in no export, film or color version,
     /// nor counted among the groups (nil: none yet; see `planningGroup`).
     var planning: LayerNode? = nil
+    /// The reference images, bottom first, and how strongly they show
+    /// (ReferenceImages.swift): on screen only, while they are asked for.
+    /// Nil: none, and the usual.
+    var references: [ReferenceImage]? = nil
+    var referenceOpacity: Float? = nil
 
     // MARK: The planning layer
 
