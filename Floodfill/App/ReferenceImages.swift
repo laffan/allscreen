@@ -47,10 +47,13 @@ enum ReferenceImages {
         return (data, Int(size.width), Int(size.height))
     }
 
-    /// Where a new one goes: half the page's size, its middle at `center`.
-    static func placed(width: Int, height: Int, on page: SIMD2<Float>, at center: SIMD2<Float>) -> LayerPlacement {
-        let k = 0.5 * min(page.x / Float(max(width, 1)), page.y / Float(max(height, 1)))
-        return LayerPlacement(center: center, scale: max(k, 1e-4), rotation: 0)
+    /// Where a new one goes: half the page's size, its middle at `center`,
+    /// turned `rotation` (upright on the screen: PageTurn.upright).
+    static func placed(width: Int, height: Int, on page: SIMD2<Float>, at center: SIMD2<Float>,
+                       rotation: Float) -> LayerPlacement {
+        let room = PageTurn.size(page, at: rotation)
+        let k = 0.5 * min(room.x / Float(max(width, 1)), room.y / Float(max(height, 1)))
+        return LayerPlacement(center: center, scale: max(k, 1e-4), rotation: rotation)
     }
 }
 

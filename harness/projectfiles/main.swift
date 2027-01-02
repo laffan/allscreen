@@ -202,4 +202,34 @@ do {
     check(leak?.mask.filter { $0 == 255 }.count == w * h - 35, "a gap: the fill runs out (all but the 35 ink pixels left of the ring)")
 }
 
+// The page turned on the screen: new text and images come in upright.
+do {
+    let quarter = Float.pi / 2, degree = Float.pi / 180
+    check([0, 30, 44, 46, 90, 134, 136, 180, -180, 226, 270, -90, -44, 360, 450].map { PageTurn.quarters($0 * degree) }
+        == [0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 0, 0, 1], "the nearest quarter")
+    for q in 0..<4 {
+        let turn = Float(q) * quarter + 10 * degree, up = PageTurn.upright(turn)
+        // Its own right, on the page and then on the screen: right again.
+        let seen = PageTurn.rotated(PageTurn.rotated(SIMD2<Float>(1, 0), by: up), by: Float(q) * quarter)
+        check(abs(seen.x - 1) < 1e-5 && abs(seen.y) < 1e-5, "upright at \(q) quarters: \(seen)")
+        check(abs(up) <= Float.pi, "a turn of at most half")
+    }
+    let page = SIMD2<Float>(3300, 5100), middle = SIMD2<Float>(1000, 2000)
+    check(PageTurn.size(page, at: -quarter) == SIMD2<Float>(5100, 3300), "on its side")
+    check(PageTurn.size(page, at: .pi) == page, "upside down, as wide")
+    // A box as wide as the page along its own width has its middle halfway.
+    for r in [0, quarter, .pi, -quarter] as [Float] {
+        let wide = PageTurn.size(page, at: r).x
+        let c = PageTurn.fromEdge(middle, width: wide, rotation: r, page: page)
+        let side = PageTurn.quarters(r) % 2 == 1
+        check(c == (side ? SIMD2<Float>(middle.x, 2550) : SIMD2<Float>(1650, middle.y)), "across the page at \(r)")
+        // A narrower one starts where its lines do.
+        let n = PageTurn.fromEdge(middle, width: 1000, rotation: r, page: page) ?? middle
+        let start = n + PageTurn.rotated(SIMD2<Float>(-500, 0), by: r)
+        let edge: Float = r == 0 ? start.x : r == quarter ? start.y : r == .pi ? page.x - start.x : page.y - start.y
+        check(abs(edge) < 0.01, "starts at the page's edge at \(r): \(start)")
+    }
+    check(PageTurn.fromEdge(middle, width: 1000, rotation: 0.3, page: page) == nil, "askew: left alone")
+}
+
 if failures == 0 { print("projectfiles: OK") } else { print("projectfiles: \(failures) failed"); exit(1) }

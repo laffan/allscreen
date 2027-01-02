@@ -12,6 +12,56 @@
 
 import Foundation
 
+/// The page as it is turned on the screen (radians, clockwise), to the
+/// nearest quarter: which way up a project is. Its thumbnail shows it that
+/// way, and new text and images come in upright for it.
+enum PageTurn {
+    /// The quarter turns nearest `turn`, 0...3.
+    static func quarters(_ turn: Float) -> Int {
+        guard turn.isFinite else { return 0 }
+        let t = atan2(sin(turn), cos(turn))
+        return (Int((t / (.pi / 2)).rounded()) % 4 + 4) % 4
+    }
+
+    /// The turn on the page that is upright on the screen with the page
+    /// turned `turn`: the nearest quarter, turned back.
+    static func upright(_ turn: Float) -> Float {
+        switch quarters(turn) {
+        case 1: return -.pi / 2
+        case 2: return .pi
+        case 3: return .pi / 2
+        default: return 0
+        }
+    }
+
+    /// `v` turned by `rotation`.
+    static func rotated(_ v: SIMD2<Float>, by rotation: Float) -> SIMD2<Float> {
+        let c = cos(rotation), s = sin(rotation)
+        return SIMD2<Float>(c * v.x - s * v.y, s * v.x + c * v.y)
+    }
+
+    /// A page's (or picture's) width and height as something turned
+    /// `rotation` on it has them: changed over when it lies on its side.
+    static func size(_ page: SIMD2<Float>, at rotation: Float) -> SIMD2<Float> {
+        quarters(rotation) % 2 == 1 ? SIMD2<Float>(page.y, page.x) : page
+    }
+
+    /// The middle of a box `width` wide, turned `rotation`, moved along
+    /// its own width to start at the page's edge (`middle` elsewhere on
+    /// the page). Nil unless it is square to the page.
+    static func fromEdge(_ middle: SIMD2<Float>, width: Float, rotation: Float,
+                         page: SIMD2<Float>) -> SIMD2<Float>? {
+        let q = quarters(rotation)
+        guard abs(sin(rotation - Float(q) * .pi / 2)) < 1e-4 else { return nil }
+        switch q {
+        case 1: return SIMD2<Float>(middle.x, width / 2)
+        case 2: return SIMD2<Float>(page.x - width / 2, middle.y)
+        case 3: return SIMD2<Float>(middle.x, page.y - width / 2)
+        default: return SIMD2<Float>(width / 2, middle.y)
+        }
+    }
+}
+
 /// A Photoshop file's layers as read (PSDFile.read), top first.
 struct PSDPicture {
     struct Row {

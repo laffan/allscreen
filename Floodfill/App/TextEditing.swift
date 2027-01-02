@@ -26,9 +26,9 @@ final class TextEditorOverlay: UIView, UITextViewDelegate {
     var onOptions: ((UIView) -> Void)?
     /// A canvas point (canvas pixels) where the canvas view shows it.
     var mapping: ((SIMD2<Float>) -> CGPoint)?
-    /// The page's width, canvas pixels: text typed or pasted on past
-    /// twice it wraps at it (TextLayers.runsOffPage).
-    var pageWidth: Float = 0
+    /// The page's size, canvas pixels: text typed or pasted on past
+    /// twice its width wraps at it (TextLayers.runsOffPage).
+    var page = SIMD2<Float>(0, 0)
 
     /// The text as set so far (nil when not setting text).
     private(set) var text: TextLayer?
@@ -249,11 +249,11 @@ final class TextEditorOverlay: UIView, UITextViewDelegate {
     func textViewDidChange(_ textView: UITextView) {
         guard var t = text else { return }
         // (Text already that wide, its wrapping turned off, stays so.)
-        let wasOff = TextLayers.runsOffPage(t, pageWidth: pageWidth)
+        let wasOff = TextLayers.runsOffPage(t, page: page)
         t.text = textView.text ?? ""
         t = TextLayers.remeasured(t)
         // A paragraph or two pasted in wraps at the page's width.
-        if !wasOff, TextLayers.runsOffPage(t, pageWidth: pageWidth) { t = TextLayers.wrapped(t, pageWidth: pageWidth) }
+        if !wasOff, TextLayers.runsOffPage(t, page: page) { t = TextLayers.wrapped(t, page: page) }
         text = t
         refresh()
     }
@@ -325,8 +325,8 @@ final class TextOptionsViewController: UITableViewController {
     private var text: TextLayer
     private let dpi: Float
     private let units: PrintUnits
-    /// The page's width, canvas pixels: what Wrap Lines wraps at first.
-    private let pageWidth: Float
+    /// The page's size, canvas pixels: Wrap Lines wraps at its width first.
+    private let page: SIMD2<Float>
 
     private let sizeField = UITextField()
     private let sizeStepper = UIStepper()
@@ -343,11 +343,11 @@ final class TextOptionsViewController: UITableViewController {
     private let wrapSwitch = UISwitch()
     private let widthField = UITextField()
 
-    init(text: TextLayer, dpi: Float, units: PrintUnits, pageWidth: Float) {
+    init(text: TextLayer, dpi: Float, units: PrintUnits, page: SIMD2<Float>) {
         self.text = text
         self.dpi = dpi
         self.units = units
-        self.pageWidth = pageWidth
+        self.page = page
         super.init(style: .insetGrouped)
         title = "Text Options"
         preferredContentSize = CGSize(width: 360, height: 470)
@@ -460,7 +460,7 @@ final class TextOptionsViewController: UITableViewController {
         if wrapSwitch.isOn {
             // As wide as the page, the box across it; its sides' handles
             // (or Width) change that.
-            text = TextLayers.wrapped(text, pageWidth: pageWidth > 0 ? pageWidth : text.boxSize.x)
+            text = TextLayers.wrapped(text, page: page)
         } else {
             text.wrap = nil
         }

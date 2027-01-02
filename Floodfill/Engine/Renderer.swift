@@ -2237,19 +2237,27 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     /// Where a picture `size` pixels across first goes: fitted inside what
     /// shows of the canvas (at most its own size), centred on `viewPoint`
-    /// (view points) when given, else on the middle of what shows. Its
-    /// scale is canvas pixels per pixel of the picture.
-    func fittedPose(size: SIMD2<Float>, atViewPoint viewPoint: CGPoint? = nil, scale: CGFloat = 1) -> PiecePose {
-        // The visible part of the canvas, in canvas pixels.
+    /// (view points) when given, else on the middle of what shows, turned
+    /// `rotation` on the canvas. Its scale is canvas pixels per pixel of
+    /// the picture.
+    func fittedPose(size: SIMD2<Float>, rotation: Float = 0, atViewPoint viewPoint: CGPoint? = nil,
+                    scale: CGFloat = 1) -> PiecePose {
+        // Nearer on its side than upright: its width and height change over.
+        func onSide(_ turn: Float) -> Bool { abs(sin(turn)) > abs(cos(turn)) }
+        func swapped(_ v: SIMD2<Float>) -> SIMD2<Float> { SIMD2<Float>(v.y, v.x) }
+        // The visible part of the canvas, in canvas pixels (the page's
+        // turn taken to the nearest quarter).
         let m = displayMapping()
         let area = fitArea()
-        let lo = pointwiseMax((area.origin - m.offset) / m.scale, SIMD2<Float>(0, 0))
-        let hi = pointwiseMin((area.origin + area.size - m.offset) / m.scale,
-                          SIMD2<Float>(Float(canvasWidth), Float(canvasHeight)))
+        let middle = (unturned(area.origin + area.size * 0.5) - m.offset) / m.scale
+        let half = (onSide(viewTurn) ? swapped(area.size) : area.size) * 0.5 / m.scale
+        let lo = pointwiseMax(middle - half, SIMD2<Float>(0, 0))
+        let hi = pointwiseMin(middle + half, SIMD2<Float>(Float(canvasWidth), Float(canvasHeight)))
         let seen = pointwiseMax(hi - lo, SIMD2<Float>(1, 1))
-        let fit = min(seen.x / max(size.x, 1), seen.y / max(size.y, 1)) * 0.7
+        let across = onSide(rotation) ? swapped(size) : size
+        let fit = min(seen.x / max(across.x, 1), seen.y / max(across.y, 1)) * 0.7
         let center = viewPoint.map { canvasPoint(fromViewPoint: $0, scale: scale) } ?? (lo + hi) * 0.5
-        return PiecePose(center: center, scale: min(fit, 1), rotation: 0)
+        return PiecePose(center: center, scale: min(fit, 1), rotation: rotation)
     }
 
     /// Floats a picture layer (see PictureLayers) to be moved, turned and

@@ -2868,7 +2868,8 @@ final class CanvasViewController: UIViewController {
         let size = open.size, docScale = open.scale
         let name = Self.unusedName("Image", in: s)
         let pixels = SIMD2<Float>(Float(width), Float(height))
-        let pose = r.fittedPose(size: pixels, atViewPoint: point, scale: scale)
+        // Upright on the screen, however the page is turned.
+        let pose = r.fittedPose(size: pixels, rotation: PageTurn.upright(r.viewTurn), atViewPoint: point, scale: scale)
         // (Canvas pixels; the layer keeps where it sits in project pixels.)
         let k = canvasPerProjectPixel
         // The layer left is kept as ink, to show under the new one at once.
@@ -2878,7 +2879,8 @@ final class CanvasViewController: UIViewController {
         let below = stack.slot(of: open.id) ?? LayerSlot(folder: stack.groups.first?.id, index: 0)
         let doc = r.newDocument(scale: docScale, name: name, size: size)
         let layer = ImageLayer(width: width, height: height,
-                               placement: LayerPlacement(center: pose.center / k, scale: pose.scale / k, rotation: 0))
+                               placement: LayerPlacement(center: pose.center / k, scale: pose.scale / k,
+                                                         rotation: pose.rotation))
         library.addImageLayer(doc, image: layer, original: original, to: stack.id, at: below)
         savedAt[doc.id] = doc.modified
         inkCache = (doc.id, ink)
@@ -3125,22 +3127,25 @@ final class CanvasViewController: UIViewController {
 
     /// New text at `c` (canvas pixels): typed in the open layer's group's
     /// color, its first line starting there (or centred on it, or ending
-    /// there, as it aligns). It becomes a layer of its own once Done.
+    /// there, as it aligns), upright on the screen however the page is
+    /// turned. It becomes a layer of its own once Done.
     private func newText(at c: SIMD2<Float>) {
         guard let r = renderer, let s = currentStack else { return }
         let style = UserDefaults.standard.data(forKey: Self.textStyleKey)
             .flatMap { try? JSONDecoder().decode(TextStyle.self, from: $0) }
             ?? TextStyle(font: TextLayers.defaultFont, points: 48, lineHeight: 1.2, alignment: 0, tracking: 0)
+        let up = PageTurn.upright(r.viewTurn)
         var t = TextLayer(text: "", font: style.font, size: TextLayers.pixels(points: style.points, dpi: s.resolution),
                           lineHeight: style.lineHeight, alignment: style.alignment, tracking: style.tracking,
-                          placement: LayerPlacement(center: c, scale: 1, rotation: 0))
+                          placement: LayerPlacement(center: c, scale: 1, rotation: up))
         let box = TextLayers.measure(t)
         t.box = [box.x, box.y]
         let ax: Float = t.alignment == 1 ? 0 : t.alignment == 2 ? -1 : 1
         let line = t.size * t.lineHeight
-        t.placement = LayerPlacement(center: c + SIMD2<Float>(ax * box.x / 2, box.y / 2 - line / 2), scale: 1, rotation: 0)
+        let middle = c + PageTurn.rotated(SIMD2<Float>(ax * box.x / 2, box.y / 2 - line / 2), by: up)
+        t.placement = LayerPlacement(center: middle, scale: 1, rotation: up)
         textEdit = (nil, nil)
-        textEditor.pageWidth = Float(s.width)
+        textEditor.page = SIMD2<Float>(Float(s.width), Float(s.height))
         // (From the planning layer it goes to the top group, in its color.)
         let open = r.latestDocument.id
         let home = s.isPlanning(open) ? s.groups.first?.id ?? open : open
@@ -3160,7 +3165,7 @@ final class CanvasViewController: UIViewController {
         textEdit = (id, t)
         textHidden = id
         applyLayers()
-        textEditor.pageWidth = Float(s.width)
+        textEditor.page = SIMD2<Float>(Float(s.width), Float(s.height))
         textEditor.begin(t, color: groupColor(of: id, in: s))
     }
 
@@ -3271,7 +3276,7 @@ final class CanvasViewController: UIViewController {
     private func showTextOptions(from source: UIView) {
         guard presentedViewController == nil, let t = textEditor.text, let s = currentStack else { return }
         let options = TextOptionsViewController(text: t, dpi: s.resolution, units: s.printUnits,
-                                                pageWidth: Float(s.width))
+                                                page: SIMD2<Float>(Float(s.width), Float(s.height)))
         options.onChange = { [weak self] t in self?.textEditor.apply(t) }
         let nav = UINavigationController(rootViewController: options)
         nav.modalPresentationStyle = .popover
@@ -4343,7 +4348,8 @@ final class CanvasViewController: UIViewController {
     }
 
     /// Images dropped (at a view point) or pasted while the references
-    /// show: added to them, each half the page's size, the last one picked.
+    /// show: added to them, each half the page's size and upright on the
+    /// screen, the last one picked.
     private func addReferences(_ pictures: [UIImage], at point: CGPoint?) {
         guard editsEnabled, canvasShowing, !opening, presentedViewController == nil, let cv = canvasView,
               let s = currentStack, !pictures.isEmpty else { return }
@@ -4356,21 +4362,22 @@ final class CanvasViewController: UIViewController {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let kept = pictures.compactMap { ReferenceImages.kept($0) }
             DispatchQueue.main.async {
-                guard let self = self, let s = self.currentStack, s.id == project else { return }
+                guard let self = self, let r = self.renderer, let s = self.currentStack, s.id == project else { return }
                 guard !kept.isEmpty else {
                     self.showMessage("Can't Add Reference", "This image could not be read.")
                     return
                 }
                 let before = s.references ?? []
                 var after = before
+                let up = PageTurn.upright(r.viewTurn)
+                // Several at once: each a little down and right on the screen.
+                let step = PageTurn.rotated(PageTurn.size(page, at: up) * 0.03, by: up)
                 for (i, k) in kept.enumerated() {
-                    // Several at once: each a little down and right.
-                    let at = middle + page * (0.03 * Float(i))
-                    let r = ReferenceImage(id: UUID(), width: k.width, height: k.height,
-                                           placement: ReferenceImages.placed(width: k.width, height: k.height,
-                                                                             on: page, at: at))
-                    self.library.writeReference(r.id, k.data)
-                    after.append(r)
+                    let image = ReferenceImage(id: UUID(), width: k.width, height: k.height,
+                                               placement: ReferenceImages.placed(width: k.width, height: k.height, on: page,
+                                                                                 at: middle + step * Float(i), rotation: up))
+                    self.library.writeReference(image.id, k.data)
+                    after.append(image)
                 }
                 self.changeReferences(from: before, to: after)
                 self.referenceOverlay.pick(after.last?.id)
@@ -4981,8 +4988,7 @@ final class CanvasViewController: UIViewController {
     /// 30° square).
     private func saveTurn() {
         guard let r = renderer, var s = currentStack else { return }
-        let t = atan2(sin(r.viewTurn), cos(r.viewTurn))
-        let quarters = (Int((t / (.pi / 2)).rounded()) % 4 + 4) % 4
+        let quarters = PageTurn.quarters(r.viewTurn)
         guard (s.quarterTurns ?? 0) != quarters else { return }
         s.quarterTurns = quarters == 0 ? nil : quarters
         library.writeStack(s)
@@ -5348,15 +5354,7 @@ final class CanvasViewController: UIViewController {
             s.update(id) { $0.hidden = false }
             commitStack(s, relayer: true)
         }
-        guard r.latestDocument.id != layer else {
-            pickColor(of: id, from: swatch)
-            return
-        }
-        afterOpen = { [weak self, weak swatch] in
-            guard let swatch = swatch else { return }
-            self?.pickColor(of: id, from: swatch)
-        }
-        openDocument(layer)
+        if r.latestDocument.id != layer { openDocument(layer) }
     }
 
     /// A swatch in the top bar tapped: the color picker for its group

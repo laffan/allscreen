@@ -144,18 +144,23 @@ enum TextLayers {
         return out
     }
 
-    /// `t` wrapped at the page's width (`pageWidth`, canvas pixels): set
-    /// again with its box across the page when it is not turned (else
-    /// with its anchor kept, as remeasured keeps it).
-    static func wrapped(_ t: TextLayer, pageWidth: Float) -> TextLayer {
+    /// The page's width along a text's lines: its height, for text on its
+    /// side.
+    static func pageWidth(_ page: SIMD2<Float>, for t: TextLayer) -> Float {
+        PageTurn.size(page, at: t.placement.rotation).x
+    }
+
+    /// `t` wrapped at the page's width along its lines (`page`, canvas
+    /// pixels): set again with its box across the page when it is square
+    /// to it (else with its anchor kept, as remeasured keeps it).
+    static func wrapped(_ t: TextLayer, page: SIMD2<Float>) -> TextLayer {
         let k = max(t.placement.scale, 0.001)
         var out = t
-        out.wrap = max(pageWidth / k, t.size)
+        out.wrap = max(pageWidth(page, for: t) / k, t.size)
         out = remeasured(out)
         let r = t.placement.rotation
-        if abs(sin(r)) < 1e-4, cos(r) > 0 {
-            out.placement = LayerPlacement(center: SIMD2<Float>(out.boxSize.x * k / 2, out.placement.middle.y),
-                                           scale: out.placement.scale, rotation: r)
+        if let c = PageTurn.fromEdge(out.placement.middle, width: out.boxSize.x * k, rotation: r, page: page) {
+            out.placement = LayerPlacement(center: c, scale: out.placement.scale, rotation: r)
         }
         return out
     }
@@ -179,8 +184,9 @@ enum TextLayers {
 
     /// Unwrapped text run on past twice the page's width (a paragraph or
     /// two pasted in): it wraps at the page's width (`wrapped`).
-    static func runsOffPage(_ t: TextLayer, pageWidth: Float) -> Bool {
-        pageWidth > 0 && t.wrap == nil && t.boxSize.x * t.placement.scale > 2 * pageWidth
+    static func runsOffPage(_ t: TextLayer, page: SIMD2<Float>) -> Bool {
+        let width = pageWidth(page, for: t)
+        return width > 0 && t.wrap == nil && t.boxSize.x * t.placement.scale > 2 * width
     }
 
     /// `t` placed as the frame left it: `placement`'s scale goes into the

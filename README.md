@@ -139,7 +139,7 @@ A stroke may start off the page. It is drawn as if the page went on past its edg
 
 Reference images are a layer of their own over the canvas, for pictures to look at or trace. It is hidden until **Reference images**, under Guides in the sidebar, is turned on, and again whenever another project opens. Its images are the project's, not a color group's: they are on screen only, never in an export, a film, a Photoshop file or a project's thumbnail (`ReferenceImages.swift`).
 
-* **Add** an image by dragging it in from another app or pasting it while they show. It goes to the reference images, where otherwise it would make an image layer, and comes in at half the page's size, where it was dropped or in the middle of the view. Several dragged together all come in.
+* **Add** an image by dragging it in from another app or pasting it while they show. It goes to the reference images, where otherwise it would make an image layer, and comes in upright on the screen at half the page's size, where it was dropped or in the middle of the view. Several dragged together all come in.
 * **Tap** an image with a finger to pick it: a frame shows with its handles. Drag it to move it, a corner to size it (always evenly), or the knob to turn it (it holds at each 45°). Two fingers do all three.
 * The small **trash can** beside the picked image deletes it (so does Delete on a keyboard).
 * Tap it again, or anywhere off it, to let go of it. An image that isn't picked lets the page slide under a finger.
@@ -154,7 +154,7 @@ The menu (☰) shows the project's print size at the top ("11 × 17 in · 300 dp
 
 ### Image layers
 
-A pasted or dropped image becomes a layer of its own, like a Photoshop smart object. The original is kept at its own resolution, up to 16 megapixels. The layer is drawn from it wherever the image is placed, so moving, turning and scaling never wear it down. Its ink is the image's darkness, or its alpha where it has transparency. It first floats in the transform frame, fitted inside what shows of the page (never larger than its own pixels), and is put down at the size and place it is left at.
+A pasted or dropped image becomes a layer of its own, like a Photoshop smart object. The original is kept at its own resolution, up to 16 megapixels. The layer is drawn from it wherever the image is placed, so moving, turning and scaling never wear it down. Its ink is the image's darkness, or its alpha where it has transparency. It first floats in the transform frame, [upright](#which-way-up), fitted inside what shows of the page (never larger than its own pixels), and is put down at the size and place it is left at.
 
 An image layer is not painted on. Tap the canvas while it is open to float it in the transform frame, which offers only Cancel and Done. Merge Down draws it, at the canvas's resolution, into the layer below.
 
@@ -162,14 +162,18 @@ Image and text layers can't be drawn on. A Pencil stroke on one, or dragged from
 
 In the transform frame, and when turning the stamp, a guide or a piece in the stamp editor, holding **Shift** on a hardware keyboard turns in 45° steps only. Without Shift, the stamp and guides still hold briefly at each 45°.
 
+### Which way up
+
+Two fingers turn the page, and a project keeps its turn to the nearest quarter: that is the way up its thumbnail shows it. New text, and images pasted or dropped in (reference images too), come in upright for that same quarter turn. On a page turned on its side they are on their side in the project, and read upright on the screen. A page a few degrees off square gets them square to the page (`PageTurn` in `ProjectFiles.swift`). What is already on the page isn't turned.
+
 ### Text layers
 
-Text is typed in place, at the canvas's zoom and turn, in its group's color. **Text Options** sets:
+Text is typed in place, at the canvas's zoom and turn, in its group's color. New text starts [upright](#which-way-up). **Text Options** sets:
 * family and style;
 * size, in points at the project's resolution;
 * line height and letter spacing;
 * alignment: left, center, right or justified (both sides, a paragraph's last line left; it spreads only lines that wrap, as Text Options notes when wrapping is off);
-* wrapping, with a wrap width in the project's units. Turning **Wrap Lines** on wraps the text at the page's width, its box across the page. While lines wrap, the box has a handle on each side: drag one to change the width they wrap at (the other side stays put).
+* wrapping, with a wrap width in the project's units. Turning **Wrap Lines** on wraps the text at the page's width, its box across the page (for text on its side, the page's height). While lines wrap, the box has a handle on each side: drag one to change the width they wrap at (the other side stays put).
 
 Text pasted or typed that runs past twice the page's width without wrapping (a paragraph or two pasted in) wraps at the page's width on its own. Turned off again in Text Options, it stays unwrapped.
 
