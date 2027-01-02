@@ -1189,10 +1189,12 @@ final class GroupChipBar: UIView, UIEditMenuInteractionDelegate {
 }
 
 /// The planning layer's pill, between the menu and the first color group:
-/// its color, and an eye. The color, tapped, opens the planning layer to
-/// draw on, with its color and opacity; held, it opens into a field of
-/// colors as a group's does. The eye shows and hides the layer.
+/// its color, its name (Plan) and an eye. The name, tapped, opens the
+/// planning layer to draw on; the color, its color and opacity (held, a
+/// field of colors, as a group's). The eye shows and hides the layer.
 final class PlanningPill: UIView {
+    /// The name tapped.
+    var onOpen: (() -> Void)?
     /// The color tapped, with the swatch to point a popover at.
     var onColor: ((UIView) -> Void)?
     var onHoldColor: ((UIView, UILongPressGestureRecognizer) -> Void)?
@@ -1206,6 +1208,7 @@ final class PlanningPill: UIView {
     static let eyeWidth: CGFloat = 38
 
     let swatch = UIControl()
+    private let name = UIControl()
     private let eye = UIButton(type: .system)
 
     override init(frame: CGRect) {
@@ -1216,7 +1219,15 @@ final class PlanningPill: UIView {
         let edge = UIView()
         edge.backgroundColor = UIColor(white: 1, alpha: 0.18)
         edge.isUserInteractionEnabled = false
-        for v in [swatch, edge, eye] as [UIView] {
+        // As the groups' chips have theirs.
+        let label = UILabel()
+        label.text = "Plan"
+        label.font = .systemFont(ofSize: 15, weight: .medium)
+        label.textColor = .white
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.setContentCompressionResistancePriority(.required, for: .horizontal)
+        name.addSubview(label)
+        for v in [swatch, edge, name, eye] as [UIView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
@@ -1230,7 +1241,13 @@ final class PlanningPill: UIView {
             edge.topAnchor.constraint(equalTo: topAnchor),
             edge.bottomAnchor.constraint(equalTo: bottomAnchor),
             edge.widthAnchor.constraint(equalToConstant: 1 / max(UIScreen.main.scale, 1)),
-            eye.leadingAnchor.constraint(equalTo: edge.trailingAnchor),
+            name.leadingAnchor.constraint(equalTo: edge.trailingAnchor),
+            name.topAnchor.constraint(equalTo: topAnchor),
+            name.bottomAnchor.constraint(equalTo: bottomAnchor),
+            label.leadingAnchor.constraint(equalTo: name.leadingAnchor, constant: 10),
+            label.trailingAnchor.constraint(equalTo: name.trailingAnchor, constant: -2),
+            label.centerYAnchor.constraint(equalTo: name.centerYAnchor),
+            eye.leadingAnchor.constraint(equalTo: name.trailingAnchor),
             eye.topAnchor.constraint(equalTo: topAnchor),
             eye.bottomAnchor.constraint(equalTo: bottomAnchor),
             eye.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -1247,8 +1264,13 @@ final class PlanningPill: UIView {
         swatch.addGestureRecognizer(tap)
         swatch.isAccessibilityElement = true
         swatch.accessibilityTraits = .button
-        swatch.accessibilityLabel = "Planning layer"
-        swatch.accessibilityHint = "Opens the planning layer to draw on, with its color and opacity"
+        swatch.accessibilityLabel = "Planning layer's color"
+        swatch.accessibilityHint = "Opens the color picker, with its opacity"
+        name.addAction(UIAction { [weak self] _ in self?.onOpen?() }, for: .touchUpInside)
+        name.isAccessibilityElement = true
+        name.accessibilityTraits = .button
+        name.accessibilityLabel = "Plan"
+        name.accessibilityHint = "Opens the planning layer to draw on"
         eye.addAction(UIAction { [weak self] _ in self?.onEye?() }, for: .touchUpInside)
         show(color: .white, hidden: false, open: false)
     }
@@ -1259,7 +1281,7 @@ final class PlanningPill: UIView {
     /// being drawn on (lighter and outlined then, as a group's chip).
     func show(color: UIColor, hidden: Bool, open: Bool) {
         swatch.backgroundColor = color
-        swatch.accessibilityValue = open ? "Open" : nil
+        name.accessibilityValue = open ? "Open" : nil
         backgroundColor = UIColor(white: open ? 0.42 : 0.3, alpha: 1)
         layer.borderWidth = open ? 1.5 : 0
         layer.borderColor = UIColor(white: 1, alpha: 0.85).cgColor

@@ -58,12 +58,13 @@ Nothing drawn is changed by them: a layer keeps its levels, curve and threshold 
 
 ### Planning layer
 
-The pill between the menu button and the first color group is the planning layer: a layer to sketch on, over every color group, that doesn't print. It has a color and an eye, and no layers or name.
+The pill between the menu button and the first color group is the planning layer: a layer to sketch on, over every color group, that doesn't print. It has a color, its name (**Plan**) and an eye, and no list of layers.
 
-* **Tap the color** to draw on it: it opens as any layer does (shown, if it was hidden), and the color picker opens under it, with an **Opacity** slider below the wheel. It starts in photo blue (#A4DDED) at 50%. **Hold the color** for the field of colors, as on a group's swatch. The pill has a white outline while the planning layer is the one drawn on; tap a group's name to go back to its layer.
+* **Tap Plan** to draw on it: it opens as any layer does (shown, if it was hidden). The pill has a white outline while the planning layer is the one drawn on; tap a group's name to go back to its layer.
+* **Tap the color** for the color picker, with an **Opacity** slider below the wheel. It starts in photo blue (#A4DDED) at 50%. As with a group's swatch, this doesn't change the layer drawn on; **hold the color** for the field of colors.
 * **Tap the eye** to hide or show it.
 
-It takes every tool a layer does, and its changes of color and opacity can be undone. Text set and images added while it is open go to the top color group, as it holds only drawing. It isn't one of the five color groups, color versions leave its color alone, and no export, film or Photoshop file has it. The project's thumbnail does, as it shows the canvas. It is made in a project the first time its color or eye is tapped.
+It takes every tool a layer does, and its changes of color and opacity can be undone. Text set and images added while it is open go to the top color group, as it holds only drawing. It isn't one of the five color groups, color versions leave its color alone, and no export, film or Photoshop file has it. The project's thumbnail does, as it shows the canvas. It is made in a project the first time any part of its pill is tapped.
 
 ### Color versions
 

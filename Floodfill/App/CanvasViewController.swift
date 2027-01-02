@@ -804,11 +804,15 @@ final class CanvasViewController: UIViewController {
         groupChips.unassignedMenu = { [weak self] in self?.unassignedMenu() ?? [] }
         groupChips.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
         groupChips.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
-        // A pattern layer: how its tile repeats.
-        // The planning layer, before the groups: its color (tap it to draw
-        // on the layer and set its color and opacity) and its eye.
+        // The planning layer, before the groups: its color (tap it to set
+        // its color and opacity), its name, Plan (tap it to draw on the
+        // layer), and its eye.
         planningPill.isHidden = true
-        planningPill.onColor = { [weak self] swatch in self?.planningTapped(from: swatch) }
+        planningPill.onOpen = { [weak self] in self?.openPlanning() }
+        planningPill.onColor = { [weak self] swatch in
+            guard let self = self, !self.opening, let id = self.planningGroupID() else { return }
+            self.pickColor(of: id, from: swatch)
+        }
         planningPill.onHoldColor = { [weak self] swatch, press in
             guard let self = self, let id = self.planningGroupID() else { return }
             self.holdColor(of: id, swatch: swatch, press: press)
@@ -818,6 +822,7 @@ final class CanvasViewController: UIViewController {
             self.layerAction(.toggleHidden(id))
         }
 
+        // A pattern layer: how its tile repeats.
         patternBar.isHidden = true
         patternBar.onChange = { [weak self] mode, count in self?.setPatternRepeat(mode, count: count) }
 
@@ -5326,14 +5331,13 @@ final class CanvasViewController: UIViewController {
         return made?.id
     }
 
-    /// The planning layer's color tapped: the layer opens to draw on
-    /// (shown, if its eye was off), and its color and opacity open under
-    /// the swatch.
-    private func planningTapped(from swatch: UIView) {
+    /// Plan tapped: the planning layer opens to draw on (shown, if its eye
+    /// was off).
+    private func openPlanning() {
         if let up = layersPanel, presentedViewController === up {
-            up.dismiss(animated: false) { [weak self, weak swatch] in
-                guard let self = self, let swatch = swatch, self.presentedViewController == nil else { return }
-                self.planningTapped(from: swatch)
+            up.dismiss(animated: false) { [weak self] in
+                guard let self = self, self.presentedViewController == nil else { return }
+                self.openPlanning()
             }
             return
         }
@@ -5380,7 +5384,7 @@ final class CanvasViewController: UIViewController {
         let planning = group.map { s.isPlanning($0) } ?? false
         let picker = GroupColorViewController(color: UIColor(red: CGFloat(start.x), green: CGFloat(start.y),
                                                              blue: CGFloat(start.z), alpha: 1),
-                                              title: group == nil ? "Paper" : planning ? "Planning" : "Group Color")
+                                              title: group == nil ? "Paper" : planning ? "Plan" : "Group Color")
         if planning, let g = group {
             picker.opacity = s.planning?.opacity
             picker.onOpacity = { [weak self] o in self?.layerAction(.setOpacity(g, o)) }
