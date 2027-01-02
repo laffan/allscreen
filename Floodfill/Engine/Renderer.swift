@@ -671,6 +671,15 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var openClipLayer: UUID?
     private var openMask: UUID?
     private var layerClipPipeline: MTLRenderPipelineState?
+    /// Layers' levels, curves and thresholds: for each layer that has any,
+    /// the ink shown for each amount drawn (CARNET_TONE_FLOATS). A layer
+    /// under or over the open one is drawn from a copy of its ink made
+    /// through them (`tonedInks`, kept while neither changes); the open
+    /// one goes through them as it is composited.
+    private var layerTones: [UUID: [Float]] = [:]
+    private var tonedInks: [UUID: (from: MTLTexture, tone: [Float], texture: MTLTexture)] = [:]
+    private var layerTonePipeline: MTLRenderPipelineState?
+    private static let noTone = [Float](repeating: 0, count: Int(CARNET_TONE_FLOATS))
     /// What lies under and over the open layer (nil: it is on its own),
     /// laid at the next refresh when changed.
     private var layerRuns: (under: [LayerRun], over: [LayerRun])?
@@ -877,6 +886,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         clip.fragmentFunction = lib.makeFunction(name: "f_layerClip")
         clip.colorAttachments[0].pixelFormat = .r8Unorm
         layerClipPipeline = try device.makeRenderPipelineState(descriptor: clip)
+        // A layer's ink through its levels, curve and threshold.
+        let toned = MTLRenderPipelineDescriptor()
+        toned.vertexFunction = lib.makeFunction(name: "v_layerInk")
+        toned.fragmentFunction = lib.makeFunction(name: "f_layerTone")
+        toned.colorAttachments[0].pixelFormat = .r8Unorm
+        layerTonePipeline = try device.makeRenderPipelineState(descriptor: toned)
     }
 
     /// Creates the canvas the first time the view knows its screen.
@@ -1029,8 +1044,12 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// open (`openMask`): then it shows at 30% (the caller gives the open
     /// canvas that opacity), and its ink is taken again as it changes so
     /// the layers clipped to it follow (refreshOpenMask).
+    /// `tones`: for each layer with levels, a curve or a threshold (the
+    /// open one among them), the ink shown for each amount drawn, 0...255.
     func showLayers(under: [LayerRun], over: [LayerRun], opacity: Float, clips: [UUID: UUID] = [:],
-                    openClip: (layer: UUID, base: UUID)? = nil, openMask: UUID? = nil) {
+                    openClip: (layer: UUID, base: UUID)? = nil, openMask: UUID? = nil,
+                    tones: [UUID: [Float]] = [:]) {
+        layerTones = tones.filter { $0.value.count == Int(CARNET_TONE_STEPS) }.mapValues { $0 + [1] }
         layerRuns = (under, over)
         layerOpacity = min(max(opacity, 0), 1)
         layerClips = clips
@@ -1053,6 +1072,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     /// The canvas is a drawing on its own again.
     func showLayersAlone() {
+        layerTones = [:]
         guard layerRuns != nil || layersUnder != nil else { return }
         layerRuns = nil
         layerRunsChanged = true
@@ -1184,6 +1204,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             layersUnder = nil
             layersOver = nil
             layerGather = nil
+            tonedInks = [:]
             return
         }
         func target(_ t: MTLTexture?, _ format: MTLPixelFormat) -> MTLTexture? {
@@ -1223,6 +1244,35 @@ final class Renderer: NSObject, MTKViewDelegate {
             e.setFragmentTexture(tex, index: 0)
             e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
+        // Layers with levels, a curve or a threshold: their ink through
+        // them, which everything below draws in place of it.
+        let laid = Set((runs.under + runs.over).flatMap { $0.layers.map { $0.id } } + Array(layerClips.values))
+        tonedInks = tonedInks.filter { laid.contains($0.key) && layerTones[$0.key] != nil }
+        for (id, tone) in layerTones where laid.contains(id) {
+            guard let tex = layerInks[id]?.texture, let pipe = layerTonePipeline else { tonedInks[id] = nil; continue }
+            if let made = tonedInks[id], made.from === tex, made.tone == tone { continue }
+            // Made over in the same texture while a slider moves.
+            var made = tonedInks[id]?.texture
+            tonedInks[id] = nil
+            if made?.width != tex.width || made?.height != tex.height {
+                let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: tex.width,
+                                                                 height: tex.height, mipmapped: false)
+                d.usage = [.renderTarget, .shaderRead]
+                d.storageMode = .private
+                made = device.makeTexture(descriptor: d)
+            }
+            guard let out = made, let e = pass(out, clear: true, pipe) else { continue }
+            var L = CarnetLayerInkUniforms()
+            L.rect = SIMD4<Float>(0, 0, Float(tex.width), Float(tex.height))
+            L.target = SIMD2<Float>(Float(tex.width), Float(tex.height))
+            e.setVertexBytes(&L, length: MemoryLayout<CarnetLayerInkUniforms>.stride, index: 0)
+            e.setFragmentBytes(&L, length: MemoryLayout<CarnetLayerInkUniforms>.stride, index: 0)
+            e.setFragmentBytes(tone, length: tone.count * MemoryLayout<Float>.stride, index: 1)
+            e.setFragmentTexture(tex, index: 0)
+            e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            e.endEncoding()
+            tonedInks[id] = (tex, tone, out)
+        }
         // Clipped layers first: each one's ink where the layer clipping it
         // has ink (none where that has none, or isn't kept yet). The
         // layers clipping them are masks, not drawn (the open one at 30%).
@@ -1232,7 +1282,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         if !layerClips.isEmpty, let clipPipe = layerClipPipeline {
             for l in (runs.under + runs.over).flatMap({ $0.layers }) {
                 guard let b = layerClips[l.id] else { continue }
-                guard let k = layerInks[l.id], let tex = k.texture, let bk = layerInks[b], let btex = bk.texture else {
+                guard let k = layerInks[l.id], let tex = shownInk(l.id), let bk = layerInks[b], let btex = shownInk(b) else {
                     clippedAway.insert(l.id)
                     continue
                 }
@@ -1265,7 +1315,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     guard l.opacity > 0, !clippedAway.contains(l.id) else { return nil }
                     if masks.contains(l.id) && l.id != openMask { return nil }
                     if let c = clippedInks[l.id] { return (c.texture, c.origin, l.opacity) }
-                    guard let k = layerInks[l.id], let tex = k.texture else { return nil }
+                    guard let k = layerInks[l.id], let tex = shownInk(l.id) else { return nil }
                     return (tex, k.origin, l.id == openMask ? l.opacity * 0.3 : l.opacity)
                 }
                 if inks.count == 1, let one = inks.first, let e = e {
@@ -1299,6 +1349,18 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
     }
 
+    /// A kept layer's ink as it is shown: through its levels, curve and
+    /// threshold if it has any (once encodeLayerRuns has made that copy).
+    private func shownInk(_ id: UUID) -> MTLTexture? {
+        guard let t = layerInks[id]?.texture else { return nil }
+        if let toned = tonedInks[id], toned.from === t { return toned.texture }
+        return t
+    }
+
+    /// The open layer's levels, curve and threshold, as k_composite and
+    /// f_display take them.
+    private var openTone: [Float] { layerTones[document.id] ?? Self.noTone }
+
     /// The layered scrap's other layers, when they fit the canvas.
     private var shownLayers: (under: MTLTexture, over: MTLTexture)? {
         guard let u = layersUnder, let o = layersOver, canvasWidth > 0,
@@ -1309,14 +1371,17 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     /// k_composite's layer textures: the other layers, or a stand-in it
-    /// never reads (its flags say whether it does).
+    /// never reads (its flags say whether it does); and the open layer's
+    /// tone.
     private func bindLayers(_ enc: MTLComputeCommandEncoder, _ layers: (under: MTLTexture, over: MTLTexture)?) {
         enc.setTexture(layers?.under ?? untorn, index: Int(TEX_LAYERS_UNDER))
         enc.setTexture(layers?.over ?? untorn, index: Int(TEX_LAYERS_OVER))
         // The clipping layer's ink, when the open layer is clipped (see
         // clipOpenLayer); else a stand-in it never reads.
-        let clip = openClipBase.flatMap { layerInks[$0]?.texture }
+        let clip = openClipBase.flatMap { shownInk($0) }
         enc.setTexture(clip ?? untorn, index: Int(TEX_LAYER_CLIP))
+        let tone = openTone
+        enc.setBytes(tone, length: tone.count * MemoryLayout<Float>.stride, index: Int(BUF_TONE))
     }
 
     /// k_composite's clip of the open layer, when a clipping layer clips
@@ -4241,6 +4306,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 re.setFragmentBytes(&du, length: MemoryLayout<CarnetDisplayUniforms>.stride, index: 0)
                 var warp = pieceWarp(floating?.0, styled: true)
                 re.setFragmentBytes(&warp, length: MemoryLayout<CarnetPieceWarp>.stride, index: 1)
+                let tone = openTone
+                re.setFragmentBytes(tone, length: tone.count * MemoryLayout<Float>.stride, index: 2)
                 re.setFragmentTexture(display, index: 0)
                 re.setFragmentTexture(preview?.1 ?? display, index: 1)
                 re.setFragmentTexture(preview?.2 ?? display, index: 2)
@@ -4971,6 +5038,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // No piece: the copies' warp is all zero, but f_display reads it.
         var warp = pieceWarp(nil, styled: false)
         re.setFragmentBytes(&warp, length: MemoryLayout<CarnetPieceWarp>.stride, index: 1)
+        re.setFragmentBytes(Self.noTone, length: Self.noTone.count * MemoryLayout<Float>.stride, index: 2)
         for i in 0...12 { re.setFragmentTexture(image, index: i) }
         re.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         re.endEncoding()

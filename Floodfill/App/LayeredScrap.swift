@@ -53,6 +53,10 @@ struct LayerNode: Codable, Equatable {
     /// A pattern layer (its drawing repeats a tile; the drawing keeps the
     /// repeat, this is for showing it without opening the layer).
     var pattern: Bool? = nil
+    /// The layer's levels, curve and threshold (nil: none). Its drawing
+    /// and picture stay as they were made; these are laid over them on
+    /// screen and in exports.
+    var tone: LayerTone? = nil
 }
 
 extension LayerNode {
@@ -954,6 +958,15 @@ extension LayerStack {
 }
 
 extension LayerPictures {
+    /// A picture of ink (black, alpha the ink) through a layer's levels,
+    /// curve and threshold (nil: as it is).
+    static func toned(_ image: CGImage, _ tone: LayerTone?) -> CGImage {
+        guard let t = tone, !t.isNeutral else { return image }
+        var c = coverage(image, width: image.width, height: image.height)
+        Coverage.tone(&c, t)
+        return Self.image(straight: Coverage.rgba(c), width: image.width, height: image.height) ?? image
+    }
+
     /// A picture's ink (its alpha), stretched over width x height.
     static func coverage(_ image: CGImage, width: Int, height: Int) -> [UInt8] {
         var out = [UInt8](repeating: 0, count: max(width, 0) * max(height, 0))
@@ -991,6 +1004,7 @@ extension LayerPictures {
                 guard let image = pictures[l.id], !s.isClippedAway(l.id, clips: clips) else { continue }
                 autoreleasepool {
                     var c = coverage(image, width: width, height: height)
+                    Coverage.tone(&c, s.node(l.id)?.tone)
                     if let b = clips[l.id] {
                         guard let mask = bases[b] else { return }
                         Coverage.clip(&c, by: mask)

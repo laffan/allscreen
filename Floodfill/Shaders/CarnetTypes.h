@@ -150,6 +150,13 @@
 #define BUF_STAMP       9   // CarnetStampUniforms
 #define BUF_TIP         10  // CarnetTipParams (k_tip)
 #define BUF_TIP2        11  // CarnetTipParams: a dual brush's second brush (k_tip)
+#define BUF_TONE        12  // the open layer's tone (k_composite), see CARNET_TONE_FLOATS
+
+// A layer's levels, curve and threshold (the app's LayerTone) as the GPU
+// takes them: the ink shown for each amount drawn, 0/255 ... 255/255, then
+// 1 when they are to be used (0: the ink as drawn).
+#define CARNET_TONE_STEPS  256
+#define CARNET_TONE_FLOATS 257
 
 // Per-tile feedback from the ink passes.
 #define CARNET_TILE_WET      1   // surface water remains
@@ -401,6 +408,9 @@ typedef struct {
 // an open picture layer): into a texture the clipped layer's size.
 // `target` is that size; `unused` is the clipped ink's own top left on
 // the canvas.
+
+// f_layerTone: a layer's ink (texture 0, over `rect`) through its tone
+// (buffer 1: CARNET_TONE_FLOATS), into a texture its size.
 
 // k_inkTake: the open layer's coverage (the alpha of a CLEAR composite in
 // TEX_DISPLAY) from canvas pixel (rect.x, rect.y) on, into TEX_LAYER_INK

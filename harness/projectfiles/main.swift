@@ -49,6 +49,55 @@ check(Array(comp[4..<8]) == [128, 0, 128, 255], "half blue over red")
 let clear = Coverage.composite([([128], SIMD3(0, 0, 0), 1)], canvas: nil, count: 1)
 check(clear == [0, 0, 0, 128], "no canvas: premultiplied ink alone")
 
+// A layer's levels, curve and threshold. Coverage 255 is black (tone 0).
+do {
+    check(LayerTone().isNeutral && LayerTone().trimmed == nil, "nothing set changes nothing")
+    check(LayerTone().bytes() == (0...255).map { UInt8($0) }, "the identity, exactly")
+    check(LayerTone(levels: LayerTone.Levels(), curve: LayerTone.straight).trimmed == nil, "neutral parts are dropped")
+    // Levels: tones at the black point and darker are solid, at the white
+    // point and lighter gone; halfway between, half.
+    let l = LayerTone(levels: LayerTone.Levels(black: 51.0 / 255, gamma: 1, white: 153.0 / 255)).bytes()
+    check(l[255] == 255 && l[204] == 255 && l[102] == 0 && l[1] == 0 && l[0] == 0, "levels: the ends")
+    check(l[153] == 128 || l[153] == 127, "levels: halfway \(l[153])")
+    let light = LayerTone(levels: LayerTone.Levels(black: 0, gamma: 2, white: 1)).bytes()
+    check(light[128] < 90 && light[255] == 255 && light[0] == 0, "gamma over 1 lightens: \(light[128])")
+    let dark = LayerTone(levels: LayerTone.Levels(black: 0, gamma: 0.5, white: 1)).bytes()
+    check(dark[128] > 180, "gamma under 1 darkens: \(dark[128])")
+    let crossed = LayerTone.Levels(black: 0.8, gamma: 1, white: 0.2)
+    check(crossed.tone(0.9) == 1 && crossed.tone(0.5) == 0, "crossed ends stay finite")
+    // Threshold: darker than it is solid, the rest bare.
+    let h = LayerTone(threshold: LayerTone.usualThreshold).bytes()
+    check(Set(h) == [0, 255] && h[127] == 0 && h[128] == 255, "threshold splits at 128: \(h[127]) \(h[128])")
+    let all = LayerTone(threshold: 1).bytes()
+    check(all[0] == 0 && all[1] == 255, "threshold at the top: every mark solid, bare paper bare")
+    // A curve goes through its points, and rises all the way when they do.
+    let pts = [LayerTone.Point(x: 0, y: 0), LayerTone.Point(x: 0.2, y: 0.05), LayerTone.Point(x: 0.25, y: 0.7),
+               LayerTone.Point(x: 1, y: 1)]
+    for p in pts { check(abs(LayerTone.value(of: pts, at: p.x) - p.y) < 1e-4, "through \(p)") }
+    let ys = (0...500).map { LayerTone.value(of: pts, at: Float($0) / 500) }
+    check(zip(ys, ys.dropFirst()).allSatisfy { $0 <= $1 + 1e-5 }, "a rising curve never dips")
+    check(ys.allSatisfy { $0 >= 0 && $0 <= 1 }, "and stays in range")
+    check(abs(LayerTone.value(of: LayerTone.straight, at: 0.37) - 0.37) < 1e-5, "straight")
+    let bump = [LayerTone.Point(x: 0, y: 0), LayerTone.Point(x: 0.5, y: 1), LayerTone.Point(x: 1, y: 0)]
+    check((0...100).allSatisfy { LayerTone.value(of: bump, at: Float($0) / 100) <= 1 }, "a hump stops at its top")
+    let inverted = LayerTone(curve: [LayerTone.Point(x: 0, y: 1), LayerTone.Point(x: 1, y: 0)]).bytes()
+    check(inverted[255] == 0 && inverted[0] == 0 && inverted[1] > 250, "inverted: bare paper still stays bare")
+    // One after another: the threshold works on what the levels leave.
+    let both = LayerTone(levels: LayerTone.Levels(black: 0.5, gamma: 1, white: 1), threshold: 0.5).bytes()
+    check(both[255 - 180] == 255 && both[255 - 200] == 0, "levels, then the threshold")
+    var c: [UInt8] = [0, 100, 200]
+    Coverage.tone(&c, nil)
+    check(c == [0, 100, 200], "no tone")
+    Coverage.tone(&c, LayerTone(threshold: LayerTone.usualThreshold))
+    check(c == [0, 0, 255], "coverage through the threshold: \(c)")
+    let hist = LayerTone.histogram([0, 0, 255, 255, 1, 128])
+    check(hist[0] == 2 && hist[254] == 1 && hist[127] == 1 && hist.reduce(0, +) == 4, "histogram of tones, bare paper left out")
+    // Kept and read back; a layer saved before there were any has none.
+    let kept = LayerTone(levels: LayerTone.Levels(black: 0.1, gamma: 1.4, white: 0.9), curve: pts, threshold: 0.3)
+    let back = (try? JSONEncoder().encode(kept)).flatMap { try? JSONDecoder().decode(LayerTone.self, from: $0) }
+    check(back == kept, "kept and read back")
+}
+
 // Import: folders become groups, loose runs a group each, past five
 // merged into the fifth; a plain bottom layer is the canvas.
 let red = px(2, 2, [220, 30, 30, 255]), redSome = px(1, 1, [220, 30, 30, 200], left: 1, top: 1)

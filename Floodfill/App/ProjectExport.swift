@@ -9,7 +9,8 @@
 //             color group as a folder of its layers named with its color
 //             in hex ("#D8382E", then the group's own name if it has one),
 //             every layer's pixels in its group's color (so Floodfill
-//             reads the groups and colors back); anything unassigned
+//             reads the groups and colors back), its levels, curve and
+//             threshold made into them; anything unassigned
 //             after them, hidden, in black, under its own name
 //   Colors    for the print shop: a film per shown color group, black
 //             where it prints and white elsewhere, one PNG per group,
@@ -67,7 +68,9 @@ enum ProjectExport {
         let w = s.width, h = s.height
         func tinted(_ id: UUID, _ color: SIMD3<Float>) -> CGImage? {
             guard let p = pictures[id] else { return nil }
-            let rgba = Coverage.rgba(LayerPictures.coverage(p, width: w, height: h), color: color)
+            var c = LayerPictures.coverage(p, width: w, height: h)
+            Coverage.tone(&c, s.node(id)?.tone)
+            let rgba = Coverage.rgba(c, color: color)
             return LayerPictures.image(straight: rgba, width: w, height: h)
         }
         // Clipped layers stay clipped to their clipping layer (the layer

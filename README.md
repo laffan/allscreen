@@ -22,7 +22,7 @@ A project is a layered drawing that maps onto a Photoshop file (see [Photoshop f
 
 ## Color groups
 
-The color groups run left to right along the top bar, after the Projects, Background Pattern and menu buttons, the top of the list first. After them comes the **Paper** chip, then a **+** that makes a new group (dimmed once there are five). Each group's chip has its color as a swatch filling its left end, then a layer's name: the open layer in the open layer's group (that group's chip is lighter, with a white outline), otherwise the layer edited last in that group (its drawing's last change; of layers changed within a second of each other the higher one, so a group nothing has been drawn in since it was made or imported gives its top layer), or the layer last open in it, or its top layer. Beside the name, a small symbol shows the layer's kind: **T** (textformat) for a text layer, a photo for an image layer, a grid for a pattern layer, two squares for a clipping layer (a mask) and an arrow for a layer clipped to one; a plain drawing layer has none. The group chips share the bar's width, up to 195 points each.
+The color groups run left to right along the top bar, after the Projects, Background Pattern and menu buttons and the [planning layer](#planning-layer), the top of the list first. After them comes the **Paper** chip, then a **+** that makes a new group (dimmed once there are five). Each group's chip has its color as a swatch filling its left end, then a layer's name: the open layer in the open layer's group (that group's chip is lighter, with a white outline), otherwise the layer edited last in that group (its drawing's last change; of layers changed within a second of each other the higher one, so a group nothing has been drawn in since it was made or imported gives its top layer), or the layer last open in it, or its top layer. Beside the name, a small symbol shows the layer's kind: **T** (textformat) for a text layer, a photo for an image layer, a grid for a pattern layer, two squares for a clipping layer (a mask) and an arrow for a layer clipped to one; a plain drawing layer has none. The group chips share the bar's width, up to 195 points each.
 
 * **Tap the swatch** to open the color picker for that group, under it. On the Paper chip, a tap anywhere opens the picker for the canvas color, the paper the print is shown on (it goes into exports).
 * **Hold the swatch** (or anywhere on the Paper chip) for a third of a second and it grows into a field of colors over the page, hue from left to right and lightness from top to bottom, as Carnet's color strip does when it is held. Slide down into it without lifting and the group or the canvas follows the finger, a ring marking the color; lift to keep it. The color doesn't change until the finger is in the field, and lifting before then leaves it as it was. The field is at the color's own saturation, or full saturation for a black, white or grey, so a muted color stays muted; the picker sets saturation (`HeldColorField` in `ColorWheel.swift`).
@@ -39,9 +39,31 @@ Each color pick can be undone and redone (two-finger and three-finger tap, or Co
 The panel shows the one group it was opened from:
 
 * A group is a top-level folder with one color. It can hold any number of layers, and a project has at most five groups. Groups are shown by their color alone, with no name; a Photoshop export names each with its color in hex (see [Photoshop files](#photoshop-files)).
+* Each layer's row has an eye, which hides it, and beside that a contrast button (a half-filled circle) for its [levels, curves and threshold](#levels-curves-and-threshold).
 * The group's heading has an eye at the left and a **+** menu (New Layer, New Pattern Layer) at the right. Hold the heading for **Duplicate Group** and **Delete Group**. The open layer's highlight shares the chips' corner radius, the thumbnails a smaller one inside it.
 * Rows can be dragged up and down, hidden, renamed and deleted. To move a layer to another group, drag it out of the panel onto that group's chip in the top bar: the chip lights up in the tint color while the layer would drop there, and the layer goes to the top of that group. (A group's own chip doesn't light up.) A row's menu also has **Move to Group**, which does the same. While the panel is up the chips still answer: tap the panel's own chip to close it, or another group's chip to open that group's layer edited last (the panel closes). The row menu also has **Merge Down**: it draws the layer onto the drawing layer under it, at the canvas's resolution, then removes it. Undo on that layer takes the marks back off.
 * **Clipping layers** are masks. Hold a layer and choose **Make Clipping Layer** (its name is then underlined; **Release Clipping Layer** undoes it). Layers clipped to it sit directly above it, indented, with a small arrow down to it, and show only where it has ink. To clip a layer, drag it onto the clipping layer (just above it, or among its clipped layers), or choose **Clip to Layer Below** when the layer under it clips or is clipped. A layer dropped at the top of the clipped layers keeps how it was, unless it was pulled sideways while dragged: about an indent to the right clips it, to the left releases it. Dragged anywhere else, it is released; **Release from Clipping Layer** does the same in place. A clipping layer's own ink doesn't show or print: it only decides where its clipped layers show (a pattern clipped to a big dot shows as a dotted disc). A clipping layer with nothing clipped to it is an ordinary layer. While a clipped layer is open, the part its clipping layer hides shows at 30%. While the clipping layer itself is open, its ink shows at 30% so it can be drawn on, and its clipped layers follow each stroke. Hiding the clipping layer hides its clipped layers too. Exports are always clipped. A Photoshop export keeps the clipped layers' own pixels and marks them clipped, as Photoshop does, and gives the clipping layer a fill opacity of 0, so it masks there without showing.
+
+### Levels, curves and threshold
+
+The contrast button on a layer's row opens a menu of **Levels**, **Curves** and **Threshold**. Choosing one closes the panel and brings up its controls at the bottom of the canvas, where the selection's tools show (`ToneTray.swift`). They read as they do for a grayscale picture of the layer, whatever its group's color: black (0) is solid ink, white (255) is bare paper.
+
+* **Levels**: a histogram with three handles under it. Tones at the black handle and darker print solid, tones at the white one and lighter don't print, and the grey one sets the midtones between.
+* **Curves**: tap the graph to put a point on the curve, drag it to bend the curve, and drag it off the graph to remove it. The first and last points move in from the sides too. The tone in and out of the point held shows at the top right.
+* **Threshold**: one handle. Tones darker than it print solid, the rest not at all, so the layer's film has no greys.
+
+The layer shows each change as it is made. **Done** keeps it (one step, for Undo), **Cancel** puts the layer back, **Reset** starts that control over, and the trash can takes it off the layer. Anything that leaves the layer or lifts a selection is Done. You can go on drawing meanwhile.
+
+Nothing drawn is changed by them: a layer keeps its levels, curve and threshold as settings (`LayerTone` in `ProjectFiles.swift`), laid over its ink in that order on screen and in every export, and marks drawn later go through them too. The button is lit on a layer that has any, its menu checks which, and **Remove All** takes them off. Where a layer has no ink it stays bare, even with an inverted curve. A clipping layer's apply to the shape it clips to. Cut or Copy to New Layer gives the new layer the same settings; Merge Down makes them into the marks it draws, which then go through the settings of the layer below, if it has any. A Photoshop export has them made into the layer's pixels.
+
+### Planning layer
+
+The pill between the menu button and the first color group is the planning layer: a layer to sketch on, over every color group, that doesn't print. It has a color and an eye, and no layers or name.
+
+* **Tap the color** to draw on it: it opens as any layer does (shown, if it was hidden), and the color picker opens under it, with an **Opacity** slider below the wheel. It starts in photo blue (#A4DDED) at 50%. **Hold the color** for the field of colors, as on a group's swatch. The pill has a white outline while the planning layer is the one drawn on; tap a group's name to go back to its layer.
+* **Tap the eye** to hide or show it.
+
+It takes every tool a layer does, and its changes of color and opacity can be undone. Text set and images added while it is open go to the top color group, as it holds only drawing. It isn't one of the five color groups, color versions leave its color alone, and no export, film or Photoshop file has it. The project's thumbnail does, as it shows the canvas. It is made in a project the first time its color or eye is tapped.
 
 ### Color versions
 
@@ -202,7 +224,7 @@ Limits on Photoshop round trips:
 ## Files
 
 Projects are kept in Application Support/Drawings:
-* Each project has a `<id>.layers` file (JSON): its groups and layers, anything unassigned from a Photoshop file, canvas color, background pattern, resolution and units.
+* Each project has a `<id>.layers` file (JSON): its groups and layers (with their levels, curves and thresholds), the planning layer, anything unassigned from a Photoshop file, canvas color, background pattern, resolution and units.
 * Each layer is a drawing:
   * `<id>.carnet`: the recorded strokes (the engine's format; from version 16, a pattern layer's tile and repeat too; version 17 is written only when a placement is flipped, as a negative scale);
   * `.json`: name and size;
@@ -229,7 +251,7 @@ These run on Linux or macOS from `harness/`:
 * `make test` runs the engine's stroke, style, media, erase and placement tests and the PSD codec tests.
 * `./build/strokegen pattern <grid|brick|half|mirror|radial> out.dabs` draws strokes across a pattern tile's edges, inside it and on a far copy, and prints the `CARNET_PATTERN=…` setting to render them with: `CARNET_PATTERN=… CARNET_PRINT=1 ./build/run out.dabs 0 out`. The Swift that draws strokes into the tile (`Engine/PatternRepeat.swift`) and the shader code that shows it (`patternSource` in `CarnetCore.h`) are the app's own.
 * `make brush`, `make library` and (on a Mac) `make tips` check and draw imported brushes; see `docs/imported-brushes.md`. Keep Procreate's images out of the repository.
-* `make projectfiles` runs the tests for color groups, coverage, composites, the PSD import plan (hex-named groups too), print sizes and the flood fill (FloodFill, kept for a fill of a closed shape though no tool uses it now).
+* `make projectfiles` runs the tests for color groups, coverage, levels, curves and threshold, composites, the PSD import plan (hex-named groups too), print sizes and the flood fill (FloodFill, kept for a fill of a closed shape though no tool uses it now).
 
 `make test` stops at one check in `media_test` (the move preview on dark graph paper differs by 6.3 of 255 against a limit of 6). Carnet's own harness fails the same check, and Floodfill doesn't offer that paper. The tests after it (`erase_test`, `place_test`) pass when run on their own. Three `stroke_test` checks inherited from Carnet assumed rules its engine no longer has. They now test the current rules.
 
@@ -237,7 +259,8 @@ These run on Linux or macOS from `harness/`:
 
 * Not yet built with Xcode or tried on a device. The stubs catch most errors, but not mistakes in Apple API signatures or runtime behaviour.
 * While text is being typed, a tap off it is Done, and the canvas can't be zoomed or slid. The keyboard can cover text set low on the page.
-* Films are anti-aliased in grey, not halftoned or thresholded.
+* Films are anti-aliased in grey, not halftoned. A layer with a [threshold](#levels-curves-and-threshold) has none of the grey.
+* The histogram of a layer's tones is of its marks as they were when the tray opened.
 * Invert Selection selects with the nonzero rule: where a lasso crosses itself, a loop it runs the other way round is selected in both the selection and its inverse.
 * A guide kept while the app is away does not keep tears made on it after it became a guide.
 * Marks made into a guide are not in the drawing until the guide is released, so an export made while a guide is up leaves them out.

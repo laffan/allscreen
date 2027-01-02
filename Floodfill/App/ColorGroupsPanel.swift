@@ -29,6 +29,10 @@ enum GroupAction {
     case duplicateGroup(UUID)
     case rename(UUID, String)
     case toggleHidden(UUID)
+    /// A layer's levels, curve or threshold, to be set in the tray.
+    case adjust(UUID, ToneKind)
+    /// All of a layer's levels, curve and threshold taken off it.
+    case clearTone(UUID)
     /// A group's color (sRGB 0...1); `final` once the picker closes.
     case setColor(UUID, [Float], final: Bool)
     /// The planning layer's opacity, 0...1.
@@ -233,6 +237,8 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
         cell.show(name: l.name, hidden: l.hidden, open: id == current(), picture: thumbs[id],
                   clipped: clips[id] != nil, clipping: l.clipping == true)
         cell.onEye = { [weak self] in self?.onAction?(.toggleHidden(id)) }
+        cell.showTone(l.tone, adjust: { [weak self] kind in self?.onAction?(.adjust(id, kind)) },
+                      clear: { [weak self] in self?.onAction?(.clearTone(id)) })
         if thumbs[id] == nil, !asked.contains(id) {
             asked.insert(id)
             thumbnail?(id) { [weak self] image in
@@ -738,6 +744,8 @@ private final class GroupLayerCell: UITableViewCell {
     /// A clipped layer's mark: an arrow down to its clipping layer.
     private let clipMark = UIImageView(image: UIImage(systemName: "arrow.turn.left.down"))
     private let label = UILabel()
+    /// The layer's levels, curve and threshold: a menu of them.
+    private let contrast = UIButton(type: .system)
     private let eye = UIButton(type: .system)
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -757,7 +765,10 @@ private final class GroupLayerCell: UITableViewCell {
         clipMark.contentMode = .center
         clipMark.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
         clipMark.isHidden = true
-        let row = UIStackView(arrangedSubviews: [clipMark, thumb, label, UIView(), eye])
+        contrast.setImage(UIImage(systemName: "circle.lefthalf.filled"), for: .normal)
+        contrast.accessibilityLabel = "Contrast"
+        contrast.showsMenuAsPrimaryAction = true
+        let row = UIStackView(arrangedSubviews: [clipMark, thumb, label, UIView(), contrast, eye])
         row.spacing = 10
         row.alignment = .center
         row.translatesAutoresizingMaskIntoConstraints = false
@@ -772,6 +783,8 @@ private final class GroupLayerCell: UITableViewCell {
             thumb.widthAnchor.constraint(equalToConstant: Self.thumbSide),
             thumb.heightAnchor.constraint(equalToConstant: Self.thumbSide),
             clipMark.widthAnchor.constraint(equalToConstant: Self.clipIndent - row.spacing),
+            contrast.widthAnchor.constraint(equalToConstant: PanelStyle.dot),
+            contrast.heightAnchor.constraint(equalToConstant: Self.thumbSide),
             eye.widthAnchor.constraint(equalToConstant: PanelStyle.dot),
             well.leadingAnchor.constraint(equalTo: thumb.leadingAnchor, constant: -pad),
             well.trailingAnchor.constraint(equalTo: eye.trailingAnchor, constant: pad),
@@ -791,6 +804,24 @@ private final class GroupLayerCell: UITableViewCell {
 
     private func showWell() {
         well.backgroundColor = open ? UIColor.tintColor.withAlphaComponent(0.35) : .clear
+    }
+
+    /// The contrast button: lit when the layer has any of these, each of
+    /// those checked in its menu, with one more to take them all off.
+    func showTone(_ tone: LayerTone?, adjust: @escaping (ToneKind) -> Void, clear: @escaping () -> Void) {
+        contrast.tintColor = tone == nil ? .secondaryLabel : .tintColor
+        contrast.accessibilityValue = tone == nil ? nil
+            : ToneKind.allCases.filter { $0.isSet(in: tone) }.map(\.title).joined(separator: ", ")
+        var items: [UIMenuElement] = ToneKind.allCases.map { kind in
+            UIAction(title: kind.title, image: UIImage(systemName: kind.symbol),
+                     state: kind.isSet(in: tone) ? .on : .off) { _ in adjust(kind) }
+        }
+        if tone != nil {
+            items.append(UIMenu(options: .displayInline, children: [
+                UIAction(title: "Remove All", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in clear() },
+            ]))
+        }
+        contrast.menu = UIMenu(children: items)
     }
 
     /// `clipped`: indented, with its mark; `clipping`: its name underlined.

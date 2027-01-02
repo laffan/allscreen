@@ -182,6 +182,7 @@ final class DocumentLibrary {
     /// the main queue; nil when it has none yet.
     func layerThumbnail(_ id: UUID, maxSide: Int, then done: @escaping (UIImage?) -> Void) {
         let file = layerPictureURL(id)
+        let tone = stack(ofLayer: id)?.node(id)?.tone
         queue.async {
             DispatchQueue.global(qos: .utility).async {
                 // Read small (ImageIO scales it as it decodes), then laid on white.
@@ -190,10 +191,12 @@ final class DocumentLibrary {
                    let source = CGImageSourceCreateWithURL(file as CFURL, nil) {
                     small = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                         kCGImageSourceCreateThumbnailFromImageAlways as String: true,
-                        kCGImageSourceThumbnailMaxPixelSize as String: maxSide,
+                        // (Larger for a threshold and the like, which would
+                        // lose thin lines already blurred small.)
+                        kCGImageSourceThumbnailMaxPixelSize as String: tone == nil ? maxSide : maxSide * 4,
                     ] as CFDictionary)
                 }
-                let thumb = small.flatMap { LayerPictures.thumbnail($0, maxSide: maxSide) }
+                let thumb = small.flatMap { LayerPictures.thumbnail(LayerPictures.toned($0, tone), maxSide: maxSide) }
                 DispatchQueue.main.async { done(thumb.map { UIImage(cgImage: $0) }) }
             }
         }

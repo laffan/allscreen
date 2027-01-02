@@ -1017,8 +1017,8 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         return image.withRenderingMode(.alwaysTemplate)
     }
 
-    private static func iconButton(_ symbol: String?, label: String, image: UIImage? = nil,
-                                   filled: Bool = false) -> UIButton {
+    static func iconButton(_ symbol: String?, label: String, image: UIImage? = nil,
+                           filled: Bool = false) -> UIButton {
         var c = filled ? UIButton.Configuration.filled() : UIButton.Configuration.plain()
         c.image = image ?? symbol.flatMap {
             UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium))
@@ -1097,7 +1097,7 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         return image.withRenderingMode(.alwaysTemplate)
     }
 
-    private static func divider() -> UIView {
+    static func divider() -> UIView {
         let v = UIView()
         v.backgroundColor = .separator
         v.isAccessibilityElement = false
@@ -1426,7 +1426,7 @@ final class PieceOverlay: UIView, UIGestureRecognizerDelegate {
         return b
     }
 
-    private static func resetButton(_ title: String, action: @escaping () -> Void) -> UIButton {
+    static func resetButton(_ title: String, action: @escaping () -> Void) -> UIButton {
         var c = UIButton.Configuration.gray()
         c.title = title
         c.cornerStyle = .capsule

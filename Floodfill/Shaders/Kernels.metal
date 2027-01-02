@@ -1598,9 +1598,20 @@ static inline float layerClipShown(int2 p, constant CarnetUniforms& U, texture2d
     return outside + (1.0f - outside) * m;
 }
 
+// Ink (0...1) through a layer's levels, curve and threshold (BUF_TONE):
+// between the table's steps, the steps either side blended.
+static inline float tonedInk(float ink, constant float* tone)
+{
+    if (tone[CARNET_TONE_STEPS] < 0.5f) return ink;
+    float x = saturate(ink) * float(CARNET_TONE_STEPS - 1);
+    int i = clamp(int(x), 0, CARNET_TONE_STEPS - 2);
+    return tone[i] + (tone[i + 1] - tone[i]) * (x - float(i));
+}
+
 kernel void k_composite(constant CarnetUniforms& U               [[buffer(BUF_UNIFORMS)]],
                         device const uint2* tiles                 [[buffer(BUF_TILES)]],
                         device const uchar* wetFlags              [[buffer(BUF_WET_FLAGS)]],
+                        constant float* tone                      [[buffer(BUF_TONE)]],
                         texture2d<float, access::read> paper     [[texture(TEX_PAPER)]],
                         texture2d<float, access::read> base      [[texture(TEX_BASE)]],
                         texture2d<float, access::read> surf      [[texture(TEX_SURF)]],
@@ -1641,6 +1652,9 @@ kernel void k_composite(constant CarnetUniforms& U               [[buffer(BUF_UN
             display.write(carnet::f4(float3(1.0f - cov), cov), c);
             return;
         }
+        // (The layer alone, above, is kept and exported as it was drawn;
+        // its tone is laid over it where it is used.)
+        cov = tonedInk(cov, tone);
         float3 col = U.canvasColor.xyz;
         if (U.background.x > 0.5f) {
             float line = carnet::backgroundPattern(U.background, carnet::toF2(p) + 0.5f);
@@ -1789,6 +1803,17 @@ fragment float4 f_layerClip(LayerInkVertexOut in                [[stage_in]],
     return carnet::f4(k, k, k, k);
 }
 
+fragment float4 f_layerTone(LayerInkVertexOut in               [[stage_in]],
+                            constant CarnetLayerInkUniforms& L [[buffer(0)]],
+                            constant float* tone               [[buffer(1)]],
+                            texture2d<float, access::read> ink [[texture(0)]])
+{
+    int2 q = carnet::toI2(in.position.xy - L.rect.xy);
+    q = carnet::i2(clamp(q.x, 0, int(ink.get_width()) - 1), clamp(q.y, 0, int(ink.get_height()) - 1));
+    float k = tonedInk(ink.read(carnet::toU2(q)).x, tone);
+    return carnet::f4(k, k, k, k);
+}
+
 // ---------------------------------------------------------------------------
 // Present: draw the display texture into the view, aspect-fit.
 // ---------------------------------------------------------------------------
@@ -1838,6 +1863,7 @@ static inline float overlayCover(float4 b, float2 cp, float footprint, int n)
 fragment float4 f_display(DisplayVertexOut in                     [[stage_in]],
                           constant CarnetDisplayUniforms& D        [[buffer(0)]],
                           constant CarnetPieceWarp& W              [[buffer(1)]],
+                          constant float* tone                     [[buffer(2)]],
                           texture2d<float, access::sample> image  [[texture(0)]],
                           texture2d<float, access::sample> paperOnly [[texture(1)]],
                           texture2d<float, access::sample> marks  [[texture(2)]],
@@ -1897,7 +1923,7 @@ fragment float4 f_display(DisplayVertexOut in                     [[stage_in]],
             if (D.print > 0.5f) {
                 // Floodfill: the marks' coverage (grey on white, alpha =
                 // coverage) slides in the open group's color.
-                c = carnet::f4(carnet::lerp(c.xyz, D.inkColor.xyz, saturate(m.w)), 1.0f);
+                c = carnet::f4(carnet::lerp(c.xyz, D.inkColor.xyz, tonedInk(saturate(m.w), tone)), 1.0f);
             } else if (D.layers > 0.5f) {
                 // A layered scrap: the open layer slides as k_composite
                 // lays it (over the paper and the layers under it, which
@@ -1966,7 +1992,7 @@ fragment float4 f_display(DisplayVertexOut in                     [[stage_in]],
                 piece = carnet::pieceAdjusted(piece, D.pieceHue, t >= 0 ? W.tints[t] : D.pieceTint);
                 if (!carnet::pieceIsEmpty(piece) && D.print > 0.5f) {
                     // Floodfill: as it will print, in the open group's color.
-                    c = carnet::f4(carnet::lerp(c.xyz, D.inkColor.xyz, carnet::printPieceCoverage(piece)), c.w);
+                    c = carnet::f4(carnet::lerp(c.xyz, D.inkColor.xyz, tonedInk(carnet::printPieceCoverage(piece), tone)), c.w);
                 } else if (!carnet::pieceIsEmpty(piece)) {
                     float4 look = carnet::pieceLook(piece);
                     float3 under = carnet::srgbToLinear(c.xyz);

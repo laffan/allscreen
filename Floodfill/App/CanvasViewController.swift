@@ -3267,6 +3267,8 @@ final class CanvasViewController: UIViewController {
 
     private func startPlacing() {
         guard let r = renderer, r.isPlacing, r.pieceIsReady else { return }
+        // (The piece's tools come up where the tone tray is.)
+        endTone(apply: true)
         placing = true
         updateCanvasGestures()
         guideOverlay.closePanel()
@@ -3464,6 +3466,12 @@ final class CanvasViewController: UIViewController {
         }
         let slot = stack.slot(of: open.id) ?? LayerSlot(folder: stack.groups.first?.id, index: 0)
         library.addLayer(doc, to: stack.id, at: slot)
+        // Cut from a layer with levels, a curve or a threshold, it looks
+        // as it did there.
+        if let tone = stack.node(open.id)?.tone, var s = library.stack(stack.id) {
+            s.update(doc.id) { $0.tone = tone }
+            library.writeStack(s)
+        }
         savedAt[doc.id] = doc.modified
         afterLoad()
     }
@@ -3662,6 +3670,8 @@ final class CanvasViewController: UIViewController {
     /// Places the floating piece (`apply`) or drops it. The guide, taken up
     /// to be moved, is held as the guide again either way.
     private func finishPlacing(apply: Bool) {
+        // Levels, a curve or a threshold being set are Done too.
+        endTone(apply: apply)
         // Text being set is Done first.
         if textEditor.isEditing { textEditor.done() }
         if layerTransform != nil {
@@ -3810,7 +3820,12 @@ final class CanvasViewController: UIViewController {
         redo.discoverabilityTitle = "Redo"
         guard placing else {
             guard canvasShowing, presentedViewController == nil else { return super.keyCommands }
-            return (super.keyCommands ?? []) + [undo, redo]
+            guard toneTray != nil else { return (super.keyCommands ?? []) + [undo, redo] }
+            let done = UIKeyCommand(input: "\r", modifierFlags: [], action: #selector(placeKey))
+            done.discoverabilityTitle = "Done"
+            let cancel = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(cancelKey))
+            cancel.discoverabilityTitle = "Cancel"
+            return (super.keyCommands ?? []) + [done, cancel, undo, redo]
         }
         let place = UIKeyCommand(input: "\r", modifierFlags: [], action: #selector(placeKey))
         place.discoverabilityTitle = "Place"
@@ -4849,13 +4864,14 @@ final class CanvasViewController: UIViewController {
             guard let step = redoSteps.popLast() else { return }
             switch step {
             case .color(var c):
-                setColors(c.after)
+                if let t = c.tone { keepTone(t.after, of: t.layer) } else { setColors(c.after) }
                 c.layer = r.latestDocument.id
                 c.session = loadSession
                 c.mark = r.latestDocument.lastEditID
                 c.at = .distantPast
                 colorUndo.append(c)
-                UIAccessibility.post(notification: .announcement, argument: "Color redone")
+                UIAccessibility.post(notification: .announcement,
+                                     argument: c.tone == nil ? "Color redone" : "Adjustment redone")
                 return
             case .canvas:
                 // Something new was done on the layer since: nothing
@@ -5302,6 +5318,8 @@ final class CanvasViewController: UIViewController {
         var layer: UUID
         var session: Int
         var mark: Int?
+        /// A layer's levels, curve and threshold changed (not colors).
+        var tone: (layer: UUID, before: LayerTone?, after: LayerTone?)? = nil
     }
     private enum RedoStep { case canvas, color(ColorStep) }
     private var colorUndo: [ColorStep] = []
@@ -5374,10 +5392,91 @@ final class CanvasViewController: UIViewController {
     private func undoColorStep() -> Bool {
         guard let step = colorUndo.last, isNewest(step) else { return false }
         colorUndo.removeLast()
-        setColors(step.before)
+        if let t = step.tone { keepTone(t.before, of: t.layer) } else { setColors(step.before) }
         redoSteps.append(.color(step))
-        UIAccessibility.post(notification: .announcement, argument: "Color undone")
+        UIAccessibility.post(notification: .announcement,
+                             argument: step.tone == nil ? "Color undone" : "Adjustment undone")
         return true
+    }
+
+    // MARK: - Levels, curves and threshold
+
+    /// The tray setting a layer's levels, curve or threshold, and what the
+    /// layer shows with meanwhile (not kept until Done).
+    private weak var toneTray: ToneTray?
+    private var tonePreview: (layer: UUID, tone: LayerTone?)?
+
+    /// The contrast menu: the tray for one of them, at the bottom where
+    /// the selection's tools show.
+    private func startTone(_ kind: ToneKind, of id: UUID) {
+        guard let cv = canvasView, editsEnabled, canvasShowing, !opening, presentedViewController == nil else { return }
+        finishPlacing(apply: true)
+        guard let s = currentStack, let node = s.node(id), !node.isFolder else { return }
+        let tray = ToneTray(kind: kind, layer: node.name, tone: node.tone)
+        tray.onChange = { [weak self] tone in
+            self?.tonePreview = (id, tone)
+            self?.applyLayers()
+        }
+        tray.onDone = { [weak self] in self?.endTone(apply: true) }
+        tray.onCancel = { [weak self] in self?.endTone(apply: false) }
+        view.insertSubview(tray, aboveSubview: cv)
+        let wide = tray.widthAnchor.constraint(equalToConstant: 500)
+        wide.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            tray.centerXAnchor.constraint(equalTo: cv.centerXAnchor),
+            tray.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
+            tray.widthAnchor.constraint(lessThanOrEqualTo: cv.widthAnchor, constant: -32),
+            wide,
+        ])
+        toneTray = tray
+        // (A threshold takes effect as it opens.)
+        tonePreview = (id, tray.tone.trimmed)
+        applyLayers()
+        // How much of the layer holds each tone, from its picture as it
+        // is now (drawn since: written first).
+        keepOpenLayerInk()
+        let w = s.width, h = s.height, k = min(1, 2048 / Double(max(w, h, 1)))
+        whenPicturesWritten { [weak self, weak tray] in
+            self?.library.readLayerInks([id], width: max(1, Int(Double(w) * k)), height: max(1, Int(Double(h) * k))) { inks in
+                let bytes = inks[id]?.bytes ?? []
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let counts = LayerTone.histogram(bytes)
+                    DispatchQueue.main.async { tray?.histogram = counts }
+                }
+            }
+        }
+    }
+
+    /// The tray goes: what it set is kept (and can be undone), or the
+    /// layer shows as it did before.
+    private func endTone(apply: Bool) {
+        guard let tray = toneTray else { return }
+        toneTray = nil
+        tray.removeFromSuperview()
+        let preview = tonePreview
+        tonePreview = nil
+        if apply, let p = preview { changeTone(p.tone, of: p.layer) }
+        applyLayers()
+    }
+
+    /// A layer's levels, curve and threshold changed, as a step to undo.
+    private func changeTone(_ tone: LayerTone?, of id: UUID) {
+        guard let r = renderer, let s = currentStack, let node = s.node(id), node.tone != tone else { return }
+        let colors = s.capturedColors(name: "", withPlanning: true)
+        redoSteps.removeAll()
+        colorUndo.append(ColorStep(project: s.id, target: "tone", before: colors, after: colors, at: Date(),
+                                   layer: r.latestDocument.id, session: loadSession,
+                                   mark: r.latestDocument.lastEditID, tone: (id, node.tone, tone)))
+        if colorUndo.count > 100 { colorUndo.removeFirst() }
+        keepTone(tone, of: id)
+    }
+
+    /// Keeps a layer's levels, curve and threshold.
+    private func keepTone(_ tone: LayerTone?, of id: UUID) {
+        guard var s = currentStack, s.node(id) != nil else { return }
+        s.update(id) { $0.tone = tone }
+        commitStack(s, relayer: true)
+        layersPanel?.forgetThumbnails()
     }
 
     // MARK: - Color versions
@@ -5505,6 +5604,8 @@ final class CanvasViewController: UIViewController {
         }
         // A version previewed: shown in its colors (not kept).
         if let p = colorPreview { s.applyColors(p) }
+        // Levels, a curve or a threshold being set: shown with it.
+        if let p = tonePreview { s.update(p.layer) { $0.tone = p.tone } }
         r.inkColor = s.inkColor(of: doc.id)
         r.canvasColor = s.paper
         r.printPixelsPerMM = s.resolution * canvasPerProjectPixel / 25.4
@@ -5552,8 +5653,10 @@ final class CanvasViewController: UIViewController {
         let open = at < order.count ? order[at] : nil
         let opacity = open.map { $0.shown ? $0.opacity * groups[$0.group].opacity : 0 } ?? 0
         r.forgetLayerInks(keeping: Set(s.allLayerIDs))
+        var tones: [UUID: [Float]] = [:]
+        for id in s.allLayerIDs { tones[id] = s.node(id)?.tone?.table() }
         r.showLayers(under: runs(below), over: runs(above), opacity: opacity * (openMask != nil ? 0.3 : 1),
-                     clips: clips, openClip: openClip, openMask: openMask)
+                     clips: clips, openClip: openClip, openMask: openMask, tones: tones)
         // Ink not kept yet, or older than the layer's picture.
         let missing = (below + above).map { $0.id }.filter { id in
             guard let kept = r.layerInkVersion(id) else { return true }
@@ -5585,6 +5688,7 @@ final class CanvasViewController: UIViewController {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             // Not of a version only previewed.
             guard let self = self, let r = self.renderer, !r.hasPendingLoad, self.colorPreview == nil,
+                  self.tonePreview == nil,
                   let s = self.library.stack(ofLayer: r.document.id) else { return }
             let id = s.id
             r.thumbnail(maxSide: 512) { [weak self] bytes, w, h in
@@ -5698,6 +5802,11 @@ final class CanvasViewController: UIViewController {
         case .toggleHidden(let id):
             s.update(id) { $0.hidden.toggle() }
             commitStack(s, relayer: true)
+        case .adjust(let id, let kind):
+            // The list goes, so that the layer and the tray can be seen.
+            closeLayersPanel { [weak self] in self?.startTone(kind, of: id) }
+        case .clearTone(let id):
+            changeTone(nil, of: id)
         case .setColor(let id, let rgb, let final):
             let before = s.capturedColors(name: "", withPlanning: true)
             s.update(id) { $0.color = rgb }
@@ -5890,6 +5999,9 @@ final class CanvasViewController: UIViewController {
         }
         let picture = node.isPictureLayer
         let project = s.id
+        // Its levels, curve and threshold are made into the marks drawn,
+        // unless the layer below has the same (it shows them through its own).
+        let tone = node.tone == s.node(target)?.tone ? nil : node.tone
         func drop() {
             guard library.stack(project)?.node(id) != nil else { return }
             canvasSavedAt[id] = nil
@@ -5903,7 +6015,7 @@ final class CanvasViewController: UIViewController {
             guard let r = renderer, r.latestDocument.id == target else { return }
             // Project pixels to the canvas's below.
             let k = canvasPerProjectPixel
-            if let ink = ink, !r.placePicture(ink, center: place.middle * k, size: size * k, rotation: place.rotation) {
+            if let ink = ink.map({ tone == nil ? $0 : LayerPictures.toned($0, tone) }), !r.placePicture(ink, center: place.middle * k, size: size * k, rotation: place.rotation) {
                 showMessage("Can't Merge Down", "The layer could not be drawn onto the one below.")
                 return
             }
