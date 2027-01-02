@@ -199,12 +199,12 @@ enum PrintSize {
     ]
 }
 
-/// A layer's levels, curve and threshold: how its ink is shown and
-/// printed, over what is drawn or kept (nothing of which changes). They
-/// work on tones, as on a grayscale picture of the layer: 0 (black) is
-/// solid ink and 1 (white) bare paper. They are made one after another,
-/// levels, then the curve, then the threshold; nil is none of that one.
-/// Where the layer has no ink it stays bare, whatever they say.
+/// A layer's levels and threshold: how its ink is shown and printed, over
+/// what is drawn or kept (nothing of which changes). They work on tones,
+/// as on a grayscale picture of the layer: 0 (black) is solid ink and 1
+/// (white) bare paper. The levels come first, then the threshold; nil is
+/// none of that one. Where the layer has no ink it stays bare, whatever
+/// they say. (0.1 had a curve between them: one saved then is passed over.)
 struct LayerTone: Codable, Equatable {
     /// Tones at `black` and darker print solid, at `white` and lighter not
     /// at all; `gamma` sets the midtones between (over 1: lighter).
@@ -223,39 +223,27 @@ struct LayerTone: Codable, Equatable {
         }
     }
 
-    /// A point of the curve: the tone `x` becomes `y`.
-    struct Point: Codable, Equatable {
-        var x: Float
-        var y: Float
-    }
-
     var levels: Levels?
-    /// The curve's points, left to right (two at least). Past the first
-    /// and last it is level.
-    var curve: [Point]?
     /// Tones darker than this print solid, the rest not at all.
     var threshold: Float?
 
-    static let straight = [Point(x: 0, y: 0), Point(x: 1, y: 1)]
     static let usualThreshold: Float = 128.0 / 255
 
     /// It changes nothing: nothing to keep.
     var isNeutral: Bool {
-        (levels == nil || levels == Levels()) && (curve == nil || curve == LayerTone.straight) && threshold == nil
+        (levels == nil || levels == Levels()) && threshold == nil
     }
 
     /// Without the parts that change nothing (nil when none is left).
     var trimmed: LayerTone? {
         var t = self
         if t.levels == Levels() { t.levels = nil }
-        if t.curve == LayerTone.straight { t.curve = nil }
         return t.isNeutral ? nil : t
     }
 
     func tone(_ t: Float) -> Float {
         var v = min(max(t, 0), 1)
         if let l = levels { v = l.tone(v) }
-        if let c = curve { v = LayerTone.value(of: c, at: v) }
         if let h = threshold { v = v < h ? 0 : 1 }
         return v
     }
@@ -269,45 +257,6 @@ struct LayerTone: Codable, Equatable {
 
     /// The same in whole bytes, for pictures.
     func bytes() -> [UInt8] { table().map { Coverage.byte($0) } }
-
-    /// A curve through `points` at `x`: smooth, and never past a point's
-    /// own height between it and the next (a monotone cubic, so a curve
-    /// that only rises doesn't dip), in 0...1.
-    static func value(of points: [Point], at x: Float) -> Float {
-        let p = points.sorted { $0.x < $1.x }
-        guard let first = p.first, let last = p.last else { return x }
-        if p.count == 1 || x <= first.x { return min(max(first.y, 0), 1) }
-        if x >= last.x { return min(max(last.y, 0), 1) }
-        let n = p.count
-        // Each stretch's slope, and the slope at each point (Fritsch and
-        // Carlson's, by the harmonic mean).
-        var d = [Float](repeating: 0, count: n - 1)
-        for i in 0..<(n - 1) { d[i] = (p[i + 1].y - p[i].y) / max(p[i + 1].x - p[i].x, 1e-5) }
-        var m = [Float](repeating: 0, count: n)
-        if n == 2 {
-            m[0] = d[0]
-            m[1] = d[0]
-        } else {
-            for i in 1..<(n - 1) where d[i - 1] * d[i] > 0 {
-                let a = max(p[i].x - p[i - 1].x, 1e-5), b = max(p[i + 1].x - p[i].x, 1e-5)
-                m[i] = (a + b) * 3 / ((2 * b + a) / d[i - 1] + (b + 2 * a) / d[i])
-            }
-            func end(_ h0: Float, _ h1: Float, _ d0: Float, _ d1: Float) -> Float {
-                let s = ((2 * h0 + h1) * d0 - h0 * d1) / (h0 + h1)
-                if s * d0 <= 0 { return 0 }
-                return d0 * d1 < 0 && abs(s) > 3 * abs(d0) ? 3 * d0 : s
-            }
-            m[0] = end(max(p[1].x - p[0].x, 1e-5), max(p[2].x - p[1].x, 1e-5), d[0], d[1])
-            m[n - 1] = end(max(p[n - 1].x - p[n - 2].x, 1e-5), max(p[n - 2].x - p[n - 3].x, 1e-5), d[n - 2], d[n - 3])
-        }
-        var i = 0
-        while i < n - 2 && x > p[i + 1].x { i += 1 }
-        let h = max(p[i + 1].x - p[i].x, 1e-5)
-        let t = (x - p[i].x) / h, t2 = t * t, t3 = t2 * t
-        let y = (2 * t3 - 3 * t2 + 1) * p[i].y + (t3 - 2 * t2 + t) * h * m[i]
-            + (3 * t2 - 2 * t3) * p[i + 1].y + (t3 - t2) * h * m[i + 1]
-        return min(max(y, 0), 1)
-    }
 
     /// How many pixels hold each tone, 0 (solid ink) to 255: those with no
     /// ink at all are left out.
@@ -492,8 +441,8 @@ enum Coverage {
         return out
     }
 
-    /// A layer's coverage through its levels, curve and threshold, in
-    /// place (nil: as it is).
+    /// A layer's coverage through its levels and threshold, in place
+    /// (nil: as it is).
     static func tone(_ coverage: inout [UInt8], _ tone: LayerTone?) {
         guard let t = tone, !t.isNeutral else { return }
         let map = t.bytes()

@@ -792,6 +792,24 @@ public final class StrokeDocument {
         append(.move(offset: offset, time: time), undoable: true)
     }
 
+    /// Records a move of everything by `d` canvas pixels, whole ones (a
+    /// pattern's less any whole step of its repeat: PatternTiling.reduced),
+    /// and gives what it came to: zero, and nothing recorded, when there
+    /// is nothing to move or nowhere to go.
+    @discardableResult
+    public func slide(by d: SIMD2<Float>, time: Double? = nil) -> SIMD2<Float> {
+        guard !isEmpty || pattern != nil else { return .zero }
+        var step = d.rounded(.toNearestOrAwayFromZero)
+        if let p = pattern {
+            let c = canvasSize
+            let size = SIMD2<Float>(Float(c.width), Float(c.height))
+            step = PatternTiling(p, scale: scale, shift: patternShift, canvas: size).slide(by: d, size: size)
+        }
+        guard step.x != 0 || step.y != 0 else { return .zero }
+        recordMove(step / scale, time: time ?? max(elapsed, duration))
+        return step
+    }
+
     public func recordImage(_ image: PlacedImage, at placement: Placement, tears: [TearStroke] = [],
                             time: Double) {
         endStroke()

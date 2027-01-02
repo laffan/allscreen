@@ -1186,8 +1186,7 @@ kernel void k_dryAll(constant CarnetUniforms& U                   [[buffer(BUF_U
     if (ol.w > 0.0f && U.flags != CARNET_DRY_INK_ONLY) {
         float4 b = base.read(gid);
         float4 sf = surf.read(gid);
-        float cov = carnet::oilCoverage(ol.w);
-        base.write(carnet::f4(carnet::lerp(b.xyz, ol.xyz, cov), b.w * (1.0f - cov)), gid);
+        base.write(carnet::paintDried(b, ol), gid);
         surf.write(carnet::f4(sf.x, sf.y, sf.z + ol.w, sf.w), gid);
         oil.write(zero, gid);
     }
@@ -1598,7 +1597,7 @@ static inline float layerClipShown(int2 p, constant CarnetUniforms& U, texture2d
     return outside + (1.0f - outside) * m;
 }
 
-// Ink (0...1) through a layer's levels, curve and threshold (BUF_TONE):
+// Ink (0...1) through a layer's levels and threshold (BUF_TONE):
 // between the table's steps, the steps either side blended.
 static inline float tonedInk(float ink, constant float* tone)
 {
@@ -1649,6 +1648,8 @@ kernel void k_composite(constant CarnetUniforms& U               [[buffer(BUF_UN
         if (!insideCanvas(p, U)) return;
         float cov = paperOnly ? 0.0f : patternCoverageAt(p, U, base, surf, oil, ink, stain);
         if (CARNET_COMPOSITE_MODE(U.flags) == CARNET_COMPOSITE_CLEAR) {
+            // (Clipped only while its color group is dragged.)
+            cov *= layerClipShown(p, U, layerClip);
             display.write(carnet::f4(float3(1.0f - cov), cov), c);
             return;
         }
@@ -1923,7 +1924,7 @@ fragment float4 f_display(DisplayVertexOut in                     [[stage_in]],
             if (D.print > 0.5f) {
                 // Floodfill: the marks' coverage (grey on white, alpha =
                 // coverage) slides in the open group's color.
-                c = carnet::f4(carnet::lerp(c.xyz, D.inkColor.xyz, tonedInk(saturate(m.w), tone)), 1.0f);
+                c = carnet::f4(carnet::lerp(c.xyz, D.inkColor.xyz, tonedInk(saturate(m.w), tone) * D.inkColor.w), 1.0f);
             } else if (D.layers > 0.5f) {
                 // A layered scrap: the open layer slides as k_composite
                 // lays it (over the paper and the layers under it, which

@@ -52,6 +52,7 @@
 		EBA06B76D121F593ADA1354E /* ReferenceImages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81532D20A23FDC65FA08A759 /* ReferenceImages.swift */; };
 		EE2867FE338F50919B501E58 /* ActiveSets.swift in Sources */ = {isa = PBXBuildFile; fileRef = B96D8C920FE9DBEF22DF8792 /* ActiveSets.swift */; };
 		F136271806C22A2340E35028 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 07195C616A2A3D897FD71FB4 /* PrivacyInfo.xcprivacy */; };
+		18416F8BAA91F177ABBCE0C0 /* MoveTarget.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB6BD4341064D9FE01944F3A /* MoveTarget.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -109,6 +110,7 @@
 		F768F89F497FEC5EEFA4C210 /* CarnetCompat.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = CarnetCompat.h; sourceTree = "<group>"; };
 		F902DAB156B6ABF2E1450A78 /* Carnet-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Carnet-Bridging-Header.h"; sourceTree = "<group>"; };
 		07195C616A2A3D897FD71FB4 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		FB6BD4341064D9FE01944F3A /* MoveTarget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MoveTarget.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -194,6 +196,7 @@
 				E3C2CAC4A5B3E14B89057EDA /* BackgroundPatternPanel.swift */,
 				B6B14C0E0180A6B7B6B433D8 /* ToneTray.swift */,
 				81532D20A23FDC65FA08A759 /* ReferenceImages.swift */,
+				FB6BD4341064D9FE01944F3A /* MoveTarget.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -335,6 +338,7 @@
 				94CC7F472A3432FB16156160 /* BackgroundPatternPanel.swift in Sources */,
 				086D5C4B2D8839D331948536 /* ToneTray.swift in Sources */,
 				EBA06B76D121F593ADA1354E /* ReferenceImages.swift in Sources */,
+				18416F8BAA91F177ABBCE0C0 /* MoveTarget.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -412,7 +416,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1;
+				MARKETING_VERSION = 0.2;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lz",
@@ -450,7 +454,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1;
+				MARKETING_VERSION = 0.2;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lz",

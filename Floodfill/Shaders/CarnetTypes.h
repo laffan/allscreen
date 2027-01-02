@@ -152,8 +152,8 @@
 #define BUF_TIP2        11  // CarnetTipParams: a dual brush's second brush (k_tip)
 #define BUF_TONE        12  // the open layer's tone (k_composite), see CARNET_TONE_FLOATS
 
-// A layer's levels, curve and threshold (the app's LayerTone) as the GPU
-// takes them: the ink shown for each amount drawn, 0/255 ... 255/255, then
+// A layer's levels and threshold (the app's LayerTone) as the GPU takes
+// them: the ink shown for each amount drawn, 0/255 ... 255/255, then
 // 1 when they are to be used (0: the ink as drawn).
 #define CARNET_TONE_STEPS  256
 #define CARNET_TONE_FLOATS 257
@@ -378,7 +378,8 @@ typedef struct {
     float pieceJitter;       // the copies' random turns and sizes, as CarnetPieceUniforms' jitter
     float pieceJitterReach;
     // With `print`: the open group's color (sRGB), which the dragged
-    // marks and a floating piece are shown in.
+    // marks and a floating piece are shown in; a = the opacity of the
+    // dragged marks.
     simd_float4 inkColor;
     // The background pattern as an overlay, over the layers, the guide and
     // a floating piece: as CarnetUniforms.background. Left 0 for thumbnails.

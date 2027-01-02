@@ -372,7 +372,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     var latestDocument: StrokeDocument {
         for e in edits.reversed() {
             switch e {
-            case .load(let doc), .restore(let doc, _): return doc
+            case .load(let doc), .restore(let doc, _, _): return doc
             default: continue
             }
         }
@@ -567,7 +567,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         case redo
         case load(StrokeDocument)
         case snapshot(completion: (UUID, CanvasSnapshot?) -> Void)
-        case restore(StrokeDocument, CanvasSnapshot)
+        /// `slid`: moved by so much once it is back (see open).
+        case restore(StrokeDocument, CanvasSnapshot, slid: SIMD2<Int>)
         case export(transparent: Bool, completion: (Data?) -> Void)
         case coverage(completion: ([UInt8]?, Int, Int) -> Void)
         case thumbnail(maxSide: Int, completion: (Data?, Int, Int) -> Void)
@@ -577,6 +578,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         case moveBegin
         case move(SIMD2<Int>)
         case moveCancel
+        /// Nothing done so far can be undone or redone (see slideDrawing).
+        case forgetUndo
         // Pieces (the scissors, pasted images): see Piece.
         case lift(Piece, completion: ((Bool) -> Void)?)
         case pieceImage(Piece, image: MTLTexture)
@@ -661,6 +664,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         var version: Date
     }
     private var layerInks: [UUID: LayerInk] = [:]
+    /// How far from there a layer's ink shows (canvas pixels): it has
+    /// moved with its color group since (showLayers).
+    private var layerShifts: [UUID: SIMD2<Int>] = [:]
+    /// The layers a drag of the move tool takes along, the open one among
+    /// them if it goes too (beginMove). Empty: only the open one moves.
+    private var moveGroup: Set<UUID> = []
     /// Clipping layers (masks): each clipped layer under or over the open
     /// one and the layer clipping it, which it shows only where that has
     /// ink; a layer clipping others is not drawn itself (but at 30% when
@@ -671,7 +680,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var openClipLayer: UUID?
     private var openMask: UUID?
     private var layerClipPipeline: MTLRenderPipelineState?
-    /// Layers' levels, curves and thresholds: for each layer that has any,
+    /// Layers' levels and thresholds: for each layer that has any,
     /// the ink shown for each amount drawn (CARNET_TONE_FLOATS). A layer
     /// under or over the open one is drawn from a copy of its ink made
     /// through them (`tonedInks`, kept while neither changes); the open
@@ -886,7 +895,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         clip.fragmentFunction = lib.makeFunction(name: "f_layerClip")
         clip.colorAttachments[0].pixelFormat = .r8Unorm
         layerClipPipeline = try device.makeRenderPipelineState(descriptor: clip)
-        // A layer's ink through its levels, curve and threshold.
+        // A layer's ink through its levels and threshold.
         let toned = MTLRenderPipelineDescriptor()
         toned.vertexFunction = lib.makeFunction(name: "v_layerInk")
         toned.fragmentFunction = lib.makeFunction(name: "f_layerTone")
@@ -975,7 +984,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         blockGrid = CanvasTiles(width: w, height: h, side: undoBlockSize)
         pendingBlocks = TileSet(capacity: blockGrid.count)
         contentBlocks = TileSet(capacity: blockGrid.count)
-        movePaper = nil; moveMarks = nil; moveShift = nil
+        movePaper = nil; moveMarks = nil; moveShift = nil; moveGroup = []
         // The other layers are laid again at the new size.
         if layerRuns != nil { layerRunsChanged = true }
         dirty = TileSet(capacity: n)
@@ -1044,11 +1053,14 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// open (`openMask`): then it shows at 30% (the caller gives the open
     /// canvas that opacity), and its ink is taken again as it changes so
     /// the layers clipped to it follow (refreshOpenMask).
-    /// `tones`: for each layer with levels, a curve or a threshold (the
-    /// open one among them), the ink shown for each amount drawn, 0...255.
+    /// `tones`: for each layer with levels or a threshold (the open
+    /// one among them), the ink shown for each amount drawn, 0...255.
+    /// `shifts`: how far from where it was taken a layer's ink shows
+    /// (canvas pixels).
     func showLayers(under: [LayerRun], over: [LayerRun], opacity: Float, clips: [UUID: UUID] = [:],
                     openClip: (layer: UUID, base: UUID)? = nil, openMask: UUID? = nil,
-                    tones: [UUID: [Float]] = [:]) {
+                    tones: [UUID: [Float]] = [:], shifts: [UUID: SIMD2<Int>] = [:]) {
+        layerShifts = shifts
         layerTones = tones.filter { $0.value.count == Int(CARNET_TONE_STEPS) }.mapValues { $0 + [1] }
         layerRuns = (under, over)
         layerOpacity = min(max(opacity, 0), 1)
@@ -1073,6 +1085,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// The canvas is a drawing on its own again.
     func showLayersAlone() {
         layerTones = [:]
+        layerShifts = [:]
         guard layerRuns != nil || layersUnder != nil else { return }
         layerRuns = nil
         layerRunsChanged = true
@@ -1093,6 +1106,22 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         layerInks[id] = LayerInk(texture: texture, origin: SIMD2<Int>(ink?.x ?? 0, ink?.y ?? 0), version: version)
         if layerRuns != nil { layerRunsChanged = true }
+    }
+
+    /// A layer's ink kept here goes `d` canvas pixels from where it is,
+    /// until it is kept again (its picture is being made there).
+    func shiftLayerInk(_ id: UUID, by d: SIMD2<Int>) {
+        guard layerInks[id] != nil, d != SIMD2<Int>(0, 0) else { return }
+        layerInks[id]!.origin = layerInks[id]!.origin &+ d
+        if layerRuns != nil { layerRunsChanged = true }
+    }
+
+    /// Where a kept layer's ink is drawn: with what the move tool drags,
+    /// while it is dragged along.
+    private func inkOrigin(_ id: UUID, _ k: LayerInk) -> SIMD2<Int> {
+        var o = k.origin &+ (layerShifts[id] ?? SIMD2<Int>(0, 0))
+        if let s = moveShift, moveGroup.contains(id) { o = o &+ SIMD2<Int>(Int(s.x), Int(s.y)) }
+        return o
     }
 
     /// Forgets the ink kept for every layer but those in `ids`.
@@ -1244,8 +1273,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             e.setFragmentTexture(tex, index: 0)
             e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
-        // Layers with levels, a curve or a threshold: their ink through
-        // them, which everything below draws in place of it.
+        // Layers with levels or a threshold: their ink through them,
+        // which everything below draws in place of it.
         let laid = Set((runs.under + runs.over).flatMap { $0.layers.map { $0.id } } + Array(layerClips.values))
         tonedInks = tonedInks.filter { laid.contains($0.key) && layerTones[$0.key] != nil }
         for (id, tone) in layerTones where laid.contains(id) {
@@ -1294,18 +1323,19 @@ final class Renderer: NSObject, MTKViewDelegate {
                     clippedAway.insert(l.id)
                     continue
                 }
+                let at = inkOrigin(l.id, k), base = inkOrigin(b, bk)
                 var L = CarnetLayerInkUniforms()
                 L.rect = SIMD4<Float>(0, 0, Float(tex.width), Float(tex.height))
-                L.color = SIMD4<Float>(Float(bk.origin.x), Float(bk.origin.y), l.id == openClipLayer ? 0.3 : 0, 0)
+                L.color = SIMD4<Float>(Float(base.x), Float(base.y), l.id == openClipLayer ? 0.3 : 0, 0)
                 L.target = SIMD2<Float>(Float(tex.width), Float(tex.height))
-                L.unused = SIMD2<Float>(Float(k.origin.x), Float(k.origin.y))
+                L.unused = SIMD2<Float>(Float(at.x), Float(at.y))
                 ce.setVertexBytes(&L, length: MemoryLayout<CarnetLayerInkUniforms>.stride, index: 0)
                 ce.setFragmentBytes(&L, length: MemoryLayout<CarnetLayerInkUniforms>.stride, index: 0)
                 ce.setFragmentTexture(tex, index: 0)
                 ce.setFragmentTexture(btex, index: 1)
                 ce.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
                 ce.endEncoding()
-                clippedInks[l.id] = (out, k.origin)
+                clippedInks[l.id] = (out, at)
             }
         }
         for (t, list) in [(under, runs.under), (over, runs.over)] {
@@ -1316,7 +1346,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     if masks.contains(l.id) && l.id != openMask { return nil }
                     if let c = clippedInks[l.id] { return (c.texture, c.origin, l.opacity) }
                     guard let k = layerInks[l.id], let tex = shownInk(l.id) else { return nil }
-                    return (tex, k.origin, l.id == openMask ? l.opacity * 0.3 : l.opacity)
+                    return (tex, inkOrigin(l.id, k), l.id == openMask ? l.opacity * 0.3 : l.opacity)
                 }
                 if inks.count == 1, let one = inks.first, let e = e {
                     draw(e, one.texture, at: one.origin, color: run.color, opacity: run.opacity * one.opacity)
@@ -1349,15 +1379,15 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
     }
 
-    /// A kept layer's ink as it is shown: through its levels, curve and
-    /// threshold if it has any (once encodeLayerRuns has made that copy).
+    /// A kept layer's ink as it is shown: through its levels and threshold
+    /// if it has any (once encodeLayerRuns has made that copy).
     private func shownInk(_ id: UUID) -> MTLTexture? {
         guard let t = layerInks[id]?.texture else { return nil }
         if let toned = tonedInks[id], toned.from === t { return toned.texture }
         return t
     }
 
-    /// The open layer's levels, curve and threshold, as k_composite and
+    /// The open layer's levels and threshold, as k_composite and
     /// f_display take them.
     private var openTone: [Float] { layerTones[document.id] ?? Self.noTone }
 
@@ -1391,8 +1421,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard let b = openClipBase, let k = layerInks[b] else { return }
         u.layerClipParams = SIMD4<Float>(1, outside, 0, 0)
         if let t = k.texture {
-            u.layerClipRect = SIMD4<Float>(Float(k.origin.x), Float(k.origin.y), Float(k.origin.x + t.width),
-                                           Float(k.origin.y + t.height))
+            let o = k.origin &+ (layerShifts[b] ?? SIMD2<Int>(0, 0))
+            u.layerClipRect = SIMD4<Float>(Float(o.x), Float(o.y), Float(o.x + t.width), Float(o.y + t.height))
         } else {
             u.layerClipRect = .zero
         }
@@ -1686,18 +1716,23 @@ final class Renderer: NSObject, MTKViewDelegate {
     var isMoving: Bool { moveShift != nil }
 
     /// A drag with the move tool starts: the marks slide over the paper in
-    /// the view until it ends.
-    func beginMove() {
+    /// the view until it ends. `group`: every layer that moves, the open
+    /// one among them if it does (none: the open one alone).
+    func beginMove(with group: Set<UUID> = []) {
         guard replay == nil, canvasWidth > 0, moveShift == nil, piece == nil else { return }
         if strokes.isActive { strokeEnded(nil) }
         moveShift = SIMD2<Float>(0, 0)
+        moveGroup = group
         edits.append(.moveBegin)
     }
 
     /// The drag so far, in view points.
     func updateMove(viewTranslation t: CGPoint, scale: CGFloat) {
         guard moveShift != nil else { return }
-        moveShift = moveDelta(t, scale: scale)
+        let d = moveDelta(t, scale: scale)
+        // The layers that go along are laid again where they are now.
+        if !moveGroup.isEmpty && d != moveShift { layerRunsChanged = true }
+        moveShift = d
         needsPresent = true
     }
 
@@ -1716,6 +1751,38 @@ final class Renderer: NSObject, MTKViewDelegate {
         enqueue(.move(SIMD2<Int>(Int(d.x), Int(d.y))))
     }
 
+    /// The drag of a color group ends. The open layer's drawing moves as
+    /// in endMove if `drawing` (an undo step of its own); the others are
+    /// the caller's to move, before the next refresh. Gives how far they
+    /// went (whole canvas pixels), and whether the drawing took a step.
+    func endGroupMove(viewTranslation t: CGPoint, scale: CGFloat, drawing: Bool) -> (by: SIMD2<Float>, drawn: Bool) {
+        guard moveShift != nil else { return (.zero, false) }
+        let d = moveDelta(t, scale: scale)
+        moveGroup = []
+        layerRunsChanged = true
+        let step = drawing ? document.slide(by: d, time: documentTime(wallClock())) : .zero
+        guard step != .zero else {
+            cancelMove()
+            return (d, false)
+        }
+        moveShift = step
+        enqueue(.move(SIMD2<Int>(Int(step.x), Int(step.y))))
+        return (d, true)
+    }
+
+    /// The open layer's drawing goes `d` canvas pixels with its color
+    /// group, undone or redone as a whole by the caller: no step here, and
+    /// none from before it is left to undo.
+    func slideDrawing(by d: SIMD2<Float>) {
+        guard replay == nil, canvasWidth > 0, moveShift == nil, piece == nil else { return }
+        if strokes.isActive { strokeEnded(nil) }
+        let step = document.slide(by: d, time: documentTime(wallClock()))
+        guard step != .zero else { return }
+        document.clearUndo()
+        enqueue(.move(SIMD2<Int>(Int(step.x), Int(step.y))))
+        edits.append(.forgetUndo)
+    }
+
     func cancelMove() {
         guard moveShift != nil else { return }
         edits.append(.moveCancel)
@@ -1731,6 +1798,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         moveShift = nil
         movePaper = nil
         moveMarks = nil
+        if !moveGroup.isEmpty {
+            moveGroup = []
+            layerRunsChanged = true
+        }
         needsPresent = true
     }
 
@@ -3323,15 +3394,20 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     /// Shows `doc` from a canvas saved with it, with no redraw, when the
     /// snapshot is of this version of its strokes at this size; otherwise
-    /// as `load`. Undo starts empty.
-    func open(_ doc: StrokeDocument, snapshot: CanvasSnapshot?) {
-        guard let snap = snapshot, canRestore(snap, for: doc) else { load(doc); return }
+    /// as `load`. Undo starts empty. `slid`: how far the layer went with
+    /// its color group while it was closed (canvas pixels), which is made
+    /// into its drawing now.
+    func open(_ doc: StrokeDocument, snapshot: CanvasSnapshot?, slid: SIMD2<Float> = .zero) {
+        // (The canvas was saved before it moved.)
+        let restores = snapshot.map { canRestore($0, for: doc) } ?? false
+        let step = doc.slide(by: slid)
+        guard let snap = snapshot, restores else { load(doc); return }
         if strokes.isActive { strokeEnded(nil) }
         commitPiece()
         releaseGuide()
         if replay == nil { document.elapsed = documentTime(wallClock()) }
         replay = nil
-        enqueue(.restore(doc, snap))
+        enqueue(.restore(doc, snap, slid: SIMD2<Int>(Int(step.x), Int(step.y))))
     }
 
     private static let undoLayerBytes = 8 * 6 + 2
@@ -4012,7 +4088,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 oilTiles.clear()
                 solubleTiles.clear()
                 contentBlocks.clear()
-                movePaper = nil; moveMarks = nil; moveShift = nil
+                movePaper = nil; moveMarks = nil; moveShift = nil; moveGroup = []
                 openView(doc, keep: keepViewOnLoad)
                 keepViewOnLoad = false
                 pattern = doc.pattern
@@ -4021,7 +4097,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 updateTiling(force: true)
                 needsFullComposite = true
                 startReplay(doc)
-            case .restore(let doc, let snap):
+            case .restore(let doc, let snap, let slid):
                 // As .load, then the saved canvas instead of a redraw.
                 metrics?.touchdowns.removeAll()
                 compute?.endEncoding()
@@ -4044,7 +4120,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 oilTiles.clear()
                 solubleTiles.clear()
                 contentBlocks.clear()
-                movePaper = nil; moveMarks = nil; moveShift = nil
+                movePaper = nil; moveMarks = nil; moveShift = nil; moveGroup = []
                 openView(doc)
                 pattern = doc.pattern
                 patternShift = doc.patternShift
@@ -4053,6 +4129,11 @@ final class Renderer: NSObject, MTKViewDelegate {
                 needsFullComposite = true
                 needsPresent = true
                 if encodeRestore(cb, snap, now: now) {
+                    if slid != SIMD2<Int>(0, 0) {
+                        encodeMove(cb, compute: &compute, by: slid, now: now)
+                        undoStack.forEach(recycle)
+                        undoStack.removeAll()
+                    }
                     doc.clearUndo()
                     documentEpoch = wallClock() - max(doc.elapsed, doc.duration) - 1
                     onRedrawProgress?(nil)
@@ -4098,6 +4179,10 @@ final class Renderer: NSObject, MTKViewDelegate {
                 needsPresent = true
             case .moveCancel:
                 endMovePreview()
+            case .forgetUndo:
+                undoStack.forEach(recycle)
+                undoStack.removeAll()
+                dropRedo()
             case .move(let d):
                 metrics?.touchdowns.removeAll()
                 encodeMove(cb, compute: &compute, by: d, now: now)
@@ -4207,7 +4292,15 @@ final class Renderer: NSObject, MTKViewDelegate {
         if layerRunsChanged {
             compute?.endEncoding()
             compute = nil
+            let full = needsFullComposite
             encodeLayerRuns(cb)
+            if moveShift != nil && !moveGroup.isEmpty && movePaper != nil {
+                // A color group dragged: the preview's still part holds
+                // the layers under the open one. The canvas itself isn't
+                // shown until the drag ends.
+                needsFullComposite = full
+                encodeMovePreview(cb, marks: false)
+            }
         }
 
         // Composite: direct edits, tiles stepped at full rate (skipped if
@@ -4273,7 +4366,10 @@ final class Renderer: NSObject, MTKViewDelegate {
                 du.offset = m.offset
                 du.scale = m.scale
                 du.moving = preview == nil ? 0 : 1
-                du.shift = preview?.0 ?? SIMD2<Float>(0, 0)
+                // (A color group can move without the open layer: a radial
+                // pattern stays.)
+                du.shift = moveGroup.isEmpty || moveGroup.contains(document.id) ? preview?.0 ?? SIMD2<Float>(0, 0)
+                    : SIMD2<Float>(0, 0)
                 du.fold = showsFold ? 1 : 0
                 du.radius = cornerRadius
                 if backdrop == nil { du.frame = displayFrame() }
@@ -4337,7 +4433,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 re.setFragmentTexture(layers?.over ?? display, index: 12)
                 du.layers = layers == nil ? 0 : 1
                 du.print = 1
-                du.inkColor = SIMD4<Float>(inkColor, 1)
+                // Dragged, the marks keep the opacity they show at.
+                du.inkColor = SIMD4<Float>(inkColor, layers == nil ? 1 : layerOpacity)
                 re.setFragmentBytes(&du, length: MemoryLayout<CarnetDisplayUniforms>.stride, index: 0)
                 du.backdrop = backdrop == nil ? 0 : 1
                 if backdrop != nil {
@@ -5180,27 +5277,35 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     /// The move preview: the paper alone and the marks on white (alpha =
     /// paint hiding the paper), each composited once over the whole canvas.
-    private func encodeMovePreview(_ cb: MTLCommandBuffer) {
+    /// `marks` false: only the still part, made again under the marks as
+    /// they are.
+    private func encodeMovePreview(_ cb: MTLCommandBuffer, marks withMarks: Bool = true) {
         let w = canvasWidth, h = canvasHeight
         if exportList == nil { exportList = device.makeBuffer(length: grid.count * 8, options: .storageModeShared) }
         guard w > 0, let list = exportList, let enc = cb.makeComputeCommandEncoder() else {
             moveShift = nil
             return
         }
-        let paperOnly = makeTexture(.rgba8Unorm, w, h)
-        let marks = makeTexture(.rgba8Unorm, w, h)
+        let paperOnly = withMarks ? makeTexture(.rgba8Unorm, w, h) : movePaper ?? makeTexture(.rgba8Unorm, w, h)
+        let marks = withMarks ? makeTexture(.rgba8Unorm, w, h) : moveMarks ?? makeTexture(.rgba8Unorm, w, h)
         let entries = list.contents().assumingMemoryBound(to: SIMD2<UInt32>.self)
         for t in 0..<grid.count { entries[t] = SIMD2(grid.packed(t), 0) }
         // In a layered scrap the still part is the paper with the layers
         // under the open one (those over it are laid on top as it shows).
         let layers = shownLayers
         let still = layers == nil ? CARNET_COMPOSITE_PAPER : CARNET_COMPOSITE_PAPER | CARNET_COMPOSITE_LAYERS
-        for (target, flags) in [(paperOnly, still), (marks, CARNET_COMPOSITE_CLEAR)] {
+        for (target, flags) in [(paperOnly, still), (marks, CARNET_COMPOSITE_CLEAR)] where withMarks || flags == still {
             var u = uniforms()
             u.tileCount = Int32(grid.count)
             u.flags = Self.printFlags(Int32(flags))
             u.layerOpacity = layerOpacity
             u.background = backgroundUniform(overlay: false)
+            // Clipped to a layer that moves with it, it stays clipped (as
+            // encodeComposite shows it; its tone comes after, so what is
+            // clipped away can't be left faint for that to work on).
+            if flags != still, let b = openClipBase, moveGroup.contains(b) {
+                clipOpenLayer(&u, outside: layerTones[document.id] == nil ? 0.3 : 0)
+            }
             setUniforms(enc, u)
             enc.setBuffer(list, offset: 0, index: Int(BUF_TILES))
             enc.setBuffer(wetFlagBuffers[0], offset: 0, index: Int(BUF_WET_FLAGS))

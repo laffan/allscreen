@@ -53,13 +53,32 @@ struct LayerNode: Codable, Equatable {
     /// A pattern layer (its drawing repeats a tile; the drawing keeps the
     /// repeat, this is for showing it without opening the layer).
     var pattern: Bool? = nil
-    /// The layer's levels, curve and threshold (nil: none). Its drawing
+    /// The layer's levels and threshold (nil: none). Its drawing
     /// and picture stay as they were made; these are laid over them on
     /// screen and in exports.
     var tone: LayerTone? = nil
+    /// A drawing layer that went with its color group while it was closed
+    /// (the move tool's Color): how far, in project pixels (x, y). Made
+    /// into its drawing as it opens; nil: not at all. What went past the
+    /// page's edge is still there until then.
+    var shift: [Float]? = nil
+    /// A pattern layer whose copies turn about the page's middle: it stays
+    /// where it is when its color group moves.
+    var radial: Bool? = nil
 }
 
 extension LayerNode {
+    /// `shift`, zero for none.
+    var shifted: SIMD2<Float> {
+        get { shift.flatMap { $0.count == 2 ? SIMD2<Float>($0[0], $0[1]) : nil } ?? .zero }
+        set { shift = newValue == .zero ? nil : [newValue.x, newValue.y] }
+    }
+
+    /// How far its picture is to be shown from where it was made, nil for
+    /// not at all. (A pattern's fills the page: it is made again as the
+    /// layer moves, so it needs none.)
+    var pictureShift: SIMD2<Float>? { shift == nil || pattern == true ? nil : shifted }
+
     /// The symbol for the kind of layer it is, shown beside its name in
     /// the top bar: text, image, pattern, clipping (a mask) or clipped;
     /// nil for a plain drawing layer.
@@ -963,13 +982,23 @@ extension LayerStack {
 }
 
 extension LayerPictures {
-    /// A picture of ink (black, alpha the ink) through a layer's levels,
-    /// curve and threshold (nil: as it is).
+    /// A picture of ink (black, alpha the ink) through a layer's levels and
+    /// threshold (nil: as it is).
     static func toned(_ image: CGImage, _ tone: LayerTone?) -> CGImage {
         guard let t = tone, !t.isNeutral else { return image }
         var c = coverage(image, width: image.width, height: image.height)
         Coverage.tone(&c, t)
         return Self.image(straight: Coverage.rgba(c), width: image.width, height: image.height) ?? image
+    }
+
+    /// A picture of the whole page, moved by `share` of its size (nil: as
+    /// it is); what goes past its edge is left out.
+    static func slid(_ image: CGImage, by share: SIMD2<Double>?) -> CGImage {
+        guard let d = share else { return image }
+        let x = Int((d.x * Double(image.width)).rounded()), y = Int((d.y * Double(image.height)).rounded())
+        guard x != 0 || y != 0 else { return image }
+        return placed(image, x: x, y: y, inWidth: image.width, height: image.height,
+                      scaledTo: image.width, image.height) ?? image
     }
 
     /// A picture's ink (its alpha), stretched over width x height.
