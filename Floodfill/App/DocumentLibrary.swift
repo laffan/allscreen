@@ -101,8 +101,9 @@ final class DocumentLibrary {
 
     func stack(_ id: UUID) -> LayerStack? { stacks.first { $0.id == id } }
 
-    /// The project a drawing is a layer of (nil for any other drawing).
-    func stack(ofLayer id: UUID) -> LayerStack? { stacks.first { $0.layerIDs.contains(id) } }
+    /// The project a drawing is a layer of, its planning layer included
+    /// (nil for any other drawing).
+    func stack(ofLayer id: UUID) -> LayerStack? { stacks.first { $0.layerIDs.contains(id) || $0.planningLayer == id } }
 
     /// Keeps a project's groups and layers (main thread; written in the background).
     func writeStack(_ s: LayerStack) {
@@ -258,6 +259,20 @@ final class DocumentLibrary {
         s.modified = Date()
         save(doc)
         writeStack(s)
+    }
+
+    /// Gives a project its planning layer, its drawing `doc` (empty, of the
+    /// project's size), if it has none. Returns its group.
+    @discardableResult
+    func addPlanningLayer(_ doc: StrokeDocument, to stackID: UUID) -> LayerNode? {
+        guard var s = stack(stackID) else { return nil }
+        if let p = s.planning { return p }
+        let p = LayerStack.planningGroup(layer: doc.id)
+        s.planning = p
+        s.modified = Date()
+        save(doc)
+        writeStack(s)
+        return p
     }
 
     /// An image layer (see PictureLayers): its drawing (empty: it is not
@@ -805,6 +820,7 @@ final class DocumentLibrary {
         var map: [UUID: UUID] = [id: UUID()]
         s.rows = s.rows.map { $0.copied(&map) }
         s.unassigned = s.unassigned?.map { $0.copied(&map) }
+        s.planning = s.planning?.copied(&map)
         s.id = map[id]!
         s.current = s.current.flatMap { map[$0] }
         s.pictureOf = Dictionary(uniqueKeysWithValues: s.pictureOf.compactMap { k, v in map[k].map { ($0, v) } })

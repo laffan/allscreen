@@ -140,6 +140,30 @@ struct LayerStack: Codable {
     /// The step that puts the unassigned in groups is still to show (the
     /// first time the project opens after its import).
     var assignPending: Bool? = nil
+    /// The planning layer, to sketch on before inking: a color group of
+    /// its own, holding one layer, kept apart from `rows`. It lies over
+    /// every group on screen and is in no export, film or color version,
+    /// nor counted among the groups (nil: none yet; see `planningGroup`).
+    var planning: LayerNode? = nil
+
+    // MARK: The planning layer
+
+    /// Non-photo blue, the pencil color printers' cameras didn't see
+    /// (#A4DDED), and how strongly planning marks show to start with.
+    static let planningColor: [Float] = [164.0 / 255, 221.0 / 255, 237.0 / 255]
+    static let planningOpacity: Float = 0.5
+
+    /// A planning layer as it starts, its drawing `layer`.
+    static func planningGroup(layer: UUID) -> LayerNode {
+        LayerNode(id: UUID(), name: "Planning", isFolder: true, opacity: planningOpacity,
+                  children: [LayerNode(id: layer, name: "Planning", isFolder: false)], color: planningColor)
+    }
+
+    /// The planning layer's drawing.
+    var planningLayer: UUID? { planning?.children.first?.id }
+
+    /// Whether `id` is the planning layer's (its drawing, or its group).
+    func isPlanning(_ id: UUID) -> Bool { planning.map { $0.id == id || $0.children.contains { $0.id == id } } ?? false }
 
     // MARK: Clipping
 
@@ -202,8 +226,8 @@ struct LayerStack: Codable {
         return out
     }
 
-    /// Every layer kept, the unassigned's too (top first, those last):
-    /// the files that are the project's.
+    /// Every layer kept, the planning layer and the unassigned's too (top
+    /// first, those last): the files that are the project's.
     var allLayerIDs: [UUID] {
         var out = layerIDs
         func walk(_ rows: [LayerNode]) {
@@ -211,10 +235,12 @@ struct LayerStack: Codable {
                 if r.isFolder { walk(r.children) } else { out.append(r.id) }
             }
         }
+        walk(planning?.children ?? [])
         walk(unassigned ?? [])
         return out
     }
 
+    /// A row, or the planning layer's group or drawing.
     func node(_ id: UUID) -> LayerNode? {
         func find(_ rows: [LayerNode]) -> LayerNode? {
             for r in rows {
@@ -223,7 +249,7 @@ struct LayerStack: Codable {
             }
             return nil
         }
-        return find(rows)
+        return find(rows) ?? find(planning.map { [$0] } ?? [])
     }
 
     /// The rows of a folder (nil: the top level).
@@ -265,7 +291,9 @@ struct LayerStack: Codable {
             }
             return false
         }
-        return walk(rows) ? path : []
+        if walk(rows) { return path }
+        path = []
+        return walk(planning.map { [$0] } ?? []) ? path : []
     }
 
     /// Shown: the row and every folder it is in have their eyes on.
@@ -331,7 +359,8 @@ struct LayerStack: Codable {
             }
             return false
         }
-        _ = walk(&rows)
+        if walk(&rows) { return }
+        if var p = planning.map({ [$0] }), walk(&p) { planning = p[0] }
     }
 
     /// Takes a row (and, for a folder, all it holds) out of the list.
@@ -837,9 +866,11 @@ extension LayerStack {
     /// The color groups: the folders at the top level, top first.
     var groups: [LayerNode] { rows.filter { $0.isFolder } }
 
-    /// The group a layer (or a group) is in.
+    /// The group a layer (or a group) is in: a color group, or the
+    /// planning layer's.
     func group(of id: UUID) -> LayerNode? {
         if let g = rows.first(where: { $0.id == id && $0.isFolder }) { return g }
+        if let p = planning, p.id == id { return p }
         return folders(holding: id).first
     }
 
@@ -853,12 +884,18 @@ extension LayerStack {
 
     // MARK: Color versions
 
-    /// Every group's color and the canvas's as they are now.
-    func capturedColors(name: String) -> ColorVersion {
+    /// Every group's color and the canvas's as they are now. For Undo
+    /// (not for a version kept), the planning layer's color and opacity
+    /// with them, as four numbers.
+    func capturedColors(name: String, withPlanning: Bool = false) -> ColorVersion {
         var colors: [String: [Float]] = [:]
         for g in groups {
             let c = Self.color(of: g)
             colors[g.id.uuidString] = [c.x, c.y, c.z]
+        }
+        if withPlanning, let p = planning {
+            let c = Self.color(of: p)
+            colors[p.id.uuidString] = [c.x, c.y, c.z, p.opacity]
         }
         let p = paper
         return ColorVersion(id: UUID(), name: name, created: Date(), colors: colors, canvas: [p.x, p.y, p.z])
@@ -875,6 +912,10 @@ extension LayerStack {
         for g in groups {
             if let c = v.colors[g.id.uuidString], c.count == 3 { update(g.id) { $0.color = c } }
         }
+        if let p = planning, let c = v.colors[p.id.uuidString], c.count == 4 {
+            planning?.color = Array(c[0..<3])
+            planning?.opacity = c[3]
+        }
         if v.canvas.count == 3 { canvasColor = v.canvas }
     }
 
@@ -887,21 +928,28 @@ extension LayerStack {
     /// opacity, with its layers bottom first (shown ones, each at its
     /// own opacity times any folder's inside the group). A layer at the
     /// top level outside any group prints in black, as a group of its own.
-    var printOrder: [(group: LayerNode, color: SIMD3<Float>, shown: Bool, opacity: Float,
-                      layers: [(id: UUID, opacity: Float)])] {
-        rows.reversed().map { r in
-            var layers: [(id: UUID, opacity: Float)] = []
-            func walk(_ rows: [LayerNode], opacity: Float) {
-                for n in rows.reversed() where !n.hidden {
-                    if n.isFolder { walk(n.children, opacity: opacity * n.opacity) } else {
-                        layers.append((n.id, opacity * n.opacity))
-                    }
+    var printOrder: [PrintGroup] { rows.reversed().map { Self.printGroup($0) } }
+
+    /// The planning layer as it is laid on screen, over what `printOrder`
+    /// gives (none: no planning layer). It isn't in printOrder, which is
+    /// what is printed and exported.
+    var planningOrder: [PrintGroup] { planning.map { [Self.printGroup($0)] } ?? [] }
+
+    typealias PrintGroup = (group: LayerNode, color: SIMD3<Float>, shown: Bool, opacity: Float,
+                            layers: [(id: UUID, opacity: Float)])
+
+    private static func printGroup(_ r: LayerNode) -> PrintGroup {
+        var layers: [(id: UUID, opacity: Float)] = []
+        func walk(_ rows: [LayerNode], opacity: Float) {
+            for n in rows.reversed() where !n.hidden {
+                if n.isFolder { walk(n.children, opacity: opacity * n.opacity) } else {
+                    layers.append((n.id, opacity * n.opacity))
                 }
             }
-            if r.isFolder { walk(r.children, opacity: 1) } else if !r.hidden { layers.append((r.id, r.opacity)) }
-            return (group: r, color: Self.color(of: r.isFolder ? r : nil), shown: !r.hidden,
-                    opacity: r.isFolder ? r.opacity : 1, layers: layers)
         }
+        if r.isFolder { walk(r.children, opacity: 1) } else if !r.hidden { layers.append((r.id, r.opacity)) }
+        return (group: r, color: Self.color(of: r.isFolder ? r : nil), shown: !r.hidden,
+                opacity: r.isFolder ? r.opacity : 1, layers: layers)
     }
 }
 

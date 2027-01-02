@@ -251,6 +251,7 @@ final class CanvasViewController: UIViewController {
     // The project's color groups, left to right across the top bar (each
     // its color and its layer's name); tapped, a group's layers.
     private let groupChips = GroupChipBar()
+    private let planningPill = PlanningPill()
     /// The layer last open in each group, which its chip names.
     private var lastLayerOfGroup: [UUID: UUID] = [:]
     // At the top bar's right: the color versions kept, and + to keep the
@@ -772,6 +773,19 @@ final class CanvasViewController: UIViewController {
         groupChips.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
         groupChips.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
         // A pattern layer: how its tile repeats.
+        // The planning layer, before the groups: its color (tap it to draw
+        // on the layer and set its color and opacity) and its eye.
+        planningPill.isHidden = true
+        planningPill.onColor = { [weak self] swatch in self?.planningTapped(from: swatch) }
+        planningPill.onHoldColor = { [weak self] swatch, press in
+            guard let self = self, let id = self.planningGroupID() else { return }
+            self.holdColor(of: id, swatch: swatch, press: press)
+        }
+        planningPill.onEye = { [weak self] in
+            guard let self = self, !self.opening, let id = self.planningGroupID() else { return }
+            self.layerAction(.toggleHidden(id))
+        }
+
         patternBar.isHidden = true
         patternBar.onChange = { [weak self] mode, count in self?.setPatternRepeat(mode, count: count) }
 
@@ -797,9 +811,10 @@ final class CanvasViewController: UIViewController {
         versions.isHidden = true
         versionsTools = versions
 
-        let row = UIStackView(arrangedSubviews: [nav, groupChips, patternBar, progress, versions])
+        let row = UIStackView(arrangedSubviews: [nav, planningPill, groupChips, patternBar, progress, versions])
         row.axis = .horizontal
         row.spacing = 16
+        row.setCustomSpacing(GroupChipBar.spacing, after: planningPill)
         row.alignment = .center
         let topRow = LayoutReportingView(frame: .zero)
         topRowView = topRow
@@ -3067,7 +3082,10 @@ final class CanvasViewController: UIViewController {
         t.placement = LayerPlacement(center: c + SIMD2<Float>(ax * box.x / 2, box.y / 2 - line / 2), scale: 1, rotation: 0)
         textEdit = (nil, nil)
         textEditor.pageWidth = Float(s.width)
-        textEditor.begin(t, color: groupColor(of: r.latestDocument.id, in: s))
+        // (From the planning layer it goes to the top group, in its color.)
+        let open = r.latestDocument.id
+        let home = s.isPlanning(open) ? s.groups.first?.id ?? open : open
+        textEditor.begin(t, color: groupColor(of: home, in: s))
     }
 
     private func groupColor(of id: UUID, in s: LayerStack) -> UIColor {
@@ -4241,6 +4259,7 @@ final class CanvasViewController: UIViewController {
         progressStack?.isHidden = !busy
         if let p = p { progressBar.setProgress(Float(p), animated: false) }
         groupChips.isEnabled = !busy
+        planningPill.isEnabled = !busy
         versionsButton.isEnabled = !busy
         if revealOnOpen, let p = p { browser?.setLoadingProgress(p) }
         if importOpening {
@@ -4394,7 +4413,7 @@ final class CanvasViewController: UIViewController {
     /// its top layer); a layer itself.
     private func layerToOpen(_ id: UUID) -> UUID {
         guard let s = library.stack(id) else { return id }
-        if let c = s.current, s.layerIDs.contains(c) { return c }
+        if let c = s.current, s.layerIDs.contains(c) || s.planningLayer == c { return c }
         return s.layerIDs.first ?? id
     }
 
@@ -4884,6 +4903,7 @@ final class CanvasViewController: UIViewController {
         guard let r = renderer, var s = library.stack(ofLayer: r.latestDocument.id) else {
             if !groupChips.isHidden {
                 groupChips.isHidden = true
+                planningPill.isHidden = true
                 versionsTools?.isHidden = true
                 view.setNeedsLayout()
             }
@@ -4904,6 +4924,9 @@ final class CanvasViewController: UIViewController {
                                      title: shown?.name ?? g.name, open: g.id == openGroup,
                                      icon: shown?.kindSymbol)
         }
+        let sketch = LayerStack.rgb(s.planning?.color ?? LayerStack.planningColor) ?? SIMD3<Float>(0, 0, 0)
+        planningPill.show(color: UIColor(red: CGFloat(sketch.x), green: CGFloat(sketch.y), blue: CGFloat(sketch.z), alpha: 1),
+                          hidden: s.planning?.hidden ?? false, open: s.isPlanning(open))
         let paper = s.paper
         groupChips.set(chips, canvas: UIColor(red: CGFloat(paper.x), green: CGFloat(paper.y), blue: CGFloat(paper.z),
                                               alpha: 1),
@@ -4914,6 +4937,7 @@ final class CanvasViewController: UIViewController {
         versionsButton.accessibilityValue = "\(kept) kept"
         if groupChips.isHidden {
             groupChips.isHidden = false
+            planningPill.isHidden = false
             versionsTools?.isHidden = false
             view.setNeedsLayout()
         }
@@ -5108,6 +5132,47 @@ final class CanvasViewController: UIViewController {
         present(panel, animated: true)
     }
 
+    /// The planning layer's group in the open project, made the first time
+    /// it is wanted (an empty drawing the size of the others).
+    private func planningGroupID() -> UUID? {
+        guard let r = renderer, let s = currentStack else { return nil }
+        if let p = s.planning { return p.id }
+        let open = r.latestDocument
+        let doc = StrokeDocument(name: "Planning", size: open.size, scale: open.scale, surface: Self.paperSurface)
+        let made = library.addPlanningLayer(doc, to: s.id)
+        refreshLayersButton()
+        return made?.id
+    }
+
+    /// The planning layer's color tapped: the layer opens to draw on
+    /// (shown, if its eye was off), and its color and opacity open under
+    /// the swatch.
+    private func planningTapped(from swatch: UIView) {
+        if let up = layersPanel, presentedViewController === up {
+            up.dismiss(animated: false) { [weak self, weak swatch] in
+                guard let self = self, let swatch = swatch, self.presentedViewController == nil else { return }
+                self.planningTapped(from: swatch)
+            }
+            return
+        }
+        guard presentedViewController == nil, !opening, let r = renderer, let id = planningGroupID() else { return }
+        finishPlacing(apply: true)
+        guard var s = currentStack, let layer = s.planningLayer else { return }
+        if s.planning?.hidden == true {
+            s.update(id) { $0.hidden = false }
+            commitStack(s, relayer: true)
+        }
+        guard r.latestDocument.id != layer else {
+            pickColor(of: id, from: swatch)
+            return
+        }
+        afterOpen = { [weak self, weak swatch] in
+            guard let swatch = swatch else { return }
+            self?.pickColor(of: id, from: swatch)
+        }
+        openDocument(layer)
+    }
+
     /// A swatch in the top bar tapped: the color picker for its group
     /// (nil: the canvas), under it. The group or canvas follows the picker
     /// live; each pick (a drag on the wheel, a swatch, the eyedropper) can
@@ -5130,9 +5195,14 @@ final class CanvasViewController: UIViewController {
         } else {
             start = s.paper
         }
+        let planning = group.map { s.isPlanning($0) } ?? false
         let picker = GroupColorViewController(color: UIColor(red: CGFloat(start.x), green: CGFloat(start.y),
                                                              blue: CGFloat(start.z), alpha: 1),
-                                              title: group == nil ? "Paper" : "Group Color")
+                                              title: group == nil ? "Paper" : planning ? "Planning" : "Group Color")
+        if planning, let g = group {
+            picker.opacity = s.planning?.opacity
+            picker.onOpacity = { [weak self] o in self?.layerAction(.setOpacity(g, o)) }
+        }
         picker.onChange = { [weak self] rgb in
             if let g = group { self?.layerAction(.setColor(g, rgb, final: false)) }
             else { self?.layerAction(.setCanvasColor(rgb)) }
@@ -5269,7 +5339,7 @@ final class CanvasViewController: UIViewController {
     /// Records a change of colors from `before` to the stack's colors now.
     private func noteColorChange(_ target: String, before: ColorVersion, after s: LayerStack) {
         guard let r = renderer else { return }
-        let after = s.capturedColors(name: "")
+        let after = s.capturedColors(name: "", withPlanning: true)
         guard !LayerStack.sameColors(before, after) else { return }
         redoSteps.removeAll()
         if var last = colorUndo.last, last.target == target, target != "version", last.project == s.id,
@@ -5402,7 +5472,7 @@ final class CanvasViewController: UIViewController {
     /// A version tapped: the project takes its colors.
     private func applyColorVersion(_ id: UUID) {
         guard let r = renderer, var s = currentStack, let v = s.colorVersions?.first(where: { $0.id == id }) else { return }
-        let before = s.capturedColors(name: "")
+        let before = s.capturedColors(name: "", withPlanning: true)
         s.applyColors(v)
         noteColorChange("version", before: before, after: s)
         s.modified = Date()
@@ -5440,9 +5510,10 @@ final class CanvasViewController: UIViewController {
         r.printPixelsPerMM = s.resolution * canvasPerProjectPixel / 25.4
         r.backgroundPattern = s.background ?? BackgroundPattern()
         refreshToolArt()
-        // Bottom first: every layer, its group (in printOrder), whether
-        // the group shows, and its opacity in the group.
-        let groups = s.printOrder
+        // Bottom first: every layer, its group (in printOrder, the planning
+        // layer over them all), whether the group shows, and its opacity
+        // in the group.
+        let groups = s.printOrder + s.planningOrder
         var order: [(id: UUID, group: Int, shown: Bool, opacity: Float)] = []
         for (gi, g) in groups.enumerated() {
             for l in g.layers { order.append((l.id, gi, g.shown, l.opacity)) }
@@ -5480,7 +5551,7 @@ final class CanvasViewController: UIViewController {
         }
         let open = at < order.count ? order[at] : nil
         let opacity = open.map { $0.shown ? $0.opacity * groups[$0.group].opacity : 0 } ?? 0
-        r.forgetLayerInks(keeping: Set(s.layerIDs))
+        r.forgetLayerInks(keeping: Set(s.allLayerIDs))
         r.showLayers(under: runs(below), over: runs(above), opacity: opacity * (openMask != nil ? 0.3 : 1),
                      clips: clips, openClip: openClip, openMask: openMask)
         // Ink not kept yet, or older than the layer's picture.
@@ -5628,7 +5699,7 @@ final class CanvasViewController: UIViewController {
             s.update(id) { $0.hidden.toggle() }
             commitStack(s, relayer: true)
         case .setColor(let id, let rgb, let final):
-            let before = s.capturedColors(name: "")
+            let before = s.capturedColors(name: "", withPlanning: true)
             s.update(id) { $0.color = rgb }
             noteColorChange(id.uuidString, before: before, after: s)
             s.modified = Date()
@@ -5642,8 +5713,19 @@ final class CanvasViewController: UIViewController {
             recolorTimer = Timer.scheduledTimer(withTimeInterval: final ? 0 : 0.35, repeats: false) { [weak self] _ in
                 self?.saveScrapThumbnail()
             }
+        case .setOpacity(let id, let value):
+            let before = s.capturedColors(name: "", withPlanning: true)
+            s.update(id) { $0.opacity = min(max(value, 0), 1) }
+            noteColorChange(id.uuidString + ".opacity", before: before, after: s)
+            s.modified = Date()
+            library.writeStack(s)
+            applyLayers()
+            recolorTimer?.invalidate()
+            recolorTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
+                self?.saveScrapThumbnail()
+            }
         case .setCanvasColor(let rgb):
-            let before = s.capturedColors(name: "")
+            let before = s.capturedColors(name: "", withPlanning: true)
             s.canvasColor = rgb
             noteColorChange("canvas", before: before, after: s)
             s.modified = Date()

@@ -24,6 +24,12 @@ final class GroupColorViewController: UIViewController {
     var onEyedropper: (() -> Void)?
     /// The picker has closed (after onDone).
     var onClose: (() -> Void)?
+    /// An opacity to set with the color (0...1, set before it shows; nil:
+    /// none, as for a group or the paper), and its changes.
+    var opacity: Float?
+    var onOpacity: ((Float) -> Void)?
+    private let opacitySlider = UISlider()
+    private let opacityLabel = UILabel()
     private let original: UIColor
     private let heading: String
     private let wheel = ColorWheelView()
@@ -101,6 +107,11 @@ final class GroupColorViewController: UIViewController {
         content.addArrangedSubview(wheelRow)
         content.setCustomSpacing(14, after: compare)
         content.setCustomSpacing(14, after: wheelRow)
+        if let o = opacity {
+            let row = opacityRow(o)
+            content.addArrangedSubview(row)
+            content.setCustomSpacing(14, after: row)
+        }
 
         // Recent colors, then the palettes.
         let recent = Recents.loadColors()
@@ -121,7 +132,7 @@ final class GroupColorViewController: UIViewController {
         // It scrolls from its gray background only: a touch on the wheel,
         // a swatch or the colors compared is theirs alone.
         let scroll = BackgroundScrollView()
-        scroll.owned = [wheel, compare]
+        scroll.owned = opacity == nil ? [wheel, compare] : [wheel, compare, opacitySlider]
         scroll.delaysContentTouches = false
         scroll.alwaysBounceVertical = true
         scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -155,6 +166,30 @@ final class GroupColorViewController: UIViewController {
 
     /// A color picked from the canvas with the eyedropper: as if chosen here.
     func takePicked(_ c: UIColor) { take(c, fromWheel: false) }
+
+    /// "Opacity", its slider and its amount, under the wheel.
+    private func opacityRow(_ start: Float) -> UIView {
+        opacitySlider.value = start
+        opacitySlider.accessibilityLabel = "Opacity"
+        opacitySlider.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            self.showOpacity()
+            self.onOpacity?((self.opacitySlider.value * 100).rounded() / 100)
+        }, for: .valueChanged)
+        opacityLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        opacityLabel.textAlignment = .right
+        opacityLabel.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        showOpacity()
+        let row = UIStackView(arrangedSubviews: [sectionLabel("Opacity"), opacitySlider, opacityLabel])
+        row.spacing = 12
+        row.alignment = .center
+        return row
+    }
+
+    private func showOpacity() {
+        opacityLabel.text = "\(Int((opacitySlider.value * 100).rounded()))%"
+        opacitySlider.accessibilityValue = opacityLabel.text
+    }
 
     private func sectionLabel(_ text: String) -> UILabel {
         let l = UILabel()

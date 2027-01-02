@@ -31,6 +31,8 @@ enum GroupAction {
     case toggleHidden(UUID)
     /// A group's color (sRGB 0...1); `final` once the picker closes.
     case setColor(UUID, [Float], final: Bool)
+    /// The planning layer's opacity, 0...1.
+    case setOpacity(UUID, Float)
     case setCanvasColor([Float])
     /// A layer to a place in a group, or a group to a place in the list.
     case move(UUID, LayerSlot)
@@ -1153,6 +1155,92 @@ final class GroupChipBar: UIView, UIEditMenuInteractionDelegate {
             set(p.chips, canvas: p.canvas, canAdd: add.isEnabled)
         }
     }
+}
+
+/// The planning layer's pill, between the menu and the first color group:
+/// its color, and an eye. The color, tapped, opens the planning layer to
+/// draw on, with its color and opacity; held, it opens into a field of
+/// colors as a group's does. The eye shows and hides the layer.
+final class PlanningPill: UIView {
+    /// The color tapped, with the swatch to point a popover at.
+    var onColor: ((UIView) -> Void)?
+    var onHoldColor: ((UIView, UILongPressGestureRecognizer) -> Void)?
+    var onEye: (() -> Void)?
+    var isEnabled = true {
+        didSet {
+            alpha = isEnabled ? 1 : 0.5
+            isUserInteractionEnabled = isEnabled
+        }
+    }
+    static let eyeWidth: CGFloat = 38
+
+    let swatch = UIControl()
+    private let eye = UIButton(type: .system)
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        layer.cornerRadius = 10
+        layer.cornerCurve = .continuous
+        clipsToBounds = true
+        let edge = UIView()
+        edge.backgroundColor = UIColor(white: 1, alpha: 0.18)
+        edge.isUserInteractionEnabled = false
+        for v in [swatch, edge, eye] as [UIView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: GroupChipBar.height),
+            swatch.leadingAnchor.constraint(equalTo: leadingAnchor),
+            swatch.topAnchor.constraint(equalTo: topAnchor),
+            swatch.bottomAnchor.constraint(equalTo: bottomAnchor),
+            swatch.widthAnchor.constraint(equalToConstant: GroupChipView.swatchWidth),
+            edge.leadingAnchor.constraint(equalTo: swatch.trailingAnchor),
+            edge.topAnchor.constraint(equalTo: topAnchor),
+            edge.bottomAnchor.constraint(equalTo: bottomAnchor),
+            edge.widthAnchor.constraint(equalToConstant: 1 / max(UIScreen.main.scale, 1)),
+            eye.leadingAnchor.constraint(equalTo: edge.trailingAnchor),
+            eye.topAnchor.constraint(equalTo: topAnchor),
+            eye.bottomAnchor.constraint(equalTo: bottomAnchor),
+            eye.trailingAnchor.constraint(equalTo: trailingAnchor),
+            eye.widthAnchor.constraint(equalToConstant: Self.eyeWidth),
+        ])
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+        let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
+        press.minimumPressDuration = 0.35
+        press.allowableMovement = 12
+        swatch.addGestureRecognizer(press)
+        tap.require(toFail: press)
+        swatch.addGestureRecognizer(tap)
+        swatch.isAccessibilityElement = true
+        swatch.accessibilityTraits = .button
+        swatch.accessibilityLabel = "Planning layer"
+        swatch.accessibilityHint = "Opens the planning layer to draw on, with its color and opacity"
+        eye.addAction(UIAction { [weak self] _ in self?.onEye?() }, for: .touchUpInside)
+        show(color: .white, hidden: false, open: false)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// Its color, whether its eye is off, and whether it is the layer
+    /// being drawn on (lighter and outlined then, as a group's chip).
+    func show(color: UIColor, hidden: Bool, open: Bool) {
+        swatch.backgroundColor = color
+        swatch.accessibilityValue = open ? "Open" : nil
+        backgroundColor = UIColor(white: open ? 0.42 : 0.3, alpha: 1)
+        layer.borderWidth = open ? 1.5 : 0
+        layer.borderColor = UIColor(white: 1, alpha: 0.85).cgColor
+        eye.setImage(UIImage(systemName: hidden ? "eye.slash" : "eye",
+                             withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)), for: .normal)
+        eye.tintColor = UIColor(white: 1, alpha: hidden ? 0.45 : 0.95)
+        eye.accessibilityLabel = hidden ? "Show planning layer" : "Hide planning layer"
+    }
+
+    @objc private func tapped() { onColor?(swatch) }
+
+    @objc private func pressed(_ g: UILongPressGestureRecognizer) { onHoldColor?(swatch, g) }
 }
 
 /// One chip in the top bar: a swatch of its color filling its left end,
