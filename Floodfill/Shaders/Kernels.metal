@@ -1597,7 +1597,7 @@ static inline float layerClipShown(int2 p, constant CarnetUniforms& U, texture2d
     return outside + (1.0f - outside) * m;
 }
 
-// Ink (0...1) through a layer's levels, curve and threshold (BUF_TONE):
+// Ink (0...1) through a layer's levels and threshold (BUF_TONE):
 // between the table's steps, the steps either side blended.
 static inline float tonedInk(float ink, constant float* tone)
 {

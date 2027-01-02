@@ -9,7 +9,7 @@
 //             color group as a folder of its layers named with its color
 //             in hex ("#D8382E", then the group's own name if it has one),
 //             every layer's pixels in its group's color (so Floodfill
-//             reads the groups and colors back), its levels, curve and
+//             reads the groups and colors back), its levels and
 //             threshold made into them; anything unassigned
 //             after them, hidden, in black, under its own name
 //   Colors    for the print shop: a film per shown color group, black

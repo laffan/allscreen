@@ -53,7 +53,7 @@ struct LayerNode: Codable, Equatable {
     /// A pattern layer (its drawing repeats a tile; the drawing keeps the
     /// repeat, this is for showing it without opening the layer).
     var pattern: Bool? = nil
-    /// The layer's levels, curve and threshold (nil: none). Its drawing
+    /// The layer's levels and threshold (nil: none). Its drawing
     /// and picture stay as they were made; these are laid over them on
     /// screen and in exports.
     var tone: LayerTone? = nil
@@ -963,8 +963,8 @@ extension LayerStack {
 }
 
 extension LayerPictures {
-    /// A picture of ink (black, alpha the ink) through a layer's levels,
-    /// curve and threshold (nil: as it is).
+    /// A picture of ink (black, alpha the ink) through a layer's levels and
+    /// threshold (nil: as it is).
     static func toned(_ image: CGImage, _ tone: LayerTone?) -> CGImage {
         guard let t = tone, !t.isNeutral else { return image }
         var c = coverage(image, width: image.width, height: image.height)

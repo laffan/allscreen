@@ -29,9 +29,9 @@ enum GroupAction {
     case duplicateGroup(UUID)
     case rename(UUID, String)
     case toggleHidden(UUID)
-    /// A layer's levels, curve or threshold, to be set in the tray.
+    /// A layer's levels or threshold, to be set in the tray.
     case adjust(UUID, ToneKind)
-    /// All of a layer's levels, curve and threshold taken off it.
+    /// All of a layer's levels and threshold taken off it.
     case clearTone(UUID)
     /// A group's color (sRGB 0...1); `final` once the picker closes.
     case setColor(UUID, [Float], final: Bool)
@@ -237,7 +237,7 @@ final class ColorGroupsViewController: UIViewController, UITableViewDataSource, 
         cell.show(name: l.name, hidden: l.hidden, open: id == current(), picture: thumbs[id],
                   clipped: clips[id] != nil, clipping: l.clipping == true)
         cell.onEye = { [weak self] in self?.onAction?(.toggleHidden(id)) }
-        cell.showTone(l.tone, adjust: { [weak self] kind in self?.onAction?(.adjust(id, kind)) },
+        cell.showTone(l.tone?.trimmed, adjust: { [weak self] kind in self?.onAction?(.adjust(id, kind)) },
                       clear: { [weak self] in self?.onAction?(.clearTone(id)) })
         if thumbs[id] == nil, !asked.contains(id) {
             asked.insert(id)
@@ -744,7 +744,7 @@ private final class GroupLayerCell: UITableViewCell {
     /// A clipped layer's mark: an arrow down to its clipping layer.
     private let clipMark = UIImageView(image: UIImage(systemName: "arrow.turn.left.down"))
     private let label = UILabel()
-    /// The layer's levels, curve and threshold: a menu of them.
+    /// The layer's levels and threshold: a menu of them.
     private let contrast = UIButton(type: .system)
     private let eye = UIButton(type: .system)
 

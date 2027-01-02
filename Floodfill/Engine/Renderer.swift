@@ -671,7 +671,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var openClipLayer: UUID?
     private var openMask: UUID?
     private var layerClipPipeline: MTLRenderPipelineState?
-    /// Layers' levels, curves and thresholds: for each layer that has any,
+    /// Layers' levels and thresholds: for each layer that has any,
     /// the ink shown for each amount drawn (CARNET_TONE_FLOATS). A layer
     /// under or over the open one is drawn from a copy of its ink made
     /// through them (`tonedInks`, kept while neither changes); the open
@@ -886,7 +886,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         clip.fragmentFunction = lib.makeFunction(name: "f_layerClip")
         clip.colorAttachments[0].pixelFormat = .r8Unorm
         layerClipPipeline = try device.makeRenderPipelineState(descriptor: clip)
-        // A layer's ink through its levels, curve and threshold.
+        // A layer's ink through its levels and threshold.
         let toned = MTLRenderPipelineDescriptor()
         toned.vertexFunction = lib.makeFunction(name: "v_layerInk")
         toned.fragmentFunction = lib.makeFunction(name: "f_layerTone")
@@ -1044,8 +1044,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// open (`openMask`): then it shows at 30% (the caller gives the open
     /// canvas that opacity), and its ink is taken again as it changes so
     /// the layers clipped to it follow (refreshOpenMask).
-    /// `tones`: for each layer with levels, a curve or a threshold (the
-    /// open one among them), the ink shown for each amount drawn, 0...255.
+    /// `tones`: for each layer with levels or a threshold (the open
+    /// one among them), the ink shown for each amount drawn, 0...255.
     func showLayers(under: [LayerRun], over: [LayerRun], opacity: Float, clips: [UUID: UUID] = [:],
                     openClip: (layer: UUID, base: UUID)? = nil, openMask: UUID? = nil,
                     tones: [UUID: [Float]] = [:]) {
@@ -1244,8 +1244,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             e.setFragmentTexture(tex, index: 0)
             e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
-        // Layers with levels, a curve or a threshold: their ink through
-        // them, which everything below draws in place of it.
+        // Layers with levels or a threshold: their ink through them,
+        // which everything below draws in place of it.
         let laid = Set((runs.under + runs.over).flatMap { $0.layers.map { $0.id } } + Array(layerClips.values))
         tonedInks = tonedInks.filter { laid.contains($0.key) && layerTones[$0.key] != nil }
         for (id, tone) in layerTones where laid.contains(id) {
@@ -1349,15 +1349,15 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
     }
 
-    /// A kept layer's ink as it is shown: through its levels, curve and
-    /// threshold if it has any (once encodeLayerRuns has made that copy).
+    /// A kept layer's ink as it is shown: through its levels and threshold
+    /// if it has any (once encodeLayerRuns has made that copy).
     private func shownInk(_ id: UUID) -> MTLTexture? {
         guard let t = layerInks[id]?.texture else { return nil }
         if let toned = tonedInks[id], toned.from === t { return toned.texture }
         return t
     }
 
-    /// The open layer's levels, curve and threshold, as k_composite and
+    /// The open layer's levels and threshold, as k_composite and
     /// f_display take them.
     private var openTone: [Float] { layerTones[document.id] ?? Self.noTone }
 

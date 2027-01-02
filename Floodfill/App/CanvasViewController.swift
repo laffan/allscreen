@@ -3560,8 +3560,8 @@ final class CanvasViewController: UIViewController {
         }
         let slot = stack.slot(of: open.id) ?? LayerSlot(folder: stack.groups.first?.id, index: 0)
         library.addLayer(doc, to: stack.id, at: slot)
-        // Cut from a layer with levels, a curve or a threshold, it looks
-        // as it did there.
+        // Cut from a layer with levels or a threshold, it looks as it
+        // did there.
         if let tone = stack.node(open.id)?.tone, var s = library.stack(stack.id) {
             s.update(doc.id) { $0.tone = tone }
             library.writeStack(s)
@@ -3766,7 +3766,7 @@ final class CanvasViewController: UIViewController {
     /// Places the floating piece (`apply`) or drops it. The guide, taken up
     /// to be moved, is held as the guide again either way.
     private func finishPlacing(apply: Bool) {
-        // Levels, a curve or a threshold being set are Done too.
+        // Levels or a threshold being set are Done too.
         endTone(apply: apply)
         // Text being set is Done first.
         if textEditor.isEditing { textEditor.done() }
@@ -5515,7 +5515,7 @@ final class CanvasViewController: UIViewController {
         var layer: UUID
         var session: Int
         var mark: Int?
-        /// A layer's levels, curve and threshold changed (not colors).
+        /// A layer's levels and threshold changed (not colors).
         var tone: (layer: UUID, before: LayerTone?, after: LayerTone?)? = nil
         /// The reference images changed (not colors).
         var references: (before: [ReferenceImage], after: [ReferenceImage])? = nil
@@ -5612,10 +5612,10 @@ final class CanvasViewController: UIViewController {
         return true
     }
 
-    // MARK: - Levels, curves and threshold
+    // MARK: - Levels and threshold
 
-    /// The tray setting a layer's levels, curve or threshold, and what the
-    /// layer shows with meanwhile (not kept until Done).
+    /// The tray setting a layer's levels or threshold, and what the layer
+    /// shows with meanwhile (not kept until Done).
     private weak var toneTray: ToneTray?
     private var tonePreview: (layer: UUID, tone: LayerTone?)?
 
@@ -5672,7 +5672,7 @@ final class CanvasViewController: UIViewController {
         applyLayers()
     }
 
-    /// A layer's levels, curve and threshold changed, as a step to undo.
+    /// A layer's levels and threshold changed, as a step to undo.
     private func changeTone(_ tone: LayerTone?, of id: UUID) {
         guard let r = renderer, let s = currentStack, let node = s.node(id), node.tone != tone else { return }
         let colors = s.capturedColors(name: "", withPlanning: true)
@@ -5684,7 +5684,7 @@ final class CanvasViewController: UIViewController {
         keepTone(tone, of: id)
     }
 
-    /// Keeps a layer's levels, curve and threshold.
+    /// Keeps a layer's levels and threshold.
     private func keepTone(_ tone: LayerTone?, of id: UUID) {
         guard var s = currentStack, s.node(id) != nil else { return }
         s.update(id) { $0.tone = tone }
@@ -5817,7 +5817,7 @@ final class CanvasViewController: UIViewController {
         }
         // A version previewed: shown in its colors (not kept).
         if let p = colorPreview { s.applyColors(p) }
-        // Levels, a curve or a threshold being set: shown with it.
+        // Levels or a threshold being set: shown with it.
         if let p = tonePreview { s.update(p.layer) { $0.tone = p.tone } }
         r.inkColor = s.inkColor(of: doc.id)
         r.canvasColor = s.paper
@@ -6212,8 +6212,8 @@ final class CanvasViewController: UIViewController {
         }
         let picture = node.isPictureLayer
         let project = s.id
-        // Its levels, curve and threshold are made into the marks drawn,
-        // unless the layer below has the same (it shows them through its own).
+        // Its levels and threshold are made into the marks drawn, unless
+        // the layer below has the same (it shows them through its own).
         let tone = node.tone == s.node(target)?.tone ? nil : node.tone
         func drop() {
             guard library.stack(project)?.node(id) != nil else { return }
