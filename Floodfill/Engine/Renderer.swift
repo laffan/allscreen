@@ -608,7 +608,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         /// A pattern layer's copy of the press: turned or mirrored with it.
         var linear = PatternLinear.identity
     }
-    /// The last stamp face made into a texture, by its PNG.
+    /// The last stamp face made into a texture, by its PNG and its width.
     private var stampFace: (data: [UInt8], texture: MTLTexture)?
     private var edits: [Edit] = [.surface(.flat), .clear]
     // Floodfill: the open layer's pattern, if it is a pattern layer (render
@@ -3793,7 +3793,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 }
                 r.next += 1
             case .stamp(let print, _):
-                if let face = stampFaceTexture(print.face) {
+                if let face = stampFaceTexture(print.face, across: print.side * r.doc.scale) {
                     enqueue(.stamp(press(print, scale: r.doc.scale), face: face))
                 }
                 r.next += 1
@@ -5383,7 +5383,8 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     /// Presses a stamp onto the page (one step Undo takes back). Main thread.
     func printStamp(_ print: StampPrint) {
-        guard replay == nil, canvasWidth > 0, let face = stampFaceTexture(print.face) else { return }
+        guard replay == nil, canvasWidth > 0,
+              let face = stampFaceTexture(print.face, across: print.side * document.scale) else { return }
         if strokes.isActive { strokeEnded(nil) }
         document.recordStamp(print, time: documentTime(wallClock()))
         enqueue(.stamp(press(print, scale: document.scale), face: face))
@@ -5702,11 +5703,20 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     /// A stamp's face as the GPU samples it: one channel, 1 where the
-    /// rubber stands (the dark of the picture).
-    private func stampFaceTexture(_ face: PlacedImage) -> MTLTexture? {
-        if let f = stampFace, f.data == face.data { return f.texture }
-        let w = face.width, h = face.height
-        guard w > 0, h > 0, let source = CGImageSourceCreateWithData(Data(face.data) as CFData, nil),
+    /// rubber stands (the dark of the picture). `across`: the canvas pixels
+    /// it prints over. Printed at much less than its own size it is scaled
+    /// down here first, to two of its pixels a canvas pixel (k_stamp's four
+    /// taps average that many, and would skip over any more).
+    private func stampFaceTexture(_ face: PlacedImage, across: Float) -> MTLTexture? {
+        var w = face.width, h = face.height
+        guard w > 0, h > 0, across.isFinite else { return nil }
+        if across * 2.2 < Float(w) {
+            let small = max(Int((across * 2).rounded(.up)), 8)
+            h = max(h * small / w, 1)
+            w = small
+        }
+        if let f = stampFace, f.texture.width == w, f.texture.height == h, f.data == face.data { return f.texture }
+        guard let source = CGImageSourceCreateWithData(Data(face.data) as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
         var gray = [UInt8](repeating: 255, count: w * h)
         let drawn: Bool = gray.withUnsafeMutableBytes { b in

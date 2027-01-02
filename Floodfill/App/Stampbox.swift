@@ -7,9 +7,12 @@
 // pen that is black (the raised rubber) or white (cut away), a round or
 // square brush and five tips.
 // StampOverlay is the stamp over the canvas while the tool is selected,
-// in the guides' blue: drag it, turn it (two fingers, or its knob), and
-// tap it to print it in the current color (see Renderer.printStamp and
-// carnet::stampCover for the print itself).
+// in the guides' blue: drag it, turn it (two fingers, or its knob), size
+// it (a pinch, or a corner; always the same both ways, so it is never
+// distorted), and tap it to print it in the current color (see
+// Renderer.printStamp and carnet::stampCover for the print itself). With
+// random rotation on, each press lands turned some other way: the turn
+// shows before it prints, and turning by hand is off.
 
 import UIKit
 
@@ -22,9 +25,12 @@ final class StampStore {
     /// A face's pixels across (and down): the 400-point drawing square at
     /// two pixels a point.
     static let faceSide = 800
-    /// A stamp prints this many reference pixels across (an inch and a
-    /// half at 264 to the inch).
+    /// A stamp prints this many reference pixels across unless it is sized
+    /// (2 2/3 inches: reference pixels are 1/150 inch).
     static let printSide: Float = 400
+    /// The sizes a stamp can be given, in reference pixels: about a
+    /// quarter of an inch to sixteen inches.
+    static let printSides: ClosedRange<Float> = 40...2400
 
     private(set) var ids: [String] = []
     private let folder: URL
@@ -32,6 +38,8 @@ final class StampStore {
     private var faces: [String: PlacedImage] = [:]
     private static let selectedKey = "stampSelected"
     private static let inkKey = "stampInk"
+    private static let sideKey = "stampSide"
+    private static let randomTurnKey = "stampRandomTurn"
 
     private init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -70,6 +78,22 @@ final class StampStore {
     var ink: Float {
         get { UserDefaults.standard.object(forKey: Self.inkKey) as? Float ?? 0.7 }
         set { UserDefaults.standard.set(newValue, forKey: Self.inkKey) }
+    }
+
+    /// How wide the stamp prints, in reference pixels: as it was last
+    /// sized, for every stamp.
+    var side: Float {
+        get {
+            let v = UserDefaults.standard.object(forKey: Self.sideKey) as? Float ?? Self.printSide
+            return v.isFinite ? min(max(v, Self.printSides.lowerBound), Self.printSides.upperBound) : Self.printSide
+        }
+        set { UserDefaults.standard.set(newValue, forKey: Self.sideKey) }
+    }
+
+    /// Each press turned at random, not by hand.
+    var randomTurn: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.randomTurnKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.randomTurnKey) }
     }
 
     /// The face as drawn (dark rubber on white).
@@ -1587,10 +1611,13 @@ final class StampPad: UIView {
 // MARK: - The stamp over the canvas
 
 /// The stamp while its tool is selected: its face in the guides' blue,
-/// in a square frame with a knob above it. One finger (or the Pencil)
-/// drags it; two fingers (the first on it) move and turn it; the knob turns it; a tap
-/// on it prints it. A Pencil tap elsewhere on the page brings it there. It never
-/// scales: it shows the size it prints at.
+/// in a square frame with a knob above it and a handle at each corner, at
+/// the size it prints. One finger (or the Pencil) drags it; two fingers
+/// (the first on it) move, turn and size it; the knob turns it; a corner
+/// sizes it about its middle; a tap on it prints it. A Pencil tap elsewhere
+/// on the page brings it there. It is only ever sized the same both ways.
+/// With `randomTurn` the knob is gone and two fingers don't turn it: it is
+/// turned at random, anew after each print.
 final class StampOverlay: UIView, UIGestureRecognizerDelegate {
     /// A tap on the stamp: print it here (its middle in view points, its
     /// turn on screen).
@@ -1600,23 +1627,54 @@ final class StampOverlay: UIView, UIGestureRecognizerDelegate {
     /// for something over the page (a swatch, a tray).
     var comesToPencil: (CGPoint) -> Bool = { _ in true }
     private(set) var isActive = false
+    /// The stamp was sized: the width asked for on screen (view points).
+    /// Whoever keeps the size sets `side` to what it becomes.
+    var onResize: ((CGFloat) -> Void)?
+    /// The size it prints at, in words, shown while it is sized.
+    var sizeText: (() -> String)?
     /// The stamp's width on screen (view points), as it prints.
     var side: CGFloat = 200 { didSet { if side != oldValue { layoutStamp() } } }
+    /// Turned at random, anew after each print; the turn made by hand is
+    /// kept for when it is off again.
+    var randomTurn = false {
+        didSet {
+            guard randomTurn != oldValue else { return }
+            if randomTurn {
+                handAngle = angle
+                angle = Self.anyAngle()
+            } else {
+                angle = handAngle
+            }
+            turning = nil
+            knobLayer.isHidden = randomTurn
+            layoutStamp()
+        }
+    }
     private var stampCenter: CGPoint?
     private var angle: CGFloat = 0
+    private var handAngle: CGFloat = 0
 
     private let body = UIView()
     private let faceView = UIImageView()
     private let frameLayer = CAShapeLayer()
     private let knobLayer = CAShapeLayer()
+    private let cornerLayer = CAShapeLayer()
     private let angleLabel = UILabel()
     private let drag = UIPanGestureRecognizer()
     private let tap = UITapGestureRecognizer()
     private let twoMove = UIPanGestureRecognizer()
     private let twist = UIRotationGestureRecognizer()
+    private let pinch = UIPinchGestureRecognizer()
     private var dragOffset: CGPoint?
     private var turning: (start: CGFloat, from: CGFloat)?
-    private var twoStart: (center: CGPoint, angle: CGFloat, centroid: CGPoint, rotation: CGFloat)?
+    /// A corner is dragged: the side and the finger's distance from the
+    /// stamp's middle as it began.
+    private var sizing: (side: CGFloat, reach: CGFloat)?
+    private var twoStart: (center: CGPoint, angle: CGFloat, centroid: CGPoint, rotation: CGFloat, side: CGFloat,
+                           scale: CGFloat)?
+    /// The pinch has gone far enough to be meant (two fingers turning or
+    /// moving the stamp drift apart a little).
+    private var pinching = false
     private var twoDipped = false
     private var steadier = PoseSteadier()
     /// The tap's touch was the Pencil's.
@@ -1625,6 +1683,10 @@ final class StampOverlay: UIView, UIGestureRecognizerDelegate {
     /// finger is on it, a second finger anywhere joins it (to turn it).
     private var held: [UITouch] = []
     private static let knobGap: CGFloat = 30
+    /// A pinch sizes the stamp once it has gone this far (a ratio's log).
+    private static let pinchSlack: CGFloat = 0.07
+
+    private static func anyAngle() -> CGFloat { CGFloat.random(in: 0..<(2 * .pi)) }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1644,6 +1706,10 @@ final class StampOverlay: UIView, UIGestureRecognizerDelegate {
         knobLayer.strokeColor = RulerBand.ink.cgColor
         knobLayer.lineWidth = 1.5
         body.layer.addSublayer(knobLayer)
+        cornerLayer.fillColor = UIColor.white.withAlphaComponent(0.9).cgColor
+        cornerLayer.strokeColor = RulerBand.ink.cgColor
+        cornerLayer.lineWidth = 1.5
+        body.layer.addSublayer(cornerLayer)
         angleLabel.font = .monospacedDigitSystemFont(ofSize: 17, weight: .semibold)
         angleLabel.textColor = RulerBand.ink
         angleLabel.backgroundColor = UIColor(white: 1, alpha: 0.85)
@@ -1667,7 +1733,9 @@ final class StampOverlay: UIView, UIGestureRecognizerDelegate {
         twoMove.addTarget(self, action: #selector(twoFingers(_:)))
         twist.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         twist.addTarget(self, action: #selector(twoFingers(_:)))
-        for g in [drag, tap, twoMove, twist] as [UIGestureRecognizer] {
+        pinch.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        pinch.addTarget(self, action: #selector(twoFingers(_:)))
+        for g in [drag, tap, twoMove, twist, pinch] as [UIGestureRecognizer] {
             g.delegate = self
             addGestureRecognizer(g)
         }
@@ -1746,6 +1814,11 @@ final class StampOverlay: UIView, UIGestureRecognizerDelegate {
             knob.move(to: CGPoint(x: s / 2, y: -Self.knobGap + 8))
             knob.addLine(to: CGPoint(x: s / 2, y: 0))
             knobLayer.path = knob.cgPath
+            let corners = UIBezierPath()
+            for p in [CGPoint(x: 0, y: 0), CGPoint(x: s, y: 0), CGPoint(x: s, y: s), CGPoint(x: 0, y: s)] {
+                corners.append(UIBezierPath(rect: CGRect(x: p.x - 5, y: p.y - 5, width: 10, height: 10)))
+            }
+            cornerLayer.path = corners.cgPath
             CATransaction.commit()
         }
         body.center = c
@@ -1777,7 +1850,16 @@ final class StampOverlay: UIView, UIGestureRecognizerDelegate {
 
     private func isOnKnob(_ p: CGPoint) -> Bool {
         let q = local(p)
-        return hypot(q.x - side / 2, q.y + Self.knobGap) <= 26
+        return !randomTurn && hypot(q.x - side / 2, q.y + Self.knobGap) <= 26
+    }
+
+    /// On a corner's handle: within reach of the corner, but not in the
+    /// stamp's middle (a small stamp's corners reach right across it).
+    private func isOnCorner(_ p: CGPoint) -> Bool {
+        guard isActive else { return false }
+        let q = local(p)
+        let x = abs(q.x - side / 2), y = abs(q.y - side / 2)
+        return hypot(x - side / 2, y - side / 2) <= 24 && max(x, y) > side * 0.3
     }
 
     /// The stamp's own touches: on it, on its knob, the Pencil anywhere
@@ -1804,7 +1886,7 @@ final class StampOverlay: UIView, UIGestureRecognizerDelegate {
     /// from a one-finger drag when a second finger comes down.
     func gestureRecognizer(_ g: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        let mine: [UIGestureRecognizer] = [drag, twoMove, twist]
+        let mine: [UIGestureRecognizer] = [drag, twoMove, twist, pinch]
         return mine.contains { $0 === g } && mine.contains { $0 === other }
     }
 
@@ -1812,6 +1894,11 @@ final class StampOverlay: UIView, UIGestureRecognizerDelegate {
         let p = g.location(in: self)
         if isOnStamp(p, slop: 0), let c = stampCenter {
             onPrint?(c, angle)
+            // The next press's turn.
+            if randomTurn {
+                angle = Self.anyAngle()
+                layoutStamp()
+            }
             // The print shows: the blue steps aside for a moment.
             faceView.alpha = 0
             frameLayer.opacity = 0.4
@@ -1835,9 +1922,14 @@ final class StampOverlay: UIView, UIGestureRecognizerDelegate {
         case .began:
             faceView.alpha = 1
             frameLayer.opacity = 1
-            if isOnKnob(p), let c = stampCenter {
+            // Where the finger came down, before the drag was sure.
+            let t = g.translation(in: self)
+            let down = CGPoint(x: p.x - t.x, y: p.y - t.y)
+            if isOnKnob(down), let c = stampCenter {
                 turning = (angle, atan2(p.y - c.y, p.x - c.x))
-            } else if isOnStamp(p, slop: 40), let c = stampCenter {
+            } else if isOnCorner(down), let c = stampCenter {
+                sizing = (side, max(hypot(down.x - c.x, down.y - c.y), 1))
+            } else if isOnStamp(down, slop: 40), let c = stampCenter {
                 dragOffset = CGPoint(x: c.x - p.x, y: c.y - p.y)
             } else {
                 // The Pencil away from the stamp: it comes to the Pencil.
@@ -1847,6 +1939,9 @@ final class StampOverlay: UIView, UIGestureRecognizerDelegate {
             if let t = turning, let c = stampCenter {
                 angle = TurnSnap.held(t.start + atan2(p.y - c.y, p.x - c.x) - t.from, shift: TurnSnap.shift(g))
                 showAngle()
+            } else if let s = sizing, let c = stampCenter {
+                onResize?(s.side * hypot(p.x - c.x, p.y - c.y) / s.reach)
+                showSize()
             } else if let o = dragOffset {
                 stampCenter = clamped(CGPoint(x: p.x + o.x, y: p.y + o.y))
             }
@@ -1859,8 +1954,15 @@ final class StampOverlay: UIView, UIGestureRecognizerDelegate {
 
     private func endDrag() {
         turning = nil
+        sizing = nil
         dragOffset = nil
         angleLabel.isHidden = true
+    }
+
+    private func showSize() {
+        guard let text = sizeText?() else { return }
+        angleLabel.text = text
+        angleLabel.isHidden = false
     }
 
     private func showAngle() {
@@ -1872,20 +1974,23 @@ final class StampOverlay: UIView, UIGestureRecognizerDelegate {
 
     @objc private func twoFingers(_ g: UIGestureRecognizer) {
         let active: (UIGestureRecognizer) -> Bool = { $0.state == .began || $0.state == .changed }
-        guard active(twoMove) || active(twist) else {
-            if twoStart != nil, let pose = steadier.settled() {
+        guard active(twoMove) || active(twist) || active(pinch) else {
+            // Sized as well, its middle moved with its size: left as it is.
+            if twoStart != nil, !pinching, let pose = steadier.settled() {
                 stampCenter = pose.center
                 angle = pose.angle
                 layoutStamp()
             }
             twoStart = nil
             twoDipped = false
+            pinching = false
             steadier.reset()
             angleLabel.isHidden = true
             return
         }
-        let source: UIGestureRecognizer = active(twoMove) ? twoMove : twist
-        guard source.numberOfTouches >= 2, !active(twist) || twist.numberOfTouches >= 2 else {
+        let source: UIGestureRecognizer = active(twoMove) ? twoMove : active(twist) ? twist : pinch
+        guard source.numberOfTouches >= 2, !active(twist) || twist.numberOfTouches >= 2,
+              !active(pinch) || pinch.numberOfTouches >= 2 else {
             twoDipped = true
             return
         }
@@ -1897,18 +2002,27 @@ final class StampOverlay: UIView, UIGestureRecognizerDelegate {
         }
         let centroid = source.location(in: self)
         if twoStart == nil || twoDipped, let c = stampCenter {
-            twoStart = (c, angle, centroid, twist.rotation)
+            twoStart = (c, angle, centroid, twist.rotation, side, max(pinch.scale, 0.01))
             twoDipped = false
         }
-        guard let s = twoStart else { return }
-        let a = TurnSnap.held(s.angle + (twist.rotation - s.rotation), shift: TurnSnap.shift(twist) || TurnSnap.shift(g))
+        guard var s = twoStart else { return }
+        if !pinching, abs(log(max(pinch.scale, 0.01) / s.scale)) > Self.pinchSlack {
+            // From here, so the size doesn't jump by the slack.
+            s.scale = max(pinch.scale, 0.01)
+            twoStart = s
+            pinching = true
+        }
+        if pinching { onResize?(s.side * pinch.scale / s.scale) }
+        let grow = side / max(s.side, 1)
+        let a = randomTurn ? s.angle
+            : TurnSnap.held(s.angle + (twist.rotation - s.rotation), shift: TurnSnap.shift(twist) || TurnSnap.shift(g))
         let turn = a - s.angle
-        let d = CGPoint(x: s.center.x - s.centroid.x, y: s.center.y - s.centroid.y)
+        let d = CGPoint(x: (s.center.x - s.centroid.x) * grow, y: (s.center.y - s.centroid.y) * grow)
         let rd = CGPoint(x: d.x * cos(turn) - d.y * sin(turn), y: d.x * sin(turn) + d.y * cos(turn))
         angle = a
         stampCenter = clamped(CGPoint(x: centroid.x + rd.x, y: centroid.y + rd.y))
         steadier.record(center: stampCenter ?? centroid, angle: angle)
-        showAngle()
+        if pinching { showSize() } else if !randomTurn { showAngle() }
         layoutStamp()
     }
 }

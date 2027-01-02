@@ -137,6 +137,7 @@ final class CanvasViewController: UIViewController {
     // the stamp floating over the page while it is selected.
     private var stampButton = UIButton()
     private let stampScrub = ScrubControl(title: "Stamp")
+    private let randomTurnButton = UIButton(type: .system)
     private let stampOverlay = StampOverlay()
     /// The stamp tool: the Pencil and fingers move, turn and print the
     /// stamp instead of drawing. The brush stays selected underneath.
@@ -549,6 +550,8 @@ final class CanvasViewController: UIViewController {
         stampOverlay.frame = cv.bounds
         stampOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         stampOverlay.onPrint = { [weak self] p, angle in self?.printStamp(at: p, angle: angle) }
+        stampOverlay.onResize = { [weak self] side in self?.resizeStamp(to: side) }
+        stampOverlay.sizeText = { [weak self] in self?.stampSizeText() ?? "" }
         stampOverlay.comesToPencil = { [weak self] p in self?.stampComes(to: p) ?? false }
         // Under the piece's frame, which takes every touch while it is up.
         pageRulers.frame = cv.bounds
@@ -1138,7 +1141,7 @@ final class CanvasViewController: UIViewController {
         tipNameLabel.isHidden = true
         // The tray is as wide as the tool's button, less a sliver each side.
         for v in [tipNameLabel, sizeScrub, gradeScrub, loadScrub, densityScrub,
-                  solubleButton, chiselButton, dryTimeScrub, dryButton, stampScrub] as [UIView] {
+                  solubleButton, chiselButton, dryTimeScrub, dryButton, stampScrub, randomTurnButton] as [UIView] {
             v.widthAnchor.constraint(equalToConstant: Self.toolButtonWidth - 4).isActive = true
             toolOptions.addArrangedSubview(v)
         }
@@ -1778,8 +1781,9 @@ final class CanvasViewController: UIViewController {
 
     // MARK: - The stamp
 
-    /// The stamp's setting: which stamp (a small picture of it; slide to
-    /// go through them). It always prints with a full pad of ink.
+    /// The stamp's settings: which stamp (a small picture of it; slide to
+    /// go through them), and random rotation, each press turned some other
+    /// way. It always prints with a full pad of ink.
     private func buildStampOptions() {
         stampScrub.picture = { [weak self] v in self?.stampThumbnail(forValue: v) }
         stampScrub.format = { [weak self] v in
@@ -1796,6 +1800,23 @@ final class CanvasViewController: UIViewController {
         NotificationCenter.default.addObserver(self, selector: #selector(stampsChanged),
                                                name: StampStore.didChange, object: nil)
         refreshStampScrub()
+        buildSmallButton(randomTurnButton, title: "Random", image: nil)
+        randomTurnButton.accessibilityLabel = "Random rotation"
+        randomTurnButton.accessibilityHint = "Turns each print at random. The stamp's own rotation control goes away meanwhile."
+        randomTurnButton.addAction(UIAction { [weak self] _ in
+            StampStore.shared.randomTurn.toggle()
+            self?.updateRandomTurn()
+            UISelectionFeedbackGenerator().selectionChanged()
+        }, for: .touchUpInside)
+        updateRandomTurn()
+    }
+
+    private func updateRandomTurn() {
+        let on = StampStore.shared.randomTurn
+        stampOverlay.randomTurn = on
+        randomTurnButton.configuration?.image = SidebarIcons.randomTurn(on: on)
+        randomTurnButton.configuration?.baseForegroundColor = on ? UIColor.tintColor : UIColor.secondaryLabel
+        randomTurnButton.accessibilityValue = on ? "On" : "Off"
     }
 
     @objc private func stampsChanged() { refreshStampScrub() }
@@ -1875,14 +1896,40 @@ final class CanvasViewController: UIViewController {
 
     /// The stamp shows on screen as wide as it prints on the page.
     private func updateStampSide() {
-        guard stampMode, let r = renderer, let cv = canvasView else { return }
+        guard stampMode, let per = referencePerPoint() else { return }
+        stampOverlay.side = CGFloat(StampStore.shared.side) / per
+    }
+
+    /// Reference pixels (the stamp's measure) to a point on screen.
+    private func referencePerPoint() -> CGFloat? {
+        guard let r = renderer, let cv = canvasView, r.document.scale > 0 else { return nil }
         let s = cv.contentScaleFactor
         let c = CGPoint(x: cv.bounds.midX, y: cv.bounds.midY)
         let a = r.canvasPoint(fromViewPoint: c, scale: s)
         let b = r.canvasPoint(fromViewPoint: CGPoint(x: c.x + 100, y: c.y), scale: s)
-        let perPoint = CGFloat(simd_length(b - a)) / 100
-        guard perPoint > 0 else { return }
-        stampOverlay.side = CGFloat(StampStore.printSide * r.document.scale) / perPoint
+        let perPoint = CGFloat(simd_length(b - a)) / 100 / CGFloat(r.document.scale)
+        return perPoint > 0 ? perPoint : nil
+    }
+
+    /// The stamp pinched, or a corner of it dragged, to `side` points
+    /// across: kept within its sizes, and held at the usual one.
+    private func resizeStamp(to side: CGFloat) {
+        guard let per = referencePerPoint(), side.isFinite else { return }
+        let sizes = StampStore.printSides
+        var v = min(max(Float(side * per), sizes.lowerBound), sizes.upperBound)
+        if abs(v / StampStore.printSide - 1) < 0.02 { v = StampStore.printSide }
+        StampStore.shared.side = v
+        stampOverlay.side = CGFloat(v) / per
+    }
+
+    /// The size the stamp prints at: "2.67 in".
+    private func stampSizeText() -> String {
+        let px = Int((StampStore.shared.side * (renderer?.document.scale ?? 1)).rounded())
+        guard let s = currentStack, s.resolution > 0 else { return "\(px) px" }
+        // The document is drawn at canvas pixels, which a small canvas
+        // memory can make fewer than the project's.
+        let project = Int((Float(px) / Float(max(canvasPerProjectPixel, 0.0001))).rounded())
+        return PrintSize.length(project, dpi: s.resolution, units: s.printUnits) + " " + s.printUnits.symbol
     }
 
     /// A tap on the stamp: it prints there, in black, at full ink.
@@ -1897,7 +1944,7 @@ final class CanvasViewController: UIViewController {
         let c = r.canvasPoint(fromViewPoint: p, scale: cv.contentScaleFactor)
         // The screen's turn on the page.
         let x = r.canvasDirection(fromViewVector: SIMD2<Float>(1, 0))
-        r.printStamp(StampPrint(face: face, center: c / k, side: StampStore.printSide,
+        r.printStamp(StampPrint(face: face, center: c / k, side: StampStore.shared.side,
                                 rotation: Float(angle) + atan2(x.y, x.x), color: SIMD3<Float>(0, 0, 0),
                                 ink: 1, seed: Float.random(in: 0.001..<1)))
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -2307,6 +2354,7 @@ final class CanvasViewController: UIViewController {
         dryTimeScrub.isHidden = kind != .ink
         dryButton.isHidden = kind != .ink
         stampScrub.isHidden = brush
+        randomTurnButton.isHidden = brush
         addPresetButton.isHidden = !brush
         addPresetButton.accessibilityHint = kind == .imported
             ? "Saves the brush with its size and opacity; its presets show under the imported brushes."

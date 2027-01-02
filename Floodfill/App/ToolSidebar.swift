@@ -653,6 +653,11 @@ enum SidebarIcons {
         toggled(on ? "drop.fill" : "drop", fallback: nil, on: on, pointSize: pointSize)
     }
 
+    /// The stamp's random rotation toggle: arrows going round.
+    static func randomTurn(on: Bool, pointSize: CGFloat = 17) -> UIImage? {
+        toggled("arrow.triangle.2.circlepath", fallback: "arrow.clockwise", on: on, pointSize: pointSize)
+    }
+
     /// A toggle's symbol, with a green check on it when on.
     private static func toggled(_ symbol: String, fallback: String?, on: Bool, pointSize: CGFloat) -> UIImage? {
         let config = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .regular)
