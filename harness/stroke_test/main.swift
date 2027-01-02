@@ -468,6 +468,60 @@ do {
     require(try! StrokeDocument.decode(plain.encoded()).pattern == nil, "other layers have no pattern")
 }
 
+// A color group moved with the move tool: a closed pattern layer's picture is
+// made again from itself (PatternTiling.slid), and a layer's drawing takes the
+// whole way it went as one move (StrokeDocument.slide).
+do {
+    let w = 350, h = 225, size = SIMD2<Float>(350, 225)
+    for mode in [PatternRepeat.Mode.grid, .brick, .drop, .mirror] {
+        let base = PatternTiling(PatternRepeat(mode: mode, tile: SIMD4(120, 90, 61, 43)), scale: 1, shift: .zero,
+                                 canvas: size)
+        // What is drawn in the tile, nowhere the same.
+        func drawn(_ p: SIMD2<Float>) -> UInt8 {
+            UInt8(truncatingIfNeeded: (Int(p.x.rounded(.down)) * 7919 + Int(p.y.rounded(.down)) * 104_729) >> 3)
+        }
+        // The layer's picture with its tile gone by `d`.
+        func picture(_ d: SIMD2<Float>) -> [UInt8] {
+            var t = base
+            t.x0 += d.x
+            t.y0 += d.y
+            return (0..<w * h).map { i in drawn(t.source(SIMD2(Float(i % w) + 0.5, Float(i / w) + 0.5)) - d) }
+        }
+        let still = picture(.zero)
+        var now = still, at = SIMD2<Float>(0, 0), same = true, along = true
+        for to in [SIMD2<Float>(17, -12), SIMD2(-140, 133), SIMD2(61, 43), SIMD2(0, 0)] {
+            let was = base.slide(by: at, size: size), next = base.slide(by: to, size: size)
+            var t = base
+            t.x0 += was.x
+            t.y0 += was.y
+            now = t.slid(now, by: next - was, width: w, height: h)
+            at = to
+            same = same && now == picture(next)
+            // The whole pattern has gone by `to`.
+            for y in 0..<h {
+                for x in 0..<w {
+                    let fx = x - Int(to.x), fy = y - Int(to.y)
+                    guard fx >= 0, fy >= 0, fx < w, fy < h else { continue }
+                    along = along && now[y * w + x] == still[fy * w + fx]
+                }
+            }
+        }
+        require(same && now == still, "\(mode): a picture slid with its tile is the pattern drawn there, and back")
+        require(along, "\(mode): the whole pattern goes as far as its color group")
+    }
+    let empty = StrokeDocument(name: "e", size: SIMD2(300, 200), scale: 2, surface: 0)
+    require(empty.slide(by: SIMD2(8, 8)) == .zero && empty.isEmpty, "an empty layer moves nowhere")
+    let some = StrokeDocument(name: "s", size: SIMD2(300, 200), scale: 2, surface: 0)
+    some.recordDry(time: 1)
+    require(some.slide(by: SIMD2(0.3, -0.2)) == .zero && some.patternShift == .zero, "less than a pixel is no move")
+    require(some.slide(by: SIMD2(10.4, -7)) == SIMD2(10, -7) && some.patternShift == SIMD2(5, -3.5),
+            "a layer moves by whole canvas pixels, kept in reference pixels")
+    let tiled = StrokeDocument(name: "t", size: SIMD2(300, 200), scale: 1, surface: 0)
+    tiled.pattern = PatternRepeat(mode: .grid, tile: SIMD4(280, 10, 50, 50))
+    require(tiled.slide(by: .zero) == .zero && tiled.isEmpty, "a tile off the page stays when nothing moves")
+    require(tiled.slide(by: SIMD2(53, 4)) == SIMD2(-47, 4), "a pattern moves less whole steps, onto the page")
+}
+
 // Clear keeps the paper and the dry time last set: the marks drawn next are
 // redrawn on them.
 do {

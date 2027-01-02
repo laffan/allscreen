@@ -51,6 +51,7 @@
 		94CC7F472A3432FB16156160 /* BackgroundPatternPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3C2CAC4A5B3E14B89057EDA /* BackgroundPatternPanel.swift */; };
 		086D5C4B2D8839D331948536 /* ToneTray.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6B14C0E0180A6B7B6B433D8 /* ToneTray.swift */; };
 		EBA06B76D121F593ADA1354E /* ReferenceImages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81532D20A23FDC65FA08A759 /* ReferenceImages.swift */; };
+		18416F8BAA91F177ABBCE0C0 /* MoveTarget.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB6BD4341064D9FE01944F3A /* MoveTarget.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -107,6 +108,7 @@
 		E3C2CAC4A5B3E14B89057EDA /* BackgroundPatternPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BackgroundPatternPanel.swift"; sourceTree = "<group>"; };
 		B6B14C0E0180A6B7B6B433D8 /* ToneTray.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ToneTray.swift"; sourceTree = "<group>"; };
 		81532D20A23FDC65FA08A759 /* ReferenceImages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ReferenceImages.swift"; sourceTree = "<group>"; };
+		FB6BD4341064D9FE01944F3A /* MoveTarget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MoveTarget.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -180,6 +182,7 @@
 				E3C2CAC4A5B3E14B89057EDA /* BackgroundPatternPanel.swift */,
 				B6B14C0E0180A6B7B6B433D8 /* ToneTray.swift */,
 				81532D20A23FDC65FA08A759 /* ReferenceImages.swift */,
+				FB6BD4341064D9FE01944F3A /* MoveTarget.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -331,6 +334,7 @@
 				94CC7F472A3432FB16156160 /* BackgroundPatternPanel.swift in Sources */,
 				086D5C4B2D8839D331948536 /* ToneTray.swift in Sources */,
 				EBA06B76D121F593ADA1354E /* ReferenceImages.swift in Sources */,
+				18416F8BAA91F177ABBCE0C0 /* MoveTarget.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

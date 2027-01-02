@@ -314,6 +314,52 @@ public struct PatternTiling: Equatable {
     }
 }
 
+extension PatternTiling {
+    /// What a move by `d` comes to, in whole pixels: `reduced`, but none
+    /// for none (a tile that hangs off the canvas stays where it is).
+    public func slide(by d: SIMD2<Float>, size: SIMD2<Float>) -> SIMD2<Float> {
+        let whole = d.rounded(.toNearestOrAwayFromZero)
+        return whole == .zero ? .zero : reduced(whole, size: size)
+    }
+
+    /// A pattern's ink as it shows on a canvas of `width` x `height`
+    /// pixels (rows top down, this its tile), once its marks and its tile
+    /// slide by `d` whole pixels: each pixel from the tile, which is all
+    /// in the picture. Not for a radial pattern, whose copies can lie over
+    /// one another in the tile.
+    public func slid(_ ink: [UInt8], by d: SIMD2<Float>, width: Int, height: Int) -> [UInt8] {
+        guard width > 0, height > 0, ink.count >= width * height else { return ink }
+        var to = self
+        to.x0 += d.x
+        to.y0 += d.y
+        var out = [UInt8](repeating: 0, count: width * height)
+        out.withUnsafeMutableBufferPointer { o in
+            ink.withUnsafeBufferPointer { i in
+                // (Each row writes its own pixels.)
+                let rows = SlidRows(from: i.baseAddress!, into: o.baseAddress!)
+                DispatchQueue.concurrentPerform(iterations: height) { y in
+                    for x in 0..<width {
+                        let s = to.source(SIMD2(Float(x) + 0.5, Float(y) + 0.5)) - d
+                        let sx = Int(s.x.rounded(.down)), sy = Int(s.y.rounded(.down))
+                        guard sx >= 0, sy >= 0, sx < width, sy < height else { continue }
+                        rows.into[y * width + x] = rows.from[sy * width + sx]
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    private struct SlidRows: @unchecked Sendable {
+        let from: UnsafePointer<UInt8>
+        let into: UnsafeMutablePointer<UInt8>
+        init(from: UnsafePointer<UInt8>, into: UnsafeMutablePointer<UInt8>) {
+            self.from = from
+            self.into = into
+        }
+    }
+}
+
 extension PatternImage {
     /// The dab drawn as this image of it: moved, and its direction and the
     /// pencil's lean turned or mirrored with it. (An imported brush's tip

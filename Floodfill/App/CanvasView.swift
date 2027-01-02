@@ -77,8 +77,8 @@ final class CanvasView: MTKView {
     /// True while the Pencil is down on the canvas (a move-tool touch that
     /// has not moved yet does not count; see Renderer.isMoving).
     var isDrawing: Bool { activeTouch != nil && moveStart == nil }
-    /// The move tool's touch is dragging a picture or text layer (it
-    /// draws nothing: the layer floats and follows it).
+    /// The move tool's touch is dragging a picture or text layer, or a
+    /// color group (it draws nothing: the layer floats and follows it).
     var isDraggingLayer: Bool { activeTouch != nil && layerDragging }
 
     /// The Pencil marks nothing here (the scratch paper, while the move,
@@ -164,6 +164,9 @@ final class CanvasView: MTKView {
     /// (view points), not the marks.
     enum LayerDrag { case began, moved, ended, cancelled }
     var onLayerDrag: ((LayerDrag, CGPoint) -> Void)?
+    /// The move tool's drag goes there whatever layer is open (it moves
+    /// the layer's whole color group).
+    var moveDragsGroup = false
     private var layerDragging = false
     /// The Text tool: a tap goes to `onTextTap` (view points), to set new
     /// text there or edit the text under it, and draws nothing.
@@ -460,7 +463,7 @@ final class CanvasView: MTKView {
            !r.isInsideFrame(viewPoint: t.location(in: self), scale: contentScaleFactor) { return }
         finishTap()
         activeTouch = t
-        if moveMode && layerTapMode {
+        if moveMode && (layerTapMode || moveDragsGroup) {
             layerDragging = true
             onLayerDrag?(.began, t.location(in: self))
             return

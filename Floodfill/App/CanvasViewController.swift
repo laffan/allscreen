@@ -322,6 +322,10 @@ final class CanvasViewController: UIViewController {
     /// brush selected before stays current underneath.
     private var moveMode = false
     private var moveButton = UIButton()
+    /// What it moves, the layer or its color group: under the button while
+    /// it is on.
+    private let moveTargets = MoveTargetControl()
+    private var movesGroup: Bool { moveMode && MoveTarget.chosen == .color }
     /// Zoom, under Move: the page at 2x and back.
     private var zoomButton = UIButton()
     /// The size and level the Zoom button shows.
@@ -1079,10 +1083,18 @@ final class CanvasViewController: UIViewController {
         // The scissors and the ruler first, unless they were put elsewhere.
         // Move and Zoom sit over them, in a tray of their own (see below).
         let moveB = makeSidebarIcon("arrow.up.and.down.and.arrow.left.and.right", label: "Move")
-        moveB.accessibilityHint = "Drag with the Pencil or a finger to move the drawing on the paper"
+        moveB.accessibilityHint = "Drag with the Pencil or a finger to move the layer, or its color group, on the paper"
         moveB.addAction(UIAction { [weak self] _ in self?.selectMove() }, for: .touchUpInside)
         moveButton = moveB
         Self.squareOffCorners(moveB)
+        moveTargets.isHidden = true
+        moveTargets.widthAnchor.constraint(equalToConstant: Self.toolButtonWidth - 4).isActive = true
+        moveTargets.onChange = { [weak self] _ in
+            guard let self = self else { return }
+            // A layer floating in its frame would be dragged by itself.
+            self.finishPlacing(apply: true)
+            self.canvasView?.moveDragsGroup = self.movesGroup
+        }
         let zoomB = makeSidebarIcon("plus.magnifyingglass", label: "Zoom")
         zoomB.accessibilityHint = "Shows the page at its print size, the whole page, or zoomed. Hold to choose the zoom"
         zoomB.addAction(UIAction { [weak self] _ in self?.nextViewSize() }, for: .touchUpInside)
@@ -1279,12 +1291,13 @@ final class CanvasViewController: UIViewController {
         // Move, Zoom, Guides and the recent brushes in a tray of their own, as the
         // brush settings are, so they show over a light page or background.
         // The tray comes out of the screen's left edge.
-        let viewTrayStack = UIStackView(arrangedSubviews: [moveB, zoomB, guidesButton, referencesButton, referenceScrub,
+        let viewTrayStack = UIStackView(arrangedSubviews: [moveB, moveTargets, zoomB, guidesButton, referencesButton, referenceScrub,
                                                            recentBrushButton])
         viewTrayStack.axis = .vertical
         viewTrayStack.alignment = .center
         viewTrayStack.spacing = 8
-        // The opacity belongs to the button over it.
+        // What Move moves, and the opacity, belong to the button over them.
+        viewTrayStack.setCustomSpacing(4, after: moveB)
         viewTrayStack.setCustomSpacing(2, after: referencesButton)
         viewTrayStack.layoutMargins = UIEdgeInsets(top: 6, left: 0, bottom: 4, right: 0)
         viewTrayStack.isLayoutMarginsRelativeArrangement = true
@@ -2479,7 +2492,7 @@ final class CanvasViewController: UIViewController {
     /// The move tool: the brush stays selected underneath, its settings
     /// put away until a brush is chosen again.
     /// Move: the open layer's drawing (or picture, or text) moves with a
-    /// drag. No brush is selected meanwhile; Move again goes back to the
+    /// drag, or its color group does (MoveTarget). No brush is selected meanwhile; Move again goes back to the
     /// brush.
     private func selectMove() {
         if moveMode {
@@ -2498,6 +2511,12 @@ final class CanvasViewController: UIViewController {
     private var layerDrag: (start: CGPoint, now: CGPoint, ended: Bool, pose: Renderer.PiecePose?)?
 
     private func layerDragged(_ phase: CanvasView.LayerDrag, at p: CGPoint) {
+        // (One touch moves the one or the other, to its end.)
+        if phase == .began { dragsGroup = movesGroup }
+        if dragsGroup {
+            groupDragged(phase, at: p)
+            return
+        }
         switch phase {
         case .began:
             layerDrag = (p, p, false, nil)
@@ -2555,6 +2574,238 @@ final class CanvasViewController: UIViewController {
         if d.ended {
             layerDrag = nil
             finishPlacing(apply: true)
+        }
+    }
+
+    // MARK: - Moving a color group
+
+    /// The move tool's Color: the drag moves every layer of the open
+    /// layer's color group, hidden ones too, so that they stay in register
+    /// with one another. `layer`: the open one. `waiting`: for a picture
+    /// put down to settle.
+    private var groupDrag: (layer: UUID, start: CGPoint, now: CGPoint, ended: Bool, waiting: Bool)?
+    private var dragsGroup = false
+
+    private func groupDragged(_ phase: CanvasView.LayerDrag, at p: CGPoint) {
+        switch phase {
+        case .began:
+            finishPlacing(apply: true)
+            groupDrag = renderer.map { ($0.latestDocument.id, p, p, false, false) }
+        case .moved:
+            groupDrag?.now = p
+            applyGroupDrag()
+        case .ended:
+            groupDrag?.now = p
+            groupDrag?.ended = true
+            applyGroupDrag()
+        case .cancelled:
+            groupDrag = nil
+            renderer?.cancelMove()
+        }
+    }
+
+    /// The layers of the open layer's color group that a drag moves: all
+    /// but a radial pattern, whose copies turn about the page's middle.
+    private func layersToMove() -> [UUID] {
+        guard let r = renderer, let s = currentStack else { return [] }
+        guard let g = s.group(of: r.latestDocument.id) else { return [r.latestDocument.id] }
+        return LayerStack.layers(of: g).filter { $0.radial != true }.map(\.id)
+    }
+
+    private func applyGroupDrag(tries: Int = 40) {
+        guard let d = groupDrag, !d.waiting, let r = renderer, let cv = canvasView else { return }
+        // Another layer opened meanwhile: the drag was not for that one.
+        guard d.layer == r.latestDocument.id else { groupDrag = nil; return }
+        let by = CGPoint(x: d.now.x - d.start.x, y: d.now.y - d.start.y)
+        let layers = layersToMove()
+        if !r.isMoving {
+            // It starts once the touch actually moves.
+            guard hypot(by.x, by.y) >= 3 else {
+                if d.ended { groupDrag = nil }
+                return
+            }
+            // A picture or text layer just put down is still being drawn
+            // where it was left: the drag is caught up with after.
+            if (layerPicturePending != nil || (r.isPlacing && r.pieceIsLayer)) && tries > 0 {
+                groupDrag?.waiting = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                    self?.groupDrag?.waiting = false
+                    self?.applyGroupDrag(tries: tries - 1)
+                }
+                return
+            }
+            guard !layers.isEmpty, editsEnabled, !opening, !r.hasPendingLoad else {
+                if layers.isEmpty { warnBlockedStroke("Radial pattern: moves only as a layer") }
+                groupDrag = nil
+                return
+            }
+            r.beginMove(with: Set(layers))
+            guard r.isMoving else { groupDrag = nil; return }
+        }
+        let k = cv.contentScaleFactor
+        r.updateMove(viewTranslation: by, scale: k)
+        guard d.ended else { return }
+        groupDrag = nil
+        let open = r.latestDocument.id
+        let end = r.endGroupMove(viewTranslation: by, scale: k,
+                                 drawing: openPictureLayer == nil && layers.contains(open))
+        guard end.by != .zero, let s = currentStack else { return }
+        // Kept in the project's pixels (the canvas can be smaller, to fit
+        // this iPad).
+        let moved = end.by / canvasPerProjectPixel
+        moveLayers(layers, by: moved, openDone: true)
+        let colors = s.capturedColors(name: "", withPlanning: true)
+        redoSteps.removeAll()
+        colorUndo.append(ColorStep(project: s.id, target: "move", before: colors, after: colors, at: Date(),
+                                   layer: open, session: loadSession, mark: r.latestDocument.lastEditID,
+                                   move: GroupMove(layers: layers, by: moved, drawn: end.drawn)))
+        if colorUndo.count > 100 { colorUndo.removeFirst() }
+    }
+
+    /// Moves layers of the open project by `d` of its pixels. The open
+    /// one's drawing moves at once (`openDone`: it has already); a closed
+    /// one's keeps how far it went until it opens (LayerNode.shift). An
+    /// image or text layer sits elsewhere, and its picture is made there;
+    /// so is a pattern's, which fills the page wherever its tile is. Until
+    /// they are, the pictures they had show moved.
+    private func moveLayers(_ ids: [UUID], by d: SIMD2<Float>, openDone: Bool) {
+        guard let r = renderer, var s = currentStack else { return }
+        let open = r.latestDocument.id
+        let onCanvas = d * canvasPerProjectPixel
+        let step = SIMD2<Int>(Int(onCanvas.x.rounded()), Int(onCanvas.y.rounded()))
+        for id in ids {
+            guard let node = s.node(id), !node.isFolder, node.radial != true else { continue }
+            if var place = node.placement {
+                let m = place.middle + d
+                place.center = [m.x, m.y]
+                s.update(id) { $0.placement = place }
+                // (One being made where it was is not kept.)
+                pictureRuns[id] = (pictureRuns[id] ?? 0) + 1
+                r.shiftLayerInk(id, by: step)
+                remakeMovedPicture(id)
+            } else if id == open {
+                if !openDone {
+                    let before = r.latestDocument.lastEditID
+                    r.slideDrawing(by: onCanvas)
+                    remark(from: before, to: r.latestDocument.lastEditID)
+                }
+                // (As the layers clipped to it see it, until it is taken
+                // again.)
+                r.shiftLayerInk(id, by: step)
+            } else {
+                let from = node.shifted
+                var to = from + d
+                if abs(to.x) < 0.01 && abs(to.y) < 0.01 { to = .zero }
+                s.update(id) { $0.shifted = to }
+                guard node.pattern == true else { continue }
+                patternsMoved[id] = (patternsMoved[id]?.from ?? from, Date())
+                r.shiftLayerInk(id, by: step)
+                remakeMovedPicture(id)
+            }
+        }
+        s.modified = Date()
+        library.writeStack(s)
+        layersPanel?.forgetThumbnails()
+        applyLayers(thenThumbnail: true)
+        // The open drawing is written with the others, not some time on.
+        autosave()
+        picturesSettled()
+    }
+
+    /// The open drawing's latest edit is another one, with nothing done
+    /// that Undo takes back: the steps made when it was `before` are still
+    /// as new.
+    private func remark(from before: Int?, to after: Int?) {
+        guard before != after else { return }
+        if sessionMark == before { sessionMark = after }
+        for i in colorUndo.indices where colorUndo[i].session == loadSession && colorUndo[i].mark == before {
+            colorUndo[i].mark = after
+        }
+    }
+
+    /// Layers whose pictures are to be made where they moved to, one at a
+    /// time. What waits for the pictures waits for these (see
+    /// picturesSettled).
+    private var movedPictures: [UUID] = []
+    /// Of those, the pattern layers: where the picture each has now shows
+    /// it (LayerNode.shift then), and when it last moved.
+    private var patternsMoved: [UUID: (from: SIMD2<Float>, at: Date)] = [:]
+
+    private func remakeMovedPicture(_ id: UUID) {
+        if !movedPictures.contains(id) { movedPictures.append(id) }
+    }
+
+    /// Makes one of them, from the layer as it is now. Counted in
+    /// picturesWriting until it is written.
+    private func makeMovedPicture(_ id: UUID) {
+        guard let r = renderer, let s = library.stack(ofLayer: id), let node = s.node(id) else {
+            patternsMoved[id] = nil
+            return
+        }
+        let size = currentStack?.id == s.id ? r.latestDocument.canvasSize : (width: s.width, height: s.height)
+        let kept: (Bool) -> Void = { [weak self] kept in
+            if kept { self?.saveScrapThumbnail() }
+        }
+        if let t = node.text {
+            redrawLayerPicture(id, on: size, { w, h, k in TextLayers.ink(t, width: w, height: h, scale: k) }, done: kept)
+            return
+        }
+        picturesWriting += 1
+        if node.image != nil {
+            readInk(id) { [weak self] ink in
+                guard let self = self else { return }
+                if let ink = ink, let now = self.library.stack(ofLayer: id)?.node(id), let place = now.placement,
+                   let own = now.pictureSize {
+                    self.redrawLayerPicture(id, on: size, { w, h, k in
+                        PictureLayers.ink(ink, size: own, at: place, width: w, height: h, scale: k)
+                    }, done: kept)
+                }
+                self.pictureWritten()
+            }
+            return
+        }
+        let to = node.shifted
+        guard let moved = patternsMoved[id], moved.from != to else {
+            patternsMoved[id] = nil
+            pictureWritten()
+            return
+        }
+        library.movePattern(id, from: moved.from, to: to, page: s.width, width: size.width, height: size.height) { [weak self] made in
+            guard let self = self else { return }
+            // Opened meanwhile: its picture is made from its drawing.
+            guard let r = self.renderer, self.patternsMoved[id] != nil, var s = self.library.stack(ofLayer: id),
+                  let now = s.node(id)?.shifted else {
+                self.pictureWritten()
+                return
+            }
+            let k = Float(size.width) / Float(max(s.width, 1))
+            func onCanvas(_ d: SIMD2<Float>) -> SIMD2<Int> {
+                SIMD2<Int>(Int((d.x * k).rounded()), Int((d.y * k).rounded()))
+            }
+            switch made {
+            case .ink(let ink):
+                r.keepLayerInk(id, ink, version: moved.at)
+                // (Moved on since: shown there until that is made too.)
+                r.shiftLayerInk(id, by: onCanvas(now - to))
+                self.patternsMoved[id] = now == to ? nil : (to, self.patternsMoved[id]?.at ?? Date())
+                self.writeLayerPicture(id, ink, version: moved.at, width: size.width, height: size.height)
+                self.saveScrapThumbnail()
+            case .radial:
+                // Not known for one until now (its project is from before
+                // that was kept): it goes back.
+                s.update(id) {
+                    $0.radial = true
+                    $0.shifted = .zero
+                }
+                self.patternsMoved[id] = nil
+                self.library.writeStack(s)
+                r.shiftLayerInk(id, by: onCanvas(moved.from - now))
+                self.pictureWritten()
+                self.saveScrapThumbnail()
+            case .unread:
+                self.patternsMoved[id] = nil
+                self.pictureWritten()
+            }
         }
     }
 
@@ -2759,6 +3010,8 @@ final class CanvasViewController: UIViewController {
         stampMode = stamp
         textMode = text
         canvasView?.moveMode = move
+        canvasView?.moveDragsGroup = movesGroup
+        moveTargets.isHidden = !move
         pieceOverlay.moveTool = move
         canvasView?.cutMode = cut
         canvasView?.textMode = text
@@ -3063,12 +3316,14 @@ final class CanvasViewController: UIViewController {
     /// gone); its picture file is written after. `make` gets the canvas's
     /// width, height and canvas pixels a project pixel. `done` runs on the
     /// main queue (true: kept).
-    private func redrawLayerPicture(_ id: UUID, _ make: @escaping (Int, Int, CGFloat) -> LayerCoverage?,
+    /// `on`: the size of the canvas, if not of the open one.
+    private func redrawLayerPicture(_ id: UUID, on canvas: (width: Int, height: Int)? = nil,
+                                    _ make: @escaping (Int, Int, CGFloat) -> LayerCoverage?,
                                     done: @escaping (Bool) -> Void) {
         guard let r = renderer, let s = library.stack(ofLayer: id) else { done(false); return }
         let run = (pictureRuns[id] ?? 0) + 1
         pictureRuns[id] = run
-        let size = r.latestDocument.canvasSize
+        let size = canvas ?? r.latestDocument.canvasSize
         let k = CGFloat(size.width) / CGFloat(max(s.width, 1))
         // Being written from here on, for what waits for the pictures.
         picturesWriting += 1
@@ -3677,7 +3932,9 @@ final class CanvasViewController: UIViewController {
             self.showBusy(nil, "")
             self.showMessage("Can't Crop", "A layer of this project could not be read.")
         }
-        whenCanvasSaved { [weak self] in
+        // (And the pictures of layers moved are made, for their files are
+        // cut.)
+        let crops = { [weak self] in
             guard let self = self else { return }
             guard asCopy else {
                 self.library.cropProject(project, to: crop) { [weak self] ok in
@@ -3699,6 +3956,7 @@ final class CanvasViewController: UIViewController {
                 }
             }
         }
+        whenCanvasSaved { [weak self] in self?.whenPicturesWritten(crops) }
     }
 
     /// The layer that was open, read again from its cropped drawing. What
@@ -4221,14 +4479,19 @@ final class CanvasViewController: UIViewController {
 
     // MARK: - Pattern layers
 
-    /// Whether the open layer is a pattern, kept in the project's list so
-    /// the top bar can show it while another layer is open.
+    /// Whether the open layer is a pattern (and a radial one), kept in the
+    /// project's list so that it is known while another layer is open.
     private func notePatternLayer() {
         guard let r = renderer, var s = currentStack else { return }
         let id = r.latestDocument.id
-        let isPattern = r.latestDocument.currentPattern != nil
-        guard let node = s.node(id), !node.isFolder, (node.pattern == true) != isPattern else { return }
-        s.update(id) { $0.pattern = isPattern ? true : nil }
+        let pattern = r.latestDocument.pattern
+        let isPattern = pattern != nil, isRadial = pattern?.mode == .radial
+        guard let node = s.node(id), !node.isFolder,
+              (node.pattern == true) != isPattern || (node.radial == true) != isRadial else { return }
+        s.update(id) {
+            $0.pattern = isPattern ? true : nil
+            $0.radial = isRadial ? true : nil
+        }
         library.writeStack(s)
     }
 
@@ -4295,6 +4558,7 @@ final class CanvasViewController: UIViewController {
         p.mode = mode
         p.count = count
         r.setPattern(p)
+        notePatternLayer()
     }
 
     // MARK: - Rulers and guides
@@ -4452,6 +4716,8 @@ final class CanvasViewController: UIViewController {
     private func showTextFrame() {
         guard let node = openPictureLayer, node.isTextLayer, textEdit == nil, textHidden == nil,
               !textEditor.isEditing, layerTransform == nil else { return }
+        // (Not while its color group is what moves.)
+        guard !movesGroup else { return }
         beginLayerTransform()
     }
 
@@ -4674,8 +4940,25 @@ final class CanvasViewController: UIViewController {
                 doc.setScale(scale)
             }
             // The canvas as it was left when it is of these strokes;
-            // otherwise the strokes are redrawn.
-            r.open(doc, snapshot: canvas)
+            // otherwise the strokes are redrawn. Moved with its color
+            // group while it was closed, it is moved as it opens, and kept
+            // so.
+            let project = self.library.stack(ofLayer: doc.id)
+            let node = project?.node(doc.id), slid = node?.shifted ?? .zero
+            let k = Float(doc.canvasSize.width) / Float(max(project?.width ?? 1, 1))
+            r.open(doc, snapshot: canvas, slid: slid * k)
+            if slid != .zero || self.patternsMoved[doc.id] != nil, var s = project {
+                // Its picture is made again when it is left.
+                doc.modified = Date()
+                self.savedAt[doc.id] = doc.modified
+                self.library.save(doc)
+                s.update(doc.id) { $0.shifted = .zero }
+                self.library.writeStack(s)
+                if node?.pictureShift != nil {
+                    r.shiftLayerInk(doc.id, by: SIMD2<Int>(Int((slid.x * k).rounded()), Int((slid.y * k).rounded())))
+                }
+                self.patternsMoved[doc.id] = nil
+            }
             self.library.setCurrentLayer(doc.id)
             self.afterLoad()
             // An empty drawing has nothing to redraw (no progress follows).
@@ -5040,7 +5323,8 @@ final class CanvasViewController: UIViewController {
     /// as Cancel drops it.
     @objc private func undoTapped() {
         guard let r = renderer else { return }
-        // A color changed since the last stroke goes back first.
+        // A color changed (or a color group moved) since the last stroke
+        // goes back first.
         if !placing, undoColorStep() { return }
         if !placing, r.latestDocument.canUndo { redoSteps.append(.canvas) }
         r.undo()
@@ -5071,7 +5355,14 @@ final class CanvasViewController: UIViewController {
             guard let step = redoSteps.popLast() else { return }
             switch step {
             case .color(var c):
-                apply(c, back: false)
+                // The open drawing's part of a move can't come back once
+                // something else has been done on it.
+                if c.move != nil, r.isRedrawing || r.hasPendingLoad
+                    || (c.move?.undone == loadSession && !r.latestDocument.canRedo) {
+                    redoSteps.removeAll()
+                    return
+                }
+                apply(&c, back: false)
                 c.layer = r.latestDocument.id
                 c.session = loadSession
                 c.mark = r.latestDocument.lastEditID
@@ -5226,11 +5517,11 @@ final class CanvasViewController: UIViewController {
     private var blockedFlash: DispatchWorkItem?
     private weak var blockedBanner: UIView?
 
-    private func warnBlockedStroke() {
+    private func warnBlockedStroke(_ refused: String? = nil) {
         UINotificationFeedbackGenerator().notificationOccurred(.warning)
         let layer = openPictureLayer == nil ? "Pattern layer"
             : openPictureLayer?.isTextLayer == true ? "Text layer" : "Image layer"
-        let message = cutMode ? "\(layer): No lasso select" : "\(layer): can't draw here"
+        let message = refused ?? (cutMode ? "\(layer): No lasso select" : "\(layer): can't draw here")
         UIAccessibility.post(notification: .announcement, argument: message)
         guard let r = renderer, let g = currentStack?.group(of: r.latestDocument.id),
               let chip = groupChips.chipView(for: g.id) else { return }
@@ -5519,14 +5810,51 @@ final class CanvasViewController: UIViewController {
         var tone: (layer: UUID, before: LayerTone?, after: LayerTone?)? = nil
         /// The reference images changed (not colors).
         var references: (before: [ReferenceImage], after: [ReferenceImage])? = nil
+        /// A color group moved (not colors).
+        var move: GroupMove? = nil
 
         /// What it is called aloud.
-        var name: String { tone != nil ? "Adjustment" : references != nil ? "Reference image" : "Color" }
+        var name: String {
+            tone != nil ? "Adjustment" : references != nil ? "Reference image" : move != nil ? "Move" : "Color"
+        }
+    }
+
+    /// Layers moved together by the move tool, by so many project pixels.
+    private struct GroupMove {
+        var layers: [UUID]
+        var by: SIMD2<Float>
+        /// The open layer's drawing took a step of its own for it, in the
+        /// session the step is of: Undo takes that back, and with it what
+        /// went past the page's edge.
+        var drawn: Bool
+        /// The session it was undone so in, for Redo to put it back.
+        var undone: Int? = nil
+    }
+
+    private func applyMove(_ step: inout ColorStep, back: Bool) {
+        guard let r = renderer, var m = step.move else { return }
+        var done = false
+        if back {
+            // (Short of memory, its undo may be gone: it is moved back.)
+            done = m.drawn && step.session == loadSession && step.layer == r.latestDocument.id
+                && r.latestDocument.canUndo
+            if done { r.undo() }
+            m.undone = done ? loadSession : nil
+        } else {
+            done = m.undone == loadSession
+            if done { r.redo() }
+            m.drawn = done
+            m.undone = nil
+        }
+        step.move = m
+        moveLayers(m.layers, by: back ? -m.by : m.by, openDone: done)
     }
 
     /// What a step changed put back (Undo), or made again (Redo).
-    private func apply(_ step: ColorStep, back: Bool) {
-        if let t = step.tone {
+    private func apply(_ step: inout ColorStep, back: Bool) {
+        if step.move != nil {
+            applyMove(&step, back: back)
+        } else if let t = step.tone {
             keepTone(back ? t.before : t.after, of: t.layer)
         } else if let r = step.references {
             keepReferences(back ? r.before : r.after)
@@ -5604,9 +5932,11 @@ final class CanvasViewController: UIViewController {
 
     /// Undo: the latest color step, if nothing was drawn since it.
     private func undoColorStep() -> Bool {
-        guard let step = colorUndo.last, isNewest(step) else { return false }
+        guard var step = colorUndo.last, isNewest(step) else { return false }
+        // (Its drawing can't be moved back while it is being redrawn.)
+        if step.move != nil, let r = renderer, r.isRedrawing || r.hasPendingLoad { return true }
         colorUndo.removeLast()
-        apply(step, back: true)
+        apply(&step, back: true)
         redoSteps.append(.color(step))
         UIAccessibility.post(notification: .announcement, argument: "\(step.name) undone")
         return true
@@ -5867,9 +6197,16 @@ final class CanvasViewController: UIViewController {
         let opacity = open.map { $0.shown ? $0.opacity * groups[$0.group].opacity : 0 } ?? 0
         r.forgetLayerInks(keeping: Set(s.allLayerIDs))
         var tones: [UUID: [Float]] = [:]
-        for id in s.allLayerIDs { tones[id] = s.node(id)?.tone?.table() }
+        var shifts: [UUID: SIMD2<Int>] = [:]
+        let perPixel = canvasPerProjectPixel
+        for id in s.allLayerIDs {
+            tones[id] = s.node(id)?.tone?.table()
+            if id != doc.id, let d = s.node(id)?.pictureShift {
+                shifts[id] = SIMD2<Int>(Int((d.x * perPixel).rounded()), Int((d.y * perPixel).rounded()))
+            }
+        }
         r.showLayers(under: runs(below), over: runs(above), opacity: opacity * (openMask != nil ? 0.3 : 1),
-                     clips: clips, openClip: openClip, openMask: openMask, tones: tones)
+                     clips: clips, openClip: openClip, openMask: openMask, tones: tones, shifts: shifts)
         // Ink not kept yet, or older than the layer's picture.
         let missing = (below + above).map { $0.id }.filter { id in
             guard let kept = r.layerInkVersion(id) else { return true }
@@ -5974,6 +6311,14 @@ final class CanvasViewController: UIViewController {
 
     private func pictureWritten() {
         picturesWriting = max(picturesWriting - 1, 0)
+        picturesSettled()
+    }
+
+    /// With no picture being made or written: on to the next of the layers
+    /// moved (each from the files the ones before left), or with none left
+    /// to what waited for them all.
+    private func picturesSettled() {
+        while picturesWriting == 0, !movedPictures.isEmpty { makeMovedPicture(movedPictures.removeFirst()) }
         guard picturesWriting == 0, !afterPicturesWritten.isEmpty else { return }
         let waiting = afterPicturesWritten
         afterPicturesWritten.removeAll()
@@ -5982,7 +6327,7 @@ final class CanvasViewController: UIViewController {
 
     /// Runs `f` once every layer picture being made has been written.
     private func whenPicturesWritten(_ f: @escaping () -> Void) {
-        if picturesWriting == 0 { f() } else { afterPicturesWritten.append(f) }
+        if picturesWriting == 0 && movedPictures.isEmpty { f() } else { afterPicturesWritten.append(f) }
     }
 
     /// Waits for the color picker to settle before the other groups are

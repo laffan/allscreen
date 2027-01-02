@@ -121,7 +121,14 @@ final class DocumentLibrary {
     /// A layer's picture: its marks alone, as a transparent export (nil
     /// when it has none yet: an empty layer). Reads the file.
     func layerPicture(_ id: UUID) -> CGImage? {
-        Self.readPicture(layerPictureURL(id))
+        Self.readPicture(layerPictureURL(id)).map { LayerPictures.slid($0, by: pictureShift(id)) }
+    }
+
+    /// How far a layer's picture shows from where it was made, as a share
+    /// of the page (LayerNode.pictureShift).
+    private func pictureShift(_ id: UUID) -> SIMD2<Double>? {
+        guard let s = stack(ofLayer: id), s.width > 0, s.height > 0, let d = s.node(id)?.pictureShift else { return nil }
+        return SIMD2<Double>(Double(d.x) / Double(s.width), Double(d.y) / Double(s.height))
     }
 
     /// A picture file, if there is one (no error is logged when not).
@@ -134,11 +141,11 @@ final class DocumentLibrary {
     /// hands them (by layer; a layer with none is left out) to `work`, on
     /// a background queue.
     func readLayerPictures(_ ids: [UUID], then work: @escaping ([UUID: CGImage]) -> Void) {
-        let files = ids.map { ($0, layerPictureURL($0)) }
+        let files = ids.map { ($0, layerPictureURL($0), pictureShift($0)) }
         queue.async {
             var out: [UUID: CGImage] = [:]
-            for (id, file) in files {
-                if let image = Self.readPicture(file) { out[id] = image }
+            for (id, file, shift) in files {
+                if let image = Self.readPicture(file) { out[id] = LayerPictures.slid(image, by: shift) }
             }
             DispatchQueue.global(qos: .userInitiated).async { work(out) }
         }
@@ -147,7 +154,9 @@ final class DocumentLibrary {
     /// Layers' ink (see LayerInk.swift) read from their pictures, each
     /// stretched over a width x height canvas, once the writes queued so
     /// far are done: a few at a time, in the background. A layer with no
-    /// picture has none. `work` runs on the main queue.
+    /// picture has none; one moved with its color group is where its
+    /// picture was made (LayerNode.pictureShift). `work` runs on the main
+    /// queue.
     func readLayerInks(_ ids: [UUID], width: Int, height: Int, then work: @escaping ([UUID: LayerCoverage]) -> Void) {
         let files = ids.map { ($0, layerPictureURL($0)) }
         queue.async {
@@ -179,11 +188,55 @@ final class DocumentLibrary {
         }
     }
 
+    /// What becomes of a closed pattern layer's picture as it moves with
+    /// its color group.
+    enum PatternMove {
+        case ink(LayerCoverage)
+        /// Its copies turn about the page's middle: it can't go along.
+        case radial
+        /// Its drawing could not be read.
+        case unread
+    }
+
+    /// A closed pattern layer's ink on a width x height canvas, once it
+    /// has gone from `a` to `b` (project pixels, of which the page is
+    /// `page` across: LayerNode.shift before and after). Its picture, as
+    /// it is at `a`, holds the whole tile, which each pixel is taken from.
+    /// In the background, after the writes queued so far; `work` runs on
+    /// the main queue.
+    func movePattern(_ id: UUID, from a: SIMD2<Float>, to b: SIMD2<Float>, page: Int, width: Int, height: Int,
+                     then work: @escaping (PatternMove) -> Void) {
+        let drawing = url(id, "carnet"), picture = layerPictureURL(id)
+        func moved() -> PatternMove {
+            guard let data = try? Data(contentsOf: drawing), let doc = try? StrokeDocument.decode(data),
+                  let pattern = doc.pattern, doc.size.x > 0, page > 0 else { return .unread }
+            if pattern.mode == .radial { return .radial }
+            guard let image = Self.readPicture(picture) else { return .ink(LayerCoverage()) }
+            let size = SIMD2<Float>(Float(width), Float(height)), k = size.x / Float(page)
+            var tiling = PatternTiling(pattern, scale: doc.canvasSize.width == width ? doc.scale : size.x / doc.size.x,
+                                       shift: doc.patternShift, canvas: size)
+            // (As StrokeDocument.slide will move its tile when it opens.)
+            let was = tiling.slide(by: a * k, size: size), now = tiling.slide(by: b * k, size: size)
+            tiling.x0 += was.x
+            tiling.y0 += was.y
+            let ink = tiling.slid(LayerPictures.coverage(image, width: width, height: height), by: now - was,
+                                  width: width, height: height)
+            return .ink(ink.withUnsafeBytes { LayerCoverage(cropping: $0, width: width, height: height, stride: width) })
+        }
+        queue.async {
+            DispatchQueue.global(qos: .userInitiated).async {
+                let made = autoreleasepool { moved() }
+                DispatchQueue.main.async { work(made) }
+            }
+        }
+    }
+
     /// A small picture of a layer's marks on white (the layers list), on
     /// the main queue; nil when it has none yet.
     func layerThumbnail(_ id: UUID, maxSide: Int, then done: @escaping (UIImage?) -> Void) {
         let file = layerPictureURL(id)
         let tone = stack(ofLayer: id)?.node(id)?.tone
+        let shift = pictureShift(id)
         queue.async {
             DispatchQueue.global(qos: .utility).async {
                 // Read small (ImageIO scales it as it decodes), then laid on white.
@@ -197,7 +250,9 @@ final class DocumentLibrary {
                         kCGImageSourceThumbnailMaxPixelSize as String: tone == nil ? maxSide : maxSide * 4,
                     ] as CFDictionary)
                 }
-                let thumb = small.flatMap { LayerPictures.thumbnail(LayerPictures.toned($0, tone), maxSide: maxSide) }
+                let thumb = small.flatMap {
+                    LayerPictures.thumbnail(LayerPictures.toned(LayerPictures.slid($0, by: shift), tone), maxSide: maxSide)
+                }
                 DispatchQueue.main.async { done(thumb.map { UIImage(cgImage: $0) }) }
             }
         }
@@ -982,12 +1037,15 @@ final class DocumentLibrary {
         let ids = s0.allLayerIDs
         let pageW = s0.width, pageH = s0.height
         let folder = self.folder
+        // Layers moved with their color group are cut where they are now.
+        let shifts = ids.map { s0.node($0)?.shifted ?? .zero }
+        let pictureShifts = ids.map { pictureShift($0) }
         queue.async {
             self.canvasQueue.sync {}
             let fm = FileManager.default
             func file(_ l: UUID, _ ext: String) -> URL { folder.appendingPathComponent("\(l.uuidString).\(ext)") }
             var docs: [StrokeDocument] = []
-            for l in ids {
+            for (i, l) in ids.enumerated() {
                 guard let data = try? Data(contentsOf: file(l, "carnet")),
                       let doc = try? StrokeDocument.decode(data) else {
                     DispatchQueue.main.async { done(false) }
@@ -998,16 +1056,17 @@ final class DocumentLibrary {
                 doc.id = l
                 // Project pixels per reference pixel of this drawing.
                 let k = Float(pageW) / max(doc.size.x, 1)
+                if shifts[i] != .zero { doc.slide(by: shifts[i] / k * doc.scale) }
                 docs.append(doc.trimmed(origin: SIMD2<Float>(Float(crop.x), Float(crop.y)) / k,
                                         size: SIMD2<Float>(Float(crop.width), Float(crop.height)) / k))
             }
             // The layers' pictures, cut to the crop (one that can't be is
             // dropped, and drawn again as its layer opens).
             var cut = Set<UUID>()
-            for l in ids {
+            for (i, l) in ids.enumerated() {
                 let f = file(l, "layer.png")
                 guard fm.fileExists(atPath: f.path) else { continue }
-                if let picture = LayerPictures.read(f) {
+                if let picture = LayerPictures.read(f).map({ LayerPictures.slid($0, by: pictureShifts[i]) }) {
                     let sx = CGFloat(picture.width) / CGFloat(pageW), sy = CGFloat(picture.height) / CGFloat(pageH)
                     let r = CGRect(x: CGFloat(crop.x) * sx, y: CGFloat(crop.y) * sy,
                                    width: CGFloat(crop.width) * sx, height: CGFloat(crop.height) * sy).integral
@@ -1032,11 +1091,18 @@ final class DocumentLibrary {
                             p.center = [m.x, m.y]
                             rows[i].placement = p
                         }
+                        // (Made into its drawing and its picture above.)
+                        rows[i].shift = nil
                         walk(&rows[i].children)
                     }
                 }
                 walk(&s.rows)
                 if var u = s.unassigned { walk(&u); s.unassigned = u }
+                if let p = s.planning {
+                    var group = [p]
+                    walk(&group)
+                    s.planning = group[0]
+                }
                 // (The reference images stay whole, where they lie.)
                 s.references = s.references?.map { r in
                     var r = r

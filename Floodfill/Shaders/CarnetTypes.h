@@ -378,7 +378,8 @@ typedef struct {
     float pieceJitter;       // the copies' random turns and sizes, as CarnetPieceUniforms' jitter
     float pieceJitterReach;
     // With `print`: the open group's color (sRGB), which the dragged
-    // marks and a floating piece are shown in.
+    // marks and a floating piece are shown in; a = the opacity of the
+    // dragged marks.
     simd_float4 inkColor;
     // The background pattern as an overlay, over the layers, the guide and
     // a floating piece: as CarnetUniforms.background. Left 0 for thumbnails.
