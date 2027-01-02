@@ -56,6 +56,8 @@ SPL_CONSTANT float OIL_REFILL   = 0.35f;   // belly -> contact layer refill rate
 SPL_CONSTANT float OIL_VTARGET  = 0.85f;   // contact-layer volume of a full brush
 SPL_CONSTANT float OIL_VMAX     = 3.0f;    // thickest paint a pixel can hold
 SPL_CONSTANT float OIL_HIDING   = 13.0f;   // opacity per unit volume
+SPL_CONSTANT float OIL_STARVED  = 0.10f;   // contact-layer volume under which the brush's weak hairs let go
+SPL_CONSTANT float OIL_LOADED   = 0.35f;   // and from which every hair lays paint
 SPL_CONSTANT float OIL_RELIEF   = 1.7f;    // paint volume -> pixels, for shading
 
 // Graphite.
@@ -2266,8 +2268,15 @@ SPL_INLINE float oilContact(float2 uv, CarnetDab d, CarnetToolParams T, float pa
     // carry paint, so the stroke breaks up instead of fading evenly.
     // Lifting (Floodfill; StrokeEngine.liftOil): the weaker bristles let
     // go first and the rest touch only the tops of the tooth.
+    // A brush with paint in it lays its whole footprint (Floodfill: the
+    // footprint narrows with pressure already). Hairs that let go on a
+    // loaded brush left pale lines along the stroke that read as light on
+    // wet paint; they show only as the brush lands and lifts, which keeps
+    // its ends ragged, and where it runs dry.
     float lift = saturate(d.pad1);
-    float carry = p * (0.4f + 0.6f * saturate(brushVol * 1.6f)) * (1.0f - 0.85f * lift);
+    float whole = smoothstep(OIL_STARVED, OIL_LOADED, brushVol) * smoothstep(0.05f, 0.16f, p)
+                * (1.0f - saturate(3.0f * lift));
+    float carry = mix(p * (0.4f + 0.6f * saturate(brushVol * 1.6f)), 1.0f, whole) * (1.0f - 0.85f * lift);
     float bristle = oilBristles(q, T.bristles, d.seed, carry, d.travel / max(T.radius, 1.0f));
     // Light, dry strokes only touch the tops of the tooth; paint on the
     // canvas or on the brush fills the gaps.
@@ -2382,12 +2391,14 @@ SPL_INLINE OilSide oilCanvasForPickup(float3 bakedOil, float oilV, float graphit
     return s;
 }
 
-// Ridges: paint squeezed out along the sides of the brush (not its front
-// or back, or every dab would leave a ring) is laid down thicker, while the
-// belly lifts more.
+// How much of the brush's paint is laid across its width: the same all the
+// way (Floodfill prints flat ink). Carnet's ridges, paint squeezed out
+// thicker along the sides, outlined a stroke as the brush ran dry. The
+// belly still lifts a little more.
 SPL_INLINE float oilDepositProfile(float2 q)
 {
-    return 0.85f + 0.45f * smoothstep(0.55f, 0.92f, abs(q.y));
+    (void)q;
+    return 1.0f;
 }
 
 SPL_INLINE float oilPickupProfile(float2 q)
@@ -3344,10 +3355,20 @@ SPL_INLINE float4 composite(CompositeIn c, CarnetSurfaceParams S, float3 L)
 // layer's color group), so coverage is all a layer keeps. Ink is
 // opaque: past a thin wash it covers fully, so its pools, runs and
 // feathered edges keep their shapes without the greys between; paint
-// covers as thickly as it lies; pencil covers as its graphite does.
+// does too, whatever its thickness; pencil covers as its graphite does.
 // ---------------------------------------------------------------------------
 SPL_CONSTANT float PRINT_INK_LO = 0.04f;   // ink darkness (sRGB, on white) that starts to print
 SPL_CONSTANT float PRINT_INK_HI = 0.28f;   // and that prints solid
+
+SPL_CONSTANT float PRINT_PAINT_LO = 0.15f; // wet paint's cover (oilCoverage) that starts to print
+SPL_CONSTANT float PRINT_PAINT_HI = 0.75f; // and that prints solid
+
+// Wet paint as it prints: flat, covering whole past a thin smear, so how
+// thickly it lies never shows as light and dark along a stroke.
+SPL_INLINE float printPaint(float volume)
+{
+    return smoothstep(PRINT_PAINT_LO, PRINT_PAINT_HI, oilCoverage(volume));
+}
 
 // How dark a color (linear) reads on white, in sRGB: its darkest channel.
 SPL_INLINE float printDarkness(float3 linear)
@@ -3454,7 +3475,7 @@ SPL_INLINE float printCoverageOf(float3 base, float4 oil, float3 ink, float grap
     // pasted picture), as it reads on white; then wet paint over it, ink
     // over that, and pencil on top.
     float d = printDarkness(base);
-    d = mix(d, printDarkness(oil.xyz), oilCoverage(oil.w));
+    d = mix(d, printDarkness(oil.xyz), printPaint(oil.w));
     d = 1.0f - (1.0f - d) * (1.0f - printInk(ink));
     return saturate(mix(d, 1.0f, graphiteCoverage(graphite)));
 }
@@ -3563,7 +3584,7 @@ SPL_INLINE float4 pieceLookDry(Piece p)
 SPL_INLINE float printPieceCoverage(Piece p)
 {
     float d = printDarkness(p.base.xyz + float3(1.0f - saturate(p.base.w)));
-    if (p.oil.w > 1e-6f) d = mix(d, printDarkness(pieceOilColor(p)), oilCoverage(p.oil.w));
+    if (p.oil.w > 1e-6f) d = mix(d, printDarkness(pieceOilColor(p)), printPaint(p.oil.w));
     d = 1.0f - (1.0f - d) * (1.0f - printInk(p.stain.xyz));
     return saturate(mix(d, 1.0f, graphiteCoverage(p.surf.x)));
 }
