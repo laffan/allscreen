@@ -244,7 +244,7 @@ int main(int argc, char** argv)
         }
         if (snap >= 0) {
             std::vector<uint8_t> rgb;
-            // CARNET_PRINT=1: Allscreen's print look (flat ink coverage).
+            // CARNET_PRINT=1: Floodfill's print look (flat ink coverage).
             if (getenv("CARNET_PRINT")) e.compositePrint(rgb); else e.composite(rgb);
             std::string path = prefix + "_" + std::to_string(snap) + ".ppm";
             writePPM(path, W, H, rgb);

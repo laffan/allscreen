@@ -27,7 +27,7 @@
 #define CARNET_TOOL_OIL      2
 #define CARNET_TOOL_SPONGE   3   // drinks wet ink (k_inkDeposit), smears ink, paint and pencil
 #define CARNET_STAMP_FILL    2.0f   // CarnetStampUniforms.ink for a Fill (see k_stamp)
-#define CARNET_TOOL_MARKER   4   // Allscreen: a poster marker's flat, opaque line (k_marker)
+#define CARNET_TOOL_MARKER   4   // Floodfill: a poster marker's flat, opaque line (k_marker)
 #define CARNET_TOOL_IMPORTED 5   // a brush imported from Procreate: its tip and grain images stamped, the
                                  // ink laid dry into the stain (k_tip, CarnetTipParams)
 #define CARNET_TIP_MIRRORED  8.0f // added to an imported dab's turn (Dab.turn) when it is a mirror image
@@ -173,7 +173,7 @@
 // and the layers over it (TEX_LAYERS_OVER). With PAPER: the paper and the
 // layers under the open one only (the move preview's still part).
 #define CARNET_COMPOSITE_LAYERS 4
-// Or'ed with any mode, Allscreen's print look: the marks as flat ink, no
+// Or'ed with any mode, Floodfill's print look: the marks as flat ink, no
 // light or relief (see carnet::printCoverage), how much of the paper
 // they cover laid in CarnetUniforms.inkColor over canvasColor (the open
 // color group's color over the canvas color, sRGB). With CLEAR: the
@@ -183,7 +183,7 @@
 #define CARNET_COMPOSITE_PRINT 8
 #define CARNET_COMPOSITE_MODE(flags) ((flags) & 3)
 
-// Allscreen's pattern layers (CarnetUniforms.patternParams.x; PatternRepeat
+// Floodfill's pattern layers (CarnetUniforms.patternParams.x; PatternRepeat
 // in PatternRepeat.swift): how the tile repeats across the canvas.
 #define CARNET_REPEAT_GRID    0   // side by side, in rows and columns
 #define CARNET_REPEAT_BRICK   1   // each row offset by half a tile
@@ -262,7 +262,7 @@ typedef struct {
     float paintDensity;     // oil: 0 = soft paint that levels smooth .. 1 = stiff impasto
     float shape;            // sponge: outline, 0 = roughly round, 1 = roughly square, 2 = torn
     float erase;            // 1: the pencil and ink take away instead of laying down, the oil brush carries solvent
-    float chisel;           // marker (Allscreen): 1 = a chisel nib following the pencil's lean, 0 = square across the stroke
+    float chisel;           // marker (Floodfill): 1 = a chisel nib following the pencil's lean, 0 = square across the stroke
     float hardness;         // pencil grade, 0 = 8B .. 1 = 6H (carnet::pencilGrade); below 0 the pencil
                             // as it was before grades (strokes older versions recorded)
     float padT3;
@@ -335,7 +335,7 @@ typedef struct {
     // What shows past the canvas's edge (premultiplied): the gutter's
     // grey, or clear where the background sheet lies under the canvas.
     simd_float4 gutter;
-    float print;             // 1: Allscreen's print look (CARNET_COMPOSITE_PRINT): while moving,
+    float print;             // 1: Floodfill's print look (CARNET_COMPOSITE_PRINT): while moving,
                              // the dragged marks (coverage as grey on white) laid in inkColor
     float layers;            // 1: a layered scrap; while moving, texture 12 (the layers over
                              // the open one, premultiplied) is laid over the dragged marks
@@ -379,7 +379,7 @@ typedef struct {
 } CarnetDisplayUniforms;      // 288 bytes
 
 // ---------------------------------------------------------------------------
-// Allscreen: the other layers of a project, composed on the GPU into the
+// Floodfill: the other layers of a project, composed on the GPU into the
 // layers under and over the open one (TEX_LAYERS_UNDER, TEX_LAYERS_OVER).
 // Each layer's ink is kept as coverage (R8) cropped to where it has any.
 // v_layerInk / f_layerInk draw one such texture as a quad over `rect`
@@ -490,7 +490,7 @@ typedef struct {
     simd_float4 density;     // rgb: the ink's optical density at full strength, a: its scattering body
     simd_float2 tilt;        // how the press leans across the face (pressure change per unit of uv)
     float ink;               // 0..1: how much ink the rubber took up from the pad; above 1
-                             // (CARNET_STAMP_FILL), Allscreen's Fill: the face is a mask laid
+                             // (CARNET_STAMP_FILL), Floodfill's Fill: the face is a mask laid
                              // flat as dry ink, no rubber, spill or grit
     float seed;              // 0..1, new for each press
     float refScale;          // canvas pixels per reference (264 ppi) pixel

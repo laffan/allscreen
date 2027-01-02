@@ -1,6 +1,6 @@
 # Imported brushes (Procreate `.brush`, `.brushset`)
 
-How Allscreen reads and draws brushes made for Procreate, what was measured to
+How Floodfill reads and draws brushes made for Procreate, what was measured to
 get there, and what is left out. The README says how to use them.
 
 ## Procreate's images
@@ -36,16 +36,16 @@ How a name finds its file (`ImportedBrushes.resolve`):
 
 | Piece | File |
 |---|---|
-| Zip and bplist reader | `Allscreen/Engine/BrushCodec.c` |
-| Settings to the engine's terms | `Allscreen/Engine/BrushTip.swift` |
-| The library of brushes and images | `Allscreen/App/ImportedBrushes.swift` |
-| The Import Brush sheet (add, try, import) | `Allscreen/App/ImportBrushSheet.swift` |
+| Zip and bplist reader | `Floodfill/Engine/BrushCodec.c` |
+| Settings to the engine's terms | `Floodfill/Engine/BrushTip.swift` |
+| The library of brushes and images | `Floodfill/App/ImportedBrushes.swift` |
+| The Import Brush sheet (add, try, import) | `Floodfill/App/ImportBrushSheet.swift` |
 | The imported brushes in the sidebar | `CanvasViewController` (`rebuildImportedButtons`) |
-| The brushes and their presets in the sidebar (`ToolArt.preview`, `PaperStrip`) | `Allscreen/App/ToolSidebar.swift` |
-| How a dab is drawn (`tipFrame` .. `tipLay`) | `Allscreen/Shaders/CarnetCore.h` |
-| `k_tip`; `k_invert` for the inverted brush | `Allscreen/Shaders/Kernels.metal` |
-| The stroke's amount (`TEX_TIP_AMOUNT`), its serial | `Allscreen/Engine/Renderer.swift` |
-| The brush in stroke files (version 19) | `Allscreen/Engine/StrokeDocument.swift` |
+| The brushes and their presets in the sidebar (`ToolArt.preview`, `PaperStrip`) | `Floodfill/App/ToolSidebar.swift` |
+| How a dab is drawn (`tipFrame` .. `tipLay`) | `Floodfill/Shaders/CarnetCore.h` |
+| `k_tip`; `k_invert` for the inverted brush | `Floodfill/Shaders/Kernels.metal` |
+| The stroke's amount (`TEX_TIP_AMOUNT`), its serial | `Floodfill/Engine/Renderer.swift` |
+| The brush in stroke files (version 19) | `Floodfill/Engine/StrokeDocument.swift` |
 
 A brush is a folder in `Application Support/Brushes/`: `brush.json` (the tip
 and every setting the file held, its sliders and, while it waits in the
@@ -220,7 +220,7 @@ first hit from either tip, then composite against it as the amounts change.
 The RGBA16Float texture is allocated on demand and adds 8 bytes per
 canvas pixel, about 43 MiB at 2732 × 2048. If allocation fails the shader
 uses the incremental path, which can lose detail under opaque passes.
-Allscreen composites in print coverage and retains denser ink already on the page.
+Floodfill composites in print coverage and retains denser ink already on the page.
 
 **Pattern layers.** A pattern's copies of a dab turn and mirror its tip with
 them (`Dab.turn`), so strokes meet across the tile's edges. The grain does

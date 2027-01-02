@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Add or remove source files in Allscreen.xcodeproj/project.pbxproj.
+"""Add or remove source files in Floodfill.xcodeproj/project.pbxproj.
 
 The project file is kept by hand (Xcode may rewrite it; that is fine).
 This adds a file to a group (App, Engine or Shaders) and, for .swift,
@@ -16,13 +16,13 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-PBX = ROOT / "Allscreen.xcodeproj" / "project.pbxproj"
+PBX = ROOT / "Floodfill.xcodeproj" / "project.pbxproj"
 TYPES = {".swift": "sourcecode.swift", ".metal": "sourcecode.metal", ".c": "sourcecode.c.c", ".h": "sourcecode.c.h"}
 COMPILED = (".swift", ".metal", ".c")
 
 
 def oid(name: str) -> str:
-    return hashlib.md5(("allscreen:" + name).encode()).hexdigest()[:24].upper()
+    return hashlib.md5(("floodfill:" + name).encode()).hexdigest()[:24].upper()
 
 
 def group_block(text: str, group: str) -> re.Match:
@@ -34,8 +34,8 @@ def group_block(text: str, group: str) -> re.Match:
 
 
 def add(text: str, group: str, name: str) -> str:
-    if not (ROOT / "Allscreen" / group / name).exists():
-        sys.exit(f"missing Allscreen/{group}/{name}")
+    if not (ROOT / "Floodfill" / group / name).exists():
+        sys.exit(f"missing Floodfill/{group}/{name}")
     if f"/* {name} */" in text:
         sys.exit(f"{name} is already in the project")
     ext = pathlib.Path(name).suffix

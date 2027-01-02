@@ -1,6 +1,6 @@
 // PatternRepeat.swift
 //
-// Allscreen's pattern layers: what is drawn in a tile repeats across the
+// Floodfill's pattern layers: what is drawn in a tile repeats across the
 // whole canvas. The composite shows each pixel from the tile
 // (carnet::patternSource in CarnetCore.h), so the canvas outside it holds
 // no marks of its own. A stroke made anywhere on the pattern is drawn

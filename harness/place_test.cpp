@@ -71,7 +71,7 @@ void drawMarks(Engine& e)
     for (int y = 24; y <= 48; y += 4) e.pencil(line(20, 120, float(y), 2.5f, .8f, .31f));
     e.U.tool.kind = CARNET_TOOL_INK;
     e.U.tool.radius = 9;
-    // Under Allscreen's flood (INK_FLOOD_FROM): these strokes keep to their
+    // Under Floodfill's flood (INK_FLOOD_FROM): these strokes keep to their
     // band, clear of the oil stroke the tests lift below them.
     e.U.tool.load = .85f;
     e.U.tool.water = .2f;

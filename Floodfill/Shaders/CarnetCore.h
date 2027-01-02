@@ -553,7 +553,7 @@ SPL_INLINE float paperPattern(int pattern, float spacing, float2 p, float mm)
     return saturate(line * (0.80f + 0.25f * gl)) * 0.85f;
 }
 
-// Allscreen's background pattern (CarnetUniforms.background): the paper's
+// Floodfill's background pattern (CarnetUniforms.background): the paper's
 // grid, dots or isometric rules as a drawing aid, 0..1 at canvas pixel p.
 // Clean, with no paper under it to break it up, and counted from the
 // canvas's top left corner, as the rulers are.
@@ -976,7 +976,7 @@ SPL_INLINE float spongeScrub(float2 x, CarnetDab d, CarnetToolParams T, CarnetSu
     return k > 0.0f ? 1.0f - exp(-SPONGE_INK_SCRUB * k * wet * max(d.dt, 0.0f)) : 0.0f;
 }
 
-// Allscreen's Ink past about 85% (stock ink load over INK_FLOOD_FROM): the
+// Floodfill's Ink past about 85% (stock ink load over INK_FLOOD_FROM): the
 // brush carries more than the paper takes in, and floods it. It lays more
 // water, lets it stand deeper and beads more where it rests, so the
 // stroke pools: puddles spread past the hairs' track and stand in blobs
@@ -993,7 +993,7 @@ SPL_INLINE float inkFlood(CarnetToolParams T)
 }
 
 // About how deep the film an ink brush lays itself stands while fresh
-// (water depth; measured: a full flooding brush about 3.5, Allscreen's
+// (water depth; measured: a full flooding brush about 3.5, Floodfill's
 // Ink 50% about 0.6, a nearly dry brush under 0.1).
 SPL_INLINE float inkOwnFilm(CarnetToolParams T)
 {
@@ -1042,7 +1042,7 @@ SPL_INLINE InkDeposit inkBrushDeposit(float2 x, CarnetDab d, CarnetToolParams T,
 
     // A moving brush transfers a film per unit distance. Dwell adds a
     // pressure-dependent bead. Both use the remaining charge, so an empty
-    // brush cannot keep laying down pigment indefinitely. Allscreen: only
+    // brush cannot keep laying down pigment indefinitely. Floodfill: only
     // a wet brush beads where it rests; a dry one held still (moving less
     // than a dab's spacing) leaves no more than its hairs already printed,
     // so there is no blot where it lifts.
@@ -1745,7 +1745,7 @@ SPL_INLINE PencilOut pencilDabBefore(float2 x, CarnetDab d, CarnetToolParams T, 
     return o;
 }
 
-// Allscreen: how much of the paper's tooth and grain a graded pencil
+// Floodfill: how much of the paper's tooth and grain a graded pencil
 // shows (1 = all, as Carnet draws). Less, so a pencil line prints as a
 // line with a soft, slightly broken edge rather than a scatter of grains;
 // light pressure still breaks it up some. Crumbs off soft leads are as
@@ -1864,7 +1864,7 @@ SPL_INLINE PencilOut pencilDab(float2 x, CarnetDab d, CarnetToolParams T, float 
 }
 
 // ---------------------------------------------------------------------------
-// Allscreen's marker: a poster marker's chisel felt nib laying opaque ink.
+// Floodfill's marker: a poster marker's chisel felt nib laying opaque ink.
 // Its ink goes straight into the stain (as the stamp's does), already
 // dry, and where the line crosses itself or other ink it does not get
 // darker (k_marker keeps the denser of the two).
@@ -2241,7 +2241,7 @@ SPL_INLINE float oilContact(float2 uv, CarnetDab d, CarnetToolParams T, float pa
     float p = saturate(d.pressure);
     float rf = oilFootprint(p);
     float2 q = uv / rf;
-    // Allscreen's flat: a little shorter along the stroke than across, by a
+    // Floodfill's flat: a little shorter along the stroke than across, by a
     // slightly different amount each time the brush is loaded, its front
     // and back squared off (a flat's chisel edge, not a filbert's dome), so
     // where it lifts the stroke ends square, ragged by its bristles.
@@ -2264,7 +2264,7 @@ SPL_INLINE float oilContact(float2 uv, CarnetDab d, CarnetToolParams T, float pa
                 * (1.0f - smoothstep(0.90f, 1.0f, abs(q.y)));
     // A starving brush splits into clumps: only the stronger bristles still
     // carry paint, so the stroke breaks up instead of fading evenly.
-    // Lifting (Allscreen; StrokeEngine.liftOil): the weaker bristles let
+    // Lifting (Floodfill; StrokeEngine.liftOil): the weaker bristles let
     // go first and the rest touch only the tops of the tooth.
     float lift = saturate(d.pad1);
     float carry = p * (0.4f + 0.6f * saturate(brushVol * 1.6f)) * (1.0f - 0.85f * lift);
@@ -2519,7 +2519,7 @@ SPL_INLINE float inkBrushBody(float2 x, CarnetDab d, CarnetToolParams T, CarnetS
 // keeps what it picks up: it lifts color without smearing it. A loaded
 // brush lays its own ink instead.
 //
-// Allscreen: liquid also clings to whatever is drawn through it. Where the
+// Floodfill: liquid also clings to whatever is drawn through it. Where the
 // belly passes through a standing pool, part of the pool (its water and
 // the pigment in it) rides along over what the tip holds, and runs back
 // onto the paper as the brush goes on (over INK_PULL_REACH brush radii),
@@ -3338,7 +3338,7 @@ SPL_INLINE float4 composite(CompositeIn c, CarnetSurfaceParams S, float3 L)
 }
 
 // ---------------------------------------------------------------------------
-// Allscreen's print look (CARNET_COMPOSITE_PRINT): how much of the paper
+// Floodfill's print look (CARNET_COMPOSITE_PRINT): how much of the paper
 // the marks cover, as flat ink: no light, relief, gloss, damp or dry
 // shift. Every medium is drawn in black and printed as one color (the
 // layer's color group), so coverage is all a layer keeps. Ink is
@@ -3404,7 +3404,7 @@ SPL_INLINE float3 tipPrint(float3 stain, float3 colour, float m, float laid)
 }
 
 // ---------------------------------------------------------------------------
-// Allscreen: pattern layers (PatternRepeat.swift). The tile is `rect`
+// Floodfill: pattern layers (PatternRepeat.swift). The tile is `rect`
 // (canvas pixels: x, y, width, height, whole pixels); params.x is how it
 // repeats (CARNET_REPEAT_*), y the radial copies, zw the middle they turn
 // about. Points are in canvas pixels, a pixel's middle at +0.5.
@@ -3932,7 +3932,7 @@ SPL_INLINE float tearLeft(float2 q, float3 a, float3 b)
 // ---------------------------------------------------------------------------
 // Rubber stamps (k_stamp)
 // ---------------------------------------------------------------------------
-// Allscreen prints a stamp clean: the rubber's shape laid flat at full
+// Floodfill prints a stamp clean: the rubber's shape laid flat at full
 // strength, as a layer for a screen. Carnet's print (ink missing in the
 // paper's hollows, the pad's clouds, a tilted press, grit) read as noise
 // there, so none of it is kept.

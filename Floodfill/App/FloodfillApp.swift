@@ -1,16 +1,16 @@
-// AllscreenApp.swift
+// FloodfillApp.swift
 
 import SwiftUI
 
 @main
-struct AllscreenApp: App {
+struct FloodfillApp: App {
     var body: some Scene {
         WindowGroup {
             CanvasContainer()
                 .ignoresSafeArea()
                 .statusBarHidden(true)
                 .persistentSystemOverlays(.hidden)
-                // A Photoshop file or a Procreate brush sent to Allscreen
+                // A Photoshop file or a Procreate brush sent to Floodfill
                 // (share sheet, Files).
                 .onOpenURL { IncomingFiles.receive($0) }
                 // In the window already open: iPadOS would make another for
@@ -30,7 +30,7 @@ struct CanvasContainer: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: CanvasViewController, context: Context) {}
 }
 
-/// Files handed to Allscreen by other apps, kept until the canvas controller
+/// Files handed to Floodfill by other apps, kept until the canvas controller
 /// is ready for them (a file can arrive at launch, before it exists).
 ///
 /// Each is taken in at once, while the URL iPadOS handed over is still
@@ -41,10 +41,10 @@ struct CanvasContainer: UIViewControllerRepresentable {
 /// at once); any other is copied in the background a piece at a time,
 /// telling `copying` how far it has got.
 enum IncomingFiles {
-    static let arrived = Notification.Name("AllscreenIncomingFileArrived")
+    static let arrived = Notification.Name("FloodfillIncomingFileArrived")
     /// Posted on the main queue as a file is copied in; the first pending
     /// item's `copied` says how far.
-    static let copying = Notification.Name("AllscreenIncomingFileCopying")
+    static let copying = Notification.Name("FloodfillIncomingFileCopying")
 
     struct Item {
         let id: UUID

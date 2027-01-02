@@ -625,7 +625,7 @@ void spongeSmears()
     }
     for (int mode : {CARNET_EXCHANGE_SPONGE, CARNET_EXCHANGE_INK}) {
         // Wet ink: the sponge smears it on; an empty dry brush lifts it.
-        // (Its load is just under Allscreen's flood, INK_FLOOD_FROM, whose
+        // (Its load is just under Floodfill's flood, INK_FLOOD_FROM, whose
         // extra water would spread past the stroke whatever drags it.)
         Engine e;
         e.init(100, 48, CARNET_SURFACE_FLAT, 264.0f / 25.4f);

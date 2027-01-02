@@ -12,14 +12,14 @@ public enum ToolKind: Int, CaseIterable {
     case oil = 2
     /// Drinks wet ink (CARNET_TOOL_SPONGE); lays nothing.
     case sponge = 3
-    /// Allscreen: a poster marker's flat, opaque line (CARNET_TOOL_MARKER).
+    /// Floodfill: a poster marker's flat, opaque line (CARNET_TOOL_MARKER).
     case marker = 4
     /// A brush imported from Procreate (CARNET_TOOL_IMPORTED): its tip and
     /// grain stamped, its ink laid dry (BrushTip).
     case imported = 5
 }
 
-/// Allscreen's ink brush has one setting, Ink (0...1): how much ink the
+/// Floodfill's ink brush has one setting, Ink (0...1): how much ink the
 /// brush carries. A full brush lays wet ink that flows and pools, its film
 /// smooth; a nearly dry one drags, its hairs showing (dry brush). The ink
 /// prints opaque either way (CARNET_COMPOSITE_PRINT). These give the
@@ -576,7 +576,7 @@ public final class StrokeEngine {
         points.removeAll()
     }
 
-    /// Allscreen: an oil brush lifted on the move goes on travelling while
+    /// Floodfill: an oil brush lifted on the move goes on travelling while
     /// it leaves the canvas (the hand moves on as it rises, some 30 ms).
     /// Its bristles let go unevenly, the weaker first, so the stroke ends
     /// ragged and streaked instead of on the footprint's outline; the flat

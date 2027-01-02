@@ -48,7 +48,7 @@ static int last_nonzero(const uint8_t *row, int from, int to)
     return -1;
 }
 
-int allscreen_ink_bounds(const uint8_t *plane, int width, int height, int stride, int32_t *out)
+int floodfill_ink_bounds(const uint8_t *plane, int width, int height, int stride, int32_t *out)
 {
     int x0 = width, y0 = height, x1 = 0, y1 = 0;
     for (int y = 0; plane != NULL && y < height; y++) {
@@ -73,7 +73,7 @@ int allscreen_ink_bounds(const uint8_t *plane, int width, int height, int stride
     return 1;
 }
 
-void allscreen_ink_to_rgba(const uint8_t *ink, int iw, int ih, int x, int y, uint8_t *rgba, int W, int H)
+void floodfill_ink_to_rgba(const uint8_t *ink, int iw, int ih, int x, int y, uint8_t *rgba, int W, int H)
 {
     if (ink == NULL || rgba == NULL) return;
     int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;

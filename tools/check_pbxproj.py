@@ -9,7 +9,7 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-text = (ROOT / "Allscreen.xcodeproj" / "project.pbxproj").read_text()
+text = (ROOT / "Floodfill.xcodeproj" / "project.pbxproj").read_text()
 text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
 text = re.sub(r"^//.*$", "", text, flags=re.M)
 pos = 0

@@ -1,6 +1,6 @@
 // LayerInk.swift
 //
-// Allscreen: a project's other layers as the canvas shows them under and
+// Floodfill: a project's other layers as the canvas shows them under and
 // over the open one. Each layer's ink is kept by the renderer on the GPU
 // (coverage, cropped to where it has any), so laying them again in new
 // colors, without a layer or with one more is a few draws, not a read
@@ -37,7 +37,7 @@ struct LayerCoverage {
         guard width > 0, height > 0, stride >= width, plane.count >= stride * (height - 1) + width,
               let base = plane.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
         var r = [Int32](repeating: 0, count: 4)
-        guard allscreen_ink_bounds(base, Int32(width), Int32(height), Int32(stride), &r) != 0 else { return }
+        guard floodfill_ink_bounds(base, Int32(width), Int32(height), Int32(stride), &r) != 0 else { return }
         let x0 = Int(r[0]), y0 = Int(r[1]), w = Int(r[2]) - x0, h = Int(r[3]) - y0
         var out = [UInt8](repeating: 0, count: w * h)
         out.withUnsafeMutableBytes { o in

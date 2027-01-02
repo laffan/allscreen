@@ -2,7 +2,7 @@
 // Pencil input (240 Hz samples, 120 Hz frames) and writes the resulting
 // dab stream for the C++ harness (harness/run.cpp) to paint.
 //
-// Build (Linux):  swiftc -O ../Allscreen/Engine/StrokeEngine.swift strokegen/main.swift -o build/strokegen
+// Build (Linux):  swiftc -O ../Floodfill/Engine/StrokeEngine.swift strokegen/main.swift -o build/strokegen
 // Usage:          strokegen <scenario> <out.dabs>
 
 import Foundation
@@ -585,7 +585,7 @@ func flowScenario() -> [Action] {
             .wait(0.74), .snapshot(2), .wait(10), .snapshot(3)]
 }
 
-// Allscreen's print look: rows of ink brush strokes at Ink 0, 0.25,
+// Floodfill's print look: rows of ink brush strokes at Ink 0, 0.25,
 // 0.5, 0.75 and 1 (InkAmount), each a long stroke of changing pressure,
 // a quick flick, a slow stroke that rests, and two crossing strokes; then
 // pencil (a line of rising pressure, and shading at three pressures) and oil (render with CARNET_PRINT=1).

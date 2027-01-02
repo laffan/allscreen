@@ -193,7 +193,7 @@ kernel void k_pencil(constant CarnetUniforms& U               [[buffer(BUF_UNIFO
 }
 
 // ---------------------------------------------------------------------------
-// Allscreen's marker: one threadgroup per touched tile, as k_pencil. The
+// Floodfill's marker: one threadgroup per touched tile, as k_pencil. The
 // nib's cover over the tile's dabs, laid into the stain as dry ink; where
 // ink is already as dense, nothing changes (a flat line).
 // ---------------------------------------------------------------------------
@@ -1481,7 +1481,7 @@ kernel void k_stamp(constant CarnetUniforms& U                  [[buffer(BUF_UNI
     float f = 0.25f * (face.sample(s, uv + carnet::f2(-px.x, -px.y)).x + face.sample(s, uv + carnet::f2(px.x, -px.y)).x
                      + face.sample(s, uv + carnet::f2(-px.x, px.y)).x + face.sample(s, uv + carnet::f2(px.x, px.y)).x);
     if (S.ink > 0.5f * (1.0f + CARNET_STAMP_FILL)) {
-        // Allscreen's Fill: the mask, flat, as dry ink; where ink is
+        // Floodfill's Fill: the mask, flat, as dry ink; where ink is
         // already as dense nothing changes (k_marker does the same).
         if (f <= 0.0f) return;
         uint2 cf = carnet::toU2(p);
@@ -1536,7 +1536,7 @@ static inline float2 gatherHeights(int2 q, constant CarnetUniforms& U,
     return heights(paper.read(c), surf.read(c), oil.read(c), ink.read(c), U);
 }
 
-// Allscreen: how much of the paper the open layer's marks cover at canvas
+// Floodfill: how much of the paper the open layer's marks cover at canvas
 // pixel c, as they print (carnet::printCoverage).
 static inline float printCoverageAt(uint2 c,
                                     texture2d<float, access::read> base,
@@ -1582,7 +1582,7 @@ static inline float patternCoverageAt(int2 p, constant CarnetUniforms& U,
     return printCoverageAt(carnet::toU2(clampToCanvas(sp, U)), base, surf, oil, ink, stain);
 }
 
-// Allscreen: how much of the open layer shows at p when a clipping layer
+// Floodfill: how much of the open layer shows at p when a clipping layer
 // clips it (CarnetUniforms.layerClipRect, layerClipParams): all of it
 // where that layer has ink, layerClipParams.y where it has none. 1 when
 // it is not clipped.
@@ -1626,7 +1626,7 @@ kernel void k_composite(constant CarnetUniforms& U               [[buffer(BUF_UN
     bool layered = (U.flags & CARNET_COMPOSITE_LAYERS) != 0;
 
     if ((U.flags & CARNET_COMPOSITE_PRINT) != 0) {
-        // Allscreen: the marks as flat ink (carnet::printCoverage) in the
+        // Floodfill: the marks as flat ink (carnet::printCoverage) in the
         // open group's color, over the canvas color and the layers under
         // the open one, under the layers over it (all premultiplied sRGB,
         // already in their groups' colors). An export of the marks alone
@@ -1732,7 +1732,7 @@ kernel void k_composite(constant CarnetUniforms& U               [[buffer(BUF_UN
 }
 
 // ---------------------------------------------------------------------------
-// Allscreen: the other layers of a project, composed on the GPU (see
+// Floodfill: the other layers of a project, composed on the GPU (see
 // CarnetLayerInkUniforms).
 // ---------------------------------------------------------------------------
 kernel void k_inkTake(constant CarnetLayerInkUniforms& L      [[buffer(0)]],
@@ -1895,7 +1895,7 @@ fragment float4 f_display(DisplayVertexOut in                     [[stage_in]],
         if (q.x >= 0.0f && q.y >= 0.0f && q.x < D.canvasSize.x && q.y < D.canvasSize.y) {
             float4 m = displayTap(marks, q, D.canvasSize, footprint, n);
             if (D.print > 0.5f) {
-                // Allscreen: the marks' coverage (grey on white, alpha =
+                // Floodfill: the marks' coverage (grey on white, alpha =
                 // coverage) slides in the open group's color.
                 c = carnet::f4(carnet::lerp(c.xyz, D.inkColor.xyz, saturate(m.w)), 1.0f);
             } else if (D.layers > 0.5f) {
@@ -1965,7 +1965,7 @@ fragment float4 f_display(DisplayVertexOut in                     [[stage_in]],
                 int t = carnet::pieceCopyTint(kx, ky, D.pieceJitter, min(W.tintCount, CARNET_PIECE_TINTS_MAX));
                 piece = carnet::pieceAdjusted(piece, D.pieceHue, t >= 0 ? W.tints[t] : D.pieceTint);
                 if (!carnet::pieceIsEmpty(piece) && D.print > 0.5f) {
-                    // Allscreen: as it will print, in the open group's color.
+                    // Floodfill: as it will print, in the open group's color.
                     c = carnet::f4(carnet::lerp(c.xyz, D.inkColor.xyz, carnet::printPieceCoverage(piece)), c.w);
                 } else if (!carnet::pieceIsEmpty(piece)) {
                     float4 look = carnet::pieceLook(piece);

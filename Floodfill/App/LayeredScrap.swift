@@ -588,7 +588,7 @@ enum LayerPictures {
 
 // MARK: - PSD files
 
-/// A Photoshop file as Allscreen takes it in: rows of layers, top first.
+/// A Photoshop file as Floodfill takes it in: rows of layers, top first.
 enum PSDFile {
     enum Failure: Error {
         case unreadable(String)
@@ -1053,7 +1053,7 @@ extension LayerPictures {
         if !ink.isEmpty {
             ink.bytes.withUnsafeBufferPointer { src in
                 rgba.withUnsafeMutableBufferPointer { dst in
-                    allscreen_ink_to_rgba(src.baseAddress, Int32(ink.width), Int32(ink.height), Int32(ink.x), Int32(ink.y),
+                    floodfill_ink_to_rgba(src.baseAddress, Int32(ink.width), Int32(ink.height), Int32(ink.x), Int32(ink.y),
                                           dst.baseAddress, Int32(width), Int32(height))
                 }
             }

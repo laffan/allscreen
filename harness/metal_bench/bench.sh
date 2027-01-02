@@ -15,19 +15,19 @@ mkdir -p "$out"
 build_and_run() {  # $1 = source tree, $2 = label
     dir=$out/$2
     mkdir -p "$dir"
-    xcrun -sdk macosx metal -c "$1/Allscreen/Shaders/Kernels.metal" -o "$dir/Allscreen.air"
-    xcrun -sdk macosx metallib "$dir/Allscreen.air" -o "$dir/default.metallib"
+    xcrun -sdk macosx metal -c "$1/Floodfill/Shaders/Kernels.metal" -o "$dir/Floodfill.air"
+    xcrun -sdk macosx metallib "$dir/Floodfill.air" -o "$dir/default.metallib"
     # The engine's C (an older base has none); $@ becomes its objects.
     src=$1; label=$2
     set --
-    for c in "$src"/Allscreen/Engine/*.c; do
+    for c in "$src"/Floodfill/Engine/*.c; do
         [ -f "$c" ] || continue
         o=$dir/$(basename "$c" .c).o
         clang -O2 -c "$c" -o "$o"
         set -- "$@" "$o"
     done
-    xcrun -sdk macosx swiftc -O -import-objc-header "$src/Allscreen/Engine/Carnet-Bridging-Header.h" \
-        "$src"/Allscreen/Engine/*.swift "$root/harness/metal_bench/main.swift" "$@" -lz -o "$dir/run"
+    xcrun -sdk macosx swiftc -O -import-objc-header "$src/Floodfill/Engine/Carnet-Bridging-Header.h" \
+        "$src"/Floodfill/Engine/*.swift "$root/harness/metal_bench/main.swift" "$@" -lz -o "$dir/run"
     echo "=== $label ==="
     "$dir/run" "$dir/default.metallib"
 }
@@ -37,7 +37,7 @@ if [ "$base" != "none" ]; then
     if git cat-file -e "$base^{commit}" 2>/dev/null; then
         rm -rf "$out/base-src"
         git worktree add -q -f --detach "$out/base-src" "$base"
-        if grep -q "var offscreen" "$out/base-src/Allscreen/Engine/Renderer.swift"; then
+        if grep -q "var offscreen" "$out/base-src/Floodfill/Engine/Renderer.swift"; then
             build_and_run "$out/base-src" "baseline $base" || echo "baseline benchmark failed"
         else
             echo "baseline $base predates the benchmark hooks; skipping"

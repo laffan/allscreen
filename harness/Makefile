@@ -1,4 +1,4 @@
-# Verification harness for the Allscreen (Carnet) paint engine (Linux, clang + Swift).
+# Verification harness for the Floodfill (Carnet) paint engine (Linux, clang + Swift).
 #
 #   make check     strict syntax/type check of Kernels.metal against a mock
 #                  metal_stdlib (catches C++-level mistakes, not Metal-only rules)
@@ -18,7 +18,7 @@
 
 SWIFTC   ?= swiftc
 CXX      := clang++
-SHADERS  := ../Allscreen/Shaders
+SHADERS  := ../Floodfill/Shaders
 CXXFLAGS := -std=c++17 -O2 -fopenmp -DCARNET_HARNESS -flax-vector-conversions=none \
             -Wall -Wextra -Wno-unused-parameter -I. -I$(SHADERS)
 BUILD    := build
@@ -35,8 +35,8 @@ $(BUILD):
 $(BUILD)/run: run.cpp engine.cpp engine.h $(SHADERS)/CarnetCore.h $(SHADERS)/CarnetCompat.h $(SHADERS)/CarnetTypes.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) run.cpp engine.cpp -o $@
 
-$(BUILD)/strokegen: strokegen/main.swift ../Allscreen/Engine/StrokeEngine.swift ../Allscreen/Engine/StrokeDocument.swift ../Allscreen/Engine/PatternRepeat.swift ../Allscreen/Engine/BrushTip.swift | $(BUILD)
-	$(SWIFTC) -O ../Allscreen/Engine/StrokeEngine.swift ../Allscreen/Engine/StrokeDocument.swift ../Allscreen/Engine/PatternRepeat.swift ../Allscreen/Engine/BrushTip.swift strokegen/main.swift -o $@
+$(BUILD)/strokegen: strokegen/main.swift ../Floodfill/Engine/StrokeEngine.swift ../Floodfill/Engine/StrokeDocument.swift ../Floodfill/Engine/PatternRepeat.swift ../Floodfill/Engine/BrushTip.swift | $(BUILD)
+	$(SWIFTC) -O ../Floodfill/Engine/StrokeEngine.swift ../Floodfill/Engine/StrokeDocument.swift ../Floodfill/Engine/PatternRepeat.swift ../Floodfill/Engine/BrushTip.swift strokegen/main.swift -o $@
 
 check:
 	$(CXX) -std=c++17 -fsyntax-only -x c++ -D__METAL_VERSION__=300 -flax-vector-conversions=none \
@@ -60,9 +60,9 @@ $(BUILD)/place_test: place_test.cpp engine.cpp engine.h $(SHADERS)/CarnetCore.h 
 $(BUILD)/tip_test: tip_test.cpp engine.cpp engine.h $(SHADERS)/CarnetCore.h $(SHADERS)/CarnetCompat.h $(SHADERS)/CarnetTypes.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) tip_test.cpp engine.cpp -o $@
 
-STROKE_TEST_SRC := ../Allscreen/Engine/StrokeEngine.swift ../Allscreen/Engine/CanvasTiles.swift \
-                   ../Allscreen/Engine/ImageExport.swift ../Allscreen/Engine/StrokeDocument.swift \
-                   ../Allscreen/Engine/PatternRepeat.swift ../Allscreen/Engine/BrushTip.swift
+STROKE_TEST_SRC := ../Floodfill/Engine/StrokeEngine.swift ../Floodfill/Engine/CanvasTiles.swift \
+                   ../Floodfill/Engine/ImageExport.swift ../Floodfill/Engine/StrokeDocument.swift \
+                   ../Floodfill/Engine/PatternRepeat.swift ../Floodfill/Engine/BrushTip.swift
 
 $(BUILD)/pencil_preview: pencil_preview.cpp engine.cpp engine.h $(SHADERS)/CarnetCore.h $(SHADERS)/CarnetCompat.h $(SHADERS)/CarnetTypes.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) pencil_preview.cpp engine.cpp -o $@
@@ -92,26 +92,26 @@ $(BUILD)/stroke_test: stroke_test/main.swift $(STROKE_TEST_SRC) | $(BUILD)
 $(BUILD)/style_test: style_test/main.swift $(STROKE_TEST_SRC) | $(BUILD)
 	$(SWIFTC) -O $(STROKE_TEST_SRC) style_test/main.swift -o $@
 
-PSD_SRC := ../Allscreen/Engine/PSDCodec.c ../Allscreen/Engine/PSDCodec.h
+PSD_SRC := ../Floodfill/Engine/PSDCodec.c ../Floodfill/Engine/PSDCodec.h
 
 # The PSD reader and writer, with the address and undefined-behaviour
 # sanitizers where the compiler has them (gcc does here; clang's runtime
 # may be missing).
 $(BUILD)/psd_test: psd_test/main.c $(PSD_SRC) | $(BUILD)
 	gcc -std=gnu11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Wno-unused-parameter \
-	    -I../Allscreen/Engine ../Allscreen/Engine/PSDCodec.c psd_test/main.c -lz -lm -o $@ 2>/dev/null || \
+	    -I../Floodfill/Engine ../Floodfill/Engine/PSDCodec.c psd_test/main.c -lz -lm -o $@ 2>/dev/null || \
 	clang -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter \
-	    -I../Allscreen/Engine ../Allscreen/Engine/PSDCodec.c psd_test/main.c -lz -lm -o $@
+	    -I../Floodfill/Engine ../Floodfill/Engine/PSDCodec.c psd_test/main.c -lz -lm -o $@
 
-BRUSH_SRC := ../Allscreen/Engine/BrushCodec.c ../Allscreen/Engine/BrushCodec.h
+BRUSH_SRC := ../Floodfill/Engine/BrushCodec.c ../Floodfill/Engine/BrushCodec.h
 
 # The Procreate brush reader, with the sanitizers as the PSD test has them.
 # BRUSHES=path/to/a.brush prints what the reader finds in your own files.
 $(BUILD)/brush_test: brush_test/main.c $(BRUSH_SRC) | $(BUILD)
 	gcc -std=gnu11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Wno-unused-parameter \
-	    -I../Allscreen/Engine ../Allscreen/Engine/BrushCodec.c brush_test/main.c -lz -lm -o $@ 2>/dev/null || \
+	    -I../Floodfill/Engine ../Floodfill/Engine/BrushCodec.c brush_test/main.c -lz -lm -o $@ 2>/dev/null || \
 	clang -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter \
-	    -I../Allscreen/Engine ../Allscreen/Engine/BrushCodec.c brush_test/main.c -lz -lm -o $@
+	    -I../Floodfill/Engine ../Floodfill/Engine/BrushCodec.c brush_test/main.c -lz -lm -o $@
 
 brush: $(BUILD)/brush_test
 	python3 -I brush_test/make_samples.py $(BUILD)
@@ -120,11 +120,11 @@ brush: $(BUILD)/brush_test
 # The imported brushes' library (Mac only: ImageIO reads the images).
 # LIBRARY=path/to/Procreate's images BRUSHES=a.brush also checks that your
 # own brushes find the images they name; both are only read.
-LIBRARY_TEST_SRC := ../Allscreen/App/ImportedBrushes.swift ../Allscreen/Engine/BrushTip.swift
+LIBRARY_TEST_SRC := ../Floodfill/App/ImportedBrushes.swift ../Floodfill/Engine/BrushTip.swift
 
 $(BUILD)/library_test: library_test/main.swift $(LIBRARY_TEST_SRC) $(BRUSH_SRC) | $(BUILD)
-	clang -O2 -c ../Allscreen/Engine/BrushCodec.c -o $(BUILD)/BrushCodec.o
-	$(SWIFTC) -O -D BRUSH_HARNESS -import-objc-header ../Allscreen/Engine/BrushCodec.h $(LIBRARY_TEST_SRC) library_test/main.swift \
+	clang -O2 -c ../Floodfill/Engine/BrushCodec.c -o $(BUILD)/BrushCodec.o
+	$(SWIFTC) -O -D BRUSH_HARNESS -import-objc-header ../Floodfill/Engine/BrushCodec.h $(LIBRARY_TEST_SRC) library_test/main.swift \
 	    $(BUILD)/BrushCodec.o -lz -o $@
 
 library: $(BUILD)/library_test
@@ -134,12 +134,12 @@ library: $(BUILD)/library_test
 # Your own brushes drawn by the iPad's renderer, under Procreate's previews
 # of them (a Mac with Metal): build/tips/*.png.
 #   make tips LIBRARY=path/to/Procreate's images BRUSHES=a.brush
-METAL_ENGINE := $(wildcard ../Allscreen/Engine/*.swift)
+METAL_ENGINE := $(wildcard ../Floodfill/Engine/*.swift)
 
-$(BUILD)/tip_preview: tip_preview/main.swift ../Allscreen/App/ImportedBrushes.swift $(METAL_ENGINE) $(BRUSH_SRC) | $(BUILD)
-	for c in BrushCodec LayerInk; do clang -O2 -c ../Allscreen/Engine/$$c.c -o $(BUILD)/$$c.o || exit 1; done
-	xcrun -sdk macosx swiftc -O -D BRUSH_HARNESS -suppress-warnings -import-objc-header ../Allscreen/Engine/Carnet-Bridging-Header.h \
-	    $(METAL_ENGINE) ../Allscreen/App/ImportedBrushes.swift tip_preview/main.swift $(BUILD)/BrushCodec.o $(BUILD)/LayerInk.o -lz -o $@
+$(BUILD)/tip_preview: tip_preview/main.swift ../Floodfill/App/ImportedBrushes.swift $(METAL_ENGINE) $(BRUSH_SRC) | $(BUILD)
+	for c in BrushCodec LayerInk; do clang -O2 -c ../Floodfill/Engine/$$c.c -o $(BUILD)/$$c.o || exit 1; done
+	xcrun -sdk macosx swiftc -O -D BRUSH_HARNESS -suppress-warnings -import-objc-header ../Floodfill/Engine/Carnet-Bridging-Header.h \
+	    $(METAL_ENGINE) ../Floodfill/App/ImportedBrushes.swift tip_preview/main.swift $(BUILD)/BrushCodec.o $(BUILD)/LayerInk.o -lz -o $@
 
 $(BUILD)/default.metallib: $(wildcard $(SHADERS)/*) | $(BUILD)
 	xcrun -sdk macosx metal -c $(SHADERS)/Kernels.metal -o $(BUILD)/Kernels.air
@@ -154,8 +154,8 @@ psd: $(BUILD)/psd_test
 
 # Ink coverage, color groups from Photoshop files, composites and print
 # sizes (App/ProjectFiles.swift, plain Swift).
-$(BUILD)/projectfiles: ../Allscreen/App/ProjectFiles.swift projectfiles/main.swift | $(BUILD)
-	$(SWIFTC) -O ../Allscreen/App/ProjectFiles.swift projectfiles/main.swift -o $@
+$(BUILD)/projectfiles: ../Floodfill/App/ProjectFiles.swift projectfiles/main.swift | $(BUILD)
+	$(SWIFTC) -O ../Floodfill/App/ProjectFiles.swift projectfiles/main.swift -o $@
 
 projectfiles: $(BUILD)/projectfiles
 	$(BUILD)/projectfiles

@@ -1,6 +1,6 @@
 # The painting engine (from Carnet)
 
-Allscreen draws with the engine of [Carnet](https://github.com/laffan/carnet), unchanged in how it works. These are Carnet's notes on it, as they stood when Allscreen was forked; Allscreen hides or changes some of what they describe (see the README: paper, color, the scratch paper and replay are gone; ink has one Ink setting; marks show as flat print ink). Paths and names are Carnet's where they say `Carnet/`: the files are under `Allscreen/` with the same names.
+Floodfill draws with the engine of [Carnet](https://github.com/laffan/carnet), unchanged in how it works. These are Carnet's notes on it, as they stood when Floodfill was forked; Floodfill hides or changes some of what they describe (see the README: paper, color, the scratch paper and replay are gone; ink has one Ink setting; marks show as flat print ink). Paths and names are Carnet's where they say `Carnet/`: the files are under `Floodfill/` with the same names.
 
 An iPad painting engine (Swift + Metal) aiming for the tactile realism of Art Set 4's dry and wet media and Fresco's live oils. This first pass covers the engine only:
 

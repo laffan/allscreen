@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<!-- Merged with the keys Xcode generates (GENERATE_INFOPLIST_FILE).
-	     These tell iPadOS that Allscreen opens Photoshop files and Procreate
+	     These tell iPadOS that Floodfill opens Photoshop files and Procreate
 	     brushes, so it
 	     shows in the share sheet and in Files' Share and Open In. -->
 	<key>CFBundleDocumentTypes</key>
@@ -106,7 +106,7 @@
 			</dict>
 		</dict>
 	</array>
-	<!-- Allscreen takes a copy (into Documents/Inbox) rather than editing the
+	<!-- Floodfill takes a copy (into Documents/Inbox) rather than editing the
 	     file where it is. -->
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<false/>

@@ -1,5 +1,5 @@
 """Cuts the imported brushes' tip pictures in art/sheets/tips/ into one image
-per size (Allscreen/Assets.xcassets/Tips), smallest first, the same way
+per size (Floodfill/Assets.xcassets/Tips), smallest first, the same way
 extract_tools.py cuts the tools' (cropped to the tool, its far end made
 straight and long), and writes beside each a grey mask of the part that
 takes the brush's color: a brush's hairs, the charcoal's stick, the
@@ -21,7 +21,7 @@ sys.path.insert(0, HERE)
 import extract_tools as tools  # noqa: E402
 
 SHEETS = os.path.join(HERE, "sheets", "tips")
-OUT = os.path.join(HERE, "..", "Allscreen", "Assets.xcassets", "Tips")
+OUT = os.path.join(HERE, "..", "Floodfill", "Assets.xcassets", "Tips")
 
 # The tips, in the order the Import Brush sheet shows them, and what of
 # each takes the color. The names are kept with the brushes: never change

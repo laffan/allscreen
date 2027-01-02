@@ -17,9 +17,9 @@ rm -rf "$OUT/src"; mkdir -p "$OUT/src"
 mod() { "$SWIFTC" -emit-module -parse-as-library -module-name "$1" -I "$OUT" "$HERE/$1.swift" -o "$OUT/$1.swiftmodule"; }
 mod CoreGraphics; mod ImageIO; mod UniformTypeIdentifiers; mod os; mod Compression; mod CoreText
 mod Metal; mod QuartzCore; mod simd; mod UIKit; mod MetalKit; mod SwiftUI
-for f in "$ROOT"/Allscreen/App/*.swift "$ROOT"/Allscreen/Engine/*.swift; do
+for f in "$ROOT"/Floodfill/App/*.swift "$ROOT"/Floodfill/Engine/*.swift; do
   sed -e 's/@objc //' -e 's/#selector(\([A-Za-z_]*\)\(([^)]*)\)\{0,1\})/Selector("\1")/g' "$f" > "$OUT/src/$(basename "$f")"
 done
-"$SWIFTC" -wmo -emit-sil -o "$OUT/app.sil" -Xfrontend -solver-expression-time-threshold=120 -I "$OUT" -import-objc-header "$ROOT/Allscreen/Engine/Carnet-Bridging-Header.h" \
+"$SWIFTC" -wmo -emit-sil -o "$OUT/app.sil" -Xfrontend -solver-expression-time-threshold=120 -I "$OUT" -import-objc-header "$ROOT/Floodfill/Engine/Carnet-Bridging-Header.h" \
   -Xcc -DCARNET_HARNESS -Xcc -I"$ROOT/harness" "$OUT"/src/*.swift
 echo "Swift type-check OK"

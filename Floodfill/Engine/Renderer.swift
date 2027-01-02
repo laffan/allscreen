@@ -591,7 +591,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         case pieceRaster(Piece, completion: (CGImage?) -> Void)
         /// A stamp pressed onto the page (k_stamp), in canvas pixels.
         case stamp(StampPress, face: MTLTexture)
-        /// Allscreen: the open layer's ink, kept for a layer (takeLayerInk).
+        /// Floodfill: the open layer's ink, kept for a layer (takeLayerInk).
         case takeInk(UUID, version: Date, completion: ((LayerCoverage?) -> Void)?)
     }
 
@@ -611,7 +611,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// The last stamp face made into a texture, by its PNG.
     private var stampFace: (data: [UInt8], texture: MTLTexture)?
     private var edits: [Edit] = [.surface(.flat), .clear]
-    // Allscreen: the open layer's pattern, if it is a pattern layer (render
+    // Floodfill: the open layer's pattern, if it is a pattern layer (render
     // side: as the strokes redrawn so far left it). See PatternRepeat.
     private var pattern: PatternRepeat?
     /// Reference pixels the moves made or redrawn so far have slid its tile.
@@ -681,7 +681,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var layerGatherPipeline: MTLRenderPipelineState?
     /// The open layer's opacity, as it is shown (its exports are opaque).
     private var layerOpacity: Float = 1
-    /// Allscreen's print look (CARNET_COMPOSITE_PRINT): the open layer's
+    /// Floodfill's print look (CARNET_COMPOSITE_PRINT): the open layer's
     /// marks shown as flat ink in `inkColor` (its color group's), over
     /// `canvasColor`. Both sRGB 0...1. Main thread.
     var inkColor = SIMD3<Float>(0, 0, 0) {
@@ -828,7 +828,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     private func buildPipelines(_ library: MTLLibrary?) throws {
         guard let lib = library else {
-            throw NSError(domain: "Allscreen", code: 1,
+            throw NSError(domain: "Floodfill", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "default.metallib not found"])
         }
         let names = ["k_paperInit", "k_canvasClear", "k_coarsePaper", "k_coarseClear", "k_pencil", "k_inkDeposit",
@@ -838,7 +838,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                      "k_marker", "k_invert", "k_inkTake", "k_tip"]
         for n in names {
             guard let f = lib.makeFunction(name: n) else {
-                throw NSError(domain: "Allscreen", code: 2,
+                throw NSError(domain: "Floodfill", code: 2,
                               userInfo: [NSLocalizedDescriptionKey: "missing kernel \(n)"])
             }
             let p = try device.makeComputePipelineState(function: f)
@@ -1015,7 +1015,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         needsPresent = true
     }
 
-    // MARK: - Allscreen: the other layers
+    // MARK: - Floodfill: the other layers
 
     /// Shows the canvas as one layer of a project, between `under` and
     /// `over` (bottom first), at `opacity`. They are laid at the next
@@ -1461,7 +1461,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         enqueue(.coverage(completion: completion))
     }
 
-    /// Allscreen's Fill: lays `mask` (how much of each pixel to cover,
+    /// Floodfill's Fill: lays `mask` (how much of each pixel to cover,
     /// 0...255, `width` x `height` canvas pixels, its top left at canvas
     /// pixel `origin`) as flat, dry ink. It is kept as the press of a
     /// stamp whose face is the mask (CARNET_STAMP_FILL), so Undo takes it
@@ -4130,7 +4130,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         lastSimulatedTiles = plan.fine.count
 
-        // Allscreen: the other layers, laid again when they changed.
+        // Floodfill: the other layers, laid again when they changed.
         if layerRunsChanged {
             compute?.endEncoding()
             compute = nil

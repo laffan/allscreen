@@ -71,7 +71,7 @@ int main(int argc, char** argv)
         }
     }
     std::vector<uint8_t> rgb;
-    // CARNET_PRINT=1: Allscreen's print look (flat ink coverage).
+    // CARNET_PRINT=1: Floodfill's print look (flat ink coverage).
     if (std::getenv("CARNET_PRINT")) e.compositePrint(rgb); else e.composite(rgb);
     std::string path = dir + "/stamp_s" + std::to_string(surface) + ".ppm";
     FILE* f = std::fopen(path.c_str(), "wb");

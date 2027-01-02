@@ -364,7 +364,7 @@ enum Coverage {
 /// pixels become coverage: see Coverage.coverage.
 ///
 /// A file whose folders at the top level are named with hex colors
-/// ("#D8382E", or "#D8382E Shadows", as Allscreen exports them) has those
+/// ("#D8382E", or "#D8382E Shadows", as Floodfill exports them) has those
 /// folders as its groups, in exactly those colors (the first five; the
 /// rest, and every other folder and every layer outside a folder, are
 /// left unassigned, to be put in a group when the project first opens or

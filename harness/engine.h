@@ -66,7 +66,7 @@ struct Engine {
     void canvasClear();
     void setSurface(int surfaceKind);
     void pencil(const std::vector<CarnetDab>& dabs);
-    void marker(const std::vector<CarnetDab>& dabs);   // k_marker (Allscreen)
+    void marker(const std::vector<CarnetDab>& dabs);   // k_marker (Floodfill)
     void inkDeposit(const std::vector<CarnetDab>& dabs, double now = 0);
     // Tiles where the current ink stroke may stir the puddle (wet when it
     // began, as Renderer's inkStrokeOrigin); empty: nowhere, as a stroke
@@ -98,7 +98,7 @@ struct Engine {
     void composite(std::vector<uint8_t>& rgb) const;
     // Transparent export: composite on flat white, then white-to-alpha.
     void compositeClear(std::vector<uint8_t>& rgba) const;
-    // Allscreen's print look (CARNET_COMPOSITE_PRINT): coverage, black on white.
+    // Floodfill's print look (CARNET_COMPOSITE_PRINT): coverage, black on white.
     // With patternRect's width > 0, a pattern layer: every pixel shows the
     // tile (as k_composite's patternCoverageAt).
     void compositePrint(std::vector<uint8_t>& rgb) const;

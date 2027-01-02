@@ -41,8 +41,8 @@ final class DocumentLibrary {
     private(set) var projects: [Entry] = []
 
     private let folder: URL
-    private let queue = DispatchQueue(label: "io.natelaffan.allscreen.documents", qos: .utility)
-    private let canvasQueue = DispatchQueue(label: "io.natelaffan.allscreen.documents.canvas", qos: .utility)
+    private let queue = DispatchQueue(label: "io.natelaffan.floodfillstudio.documents", qos: .utility)
+    private let canvasQueue = DispatchQueue(label: "io.natelaffan.floodfillstudio.documents.canvas", qos: .utility)
     private(set) var entries: [Entry] = []
 
     init() {

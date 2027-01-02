@@ -634,7 +634,7 @@ final class CanvasViewController: UIViewController {
             center.addObserver(self, selector: #selector(appWillPause), name: name, object: nil)
         }
         // Photoshop files sent from other apps, including one that
-        // launched Allscreen.
+        // launched Floodfill.
         center.addObserver(self, selector: #selector(incomingFileArrived), name: IncomingFiles.arrived, object: nil)
         center.addObserver(self, selector: #selector(incomingFileCopying), name: IncomingFiles.copying, object: nil)
         DispatchQueue.main.async { [weak self] in self?.incomingFileArrived() }
@@ -2993,7 +2993,7 @@ final class CanvasViewController: UIViewController {
         var alignment: Int
         var tracking: Float
     }
-    private static let textStyleKey = "AllscreenTextStyle"
+    private static let textStyleKey = "FloodfillTextStyle"
 
     private func saveTextStyle(_ t: TextLayer, dpi: Float) {
         let style = TextStyle(font: t.font, points: TextLayers.points(t.size, dpi: dpi), lineHeight: t.lineHeight,
@@ -4402,7 +4402,7 @@ final class CanvasViewController: UIViewController {
     /// measured in) are 1/150 inch: a project at 300 dpi is drawn at 2.
     static func projectScale(dpi: Float) -> Float { max(dpi / 150, 0.5) }
 
-    /// Allscreen's paper: smooth, with no pattern.
+    /// Floodfill's paper: smooth, with no pattern.
     private static let paperSurface = SurfaceKind.flat.rawValue
 
     /// New Project: a name, a size in inches or centimetres (the common
@@ -7014,7 +7014,7 @@ final class CanvasViewController: UIViewController {
             hideImportProgress()
             if let sheet = importSheet, sheet.presentingViewController != nil, item.copy == nil {
                 let alert = UIAlertController(title: "Could not add the brush",
-                                              message: "Allscreen could not read “\(shown)”." + (item.failure.map { " \($0)" } ?? ""),
+                                              message: "Floodfill could not read “\(shown)”." + (item.failure.map { " \($0)" } ?? ""),
                                               preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: "OK", style: .default))
                 sheet.present(alert, animated: true)
@@ -7032,7 +7032,7 @@ final class CanvasViewController: UIViewController {
         if presentedViewController != nil { dismiss(animated: false) }
         guard let copy = item.copy else {
             hideImportProgress()
-            showMessage("Could not import", "Allscreen could not read “\(shown)”."
+            showMessage("Could not import", "Floodfill could not read “\(shown)”."
                         + (item.failure.map { " \($0)" } ?? ""))
             incomingFileArrived()
             return
@@ -7041,7 +7041,7 @@ final class CanvasViewController: UIViewController {
         guard IncomingFiles.isPhotoshop(copy) else {
             try? FileManager.default.removeItem(at: copy)
             hideImportProgress()
-            showMessage("Could not import", "“\(shown)” is not a Photoshop file or a Procreate brush. Allscreen opens Photoshop files (.psd) and Procreate brushes (.brush, .brushset) from other apps.")
+            showMessage("Could not import", "“\(shown)” is not a Photoshop file or a Procreate brush. Floodfill opens Photoshop files (.psd) and Procreate brushes (.brush, .brushset) from other apps.")
             incomingFileArrived()
             return
         }
@@ -7083,7 +7083,7 @@ final class CanvasViewController: UIViewController {
         UIView.animate(withDuration: 0.2, animations: { card.alpha = 0 }) { _ in card.removeFromSuperview() }
     }
 
-    /// iPadOS hands Allscreen a copy of a shared file in Documents/Inbox;
+    /// iPadOS hands Floodfill a copy of a shared file in Documents/Inbox;
     /// once read, the copy is not needed.
     private static func removeInboxCopy(_ url: URL) {
         guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
@@ -7180,7 +7180,7 @@ final class CanvasViewController: UIViewController {
 
     /// Reads a Photoshop file and makes a layered scrap of it, then opens it.
     /// `name`: the scrap's name (the file's own, by default); `removeAfter`:
-    /// the file is Allscreen’s own copy, deleted once read.
+    /// the file is Floodfill’s own copy, deleted once read.
     fileprivate func importPhotoshop(at url: URL, name: String? = nil, removeAfter: Bool = false) {
         guard renderer != nil, !opening, !importing else {
             if removeAfter { try? FileManager.default.removeItem(at: url) }
@@ -7214,7 +7214,7 @@ final class CanvasViewController: UIViewController {
             var reason = "The file could not be read."
             if case PSDFile.Failure.unreadable(let why)? = error as? PSDFile.Failure, !why.isEmpty { reason = why }
             if case PSDFile.Failure.tooLarge? = error as? PSDFile.Failure {
-                reason = "The picture is larger than Allscreen can open."
+                reason = "The picture is larger than Floodfill can open."
             }
             showMessage("Could not import", reason)
             return
@@ -7243,7 +7243,7 @@ final class CanvasViewController: UIViewController {
             self.browser?.refresh()
             guard let id = id else {
                 self.hideImportProgress()
-                self.showMessage("Could not import", "The file holds no layers Allscreen can read.")
+                self.showMessage("Could not import", "The file holds no layers Floodfill can read.")
                 return
             }
             // Its opening goes on the card too, which goes once it is open.
@@ -7258,7 +7258,7 @@ final class CanvasViewController: UIViewController {
                 notes.append("The file has more than \(ColorGroups.limit) groups; the last \(merged + 1) were merged into one color group.")
             }
             if hadBlendModes {
-                notes.append("Some layers use a blend mode other than Normal. Allscreen shows and exports them as Normal.")
+                notes.append("Some layers use a blend mode other than Normal. Floodfill shows and exports them as Normal.")
             }
             if !notes.isEmpty { self.showMessage("Imported", notes.joined(separator: "\n\n")) }
         })
@@ -7289,7 +7289,7 @@ final class CanvasViewController: UIViewController {
         autosave(force: true)
         refreshLayerPicture { [weak self] in
             guard let self = self, let s = self.library.stack(id) else { done(nil); return }
-            let name = self.library.entry(id)?.name ?? "Allscreen"
+            let name = self.library.entry(id)?.name ?? "Floodfill"
             self.library.readLayerPictures(s.layerIDs) { pictures in
                 let urls = ProjectExport.write(s, name: name, pictures: pictures, format: format)
                 DispatchQueue.main.async { done(urls) }

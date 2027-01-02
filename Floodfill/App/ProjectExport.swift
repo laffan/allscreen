@@ -8,7 +8,7 @@
 //   Photoshop the canvas color as the bottom layer ("Canvas"), then each
 //             color group as a folder of its layers named with its color
 //             in hex ("#D8382E", then the group's own name if it has one),
-//             every layer's pixels in its group's color (so Allscreen
+//             every layer's pixels in its group's color (so Floodfill
 //             reads the groups and colors back); anything unassigned
 //             after them, hidden, in black, under its own name
 //   Colors    for the print shop: a film per shown color group, black
@@ -140,6 +140,6 @@ enum ProjectExport {
     private static func fileName(_ name: String) -> String {
         let bad = CharacterSet(charactersIn: "/\\:?%*|\"<>")
         let clean = name.components(separatedBy: bad).joined(separator: "-").trimmingCharacters(in: .whitespaces)
-        return clean.isEmpty ? "Allscreen" : clean
+        return clean.isEmpty ? "Floodfill" : clean
     }
 }

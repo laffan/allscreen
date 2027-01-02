@@ -33,7 +33,7 @@ public struct RecordedTool {
     public var shape: Float
     /// Pencil: a water-soluble lead.
     public var soluble: Bool
-    /// Marker: a chisel nib (Allscreen); otherwise its nib sits square
+    /// Marker: a chisel nib (Floodfill); otherwise its nib sits square
     /// across the stroke.
     public var chisel: Bool
     /// The other end of the tool (a double tap on the Pencil's barrel).
@@ -653,7 +653,7 @@ public final class StrokeDocument {
     public var surface: Int
     /// Dry time at the start of the document (later changes are events).
     public var dryTime: Float?
-    /// Allscreen: a pattern layer's tile and how it repeats, where the
+    /// Floodfill: a pattern layer's tile and how it repeats, where the
     /// history starts (nil for any other layer). See PatternRepeat.
     public var pattern: PatternRepeat?
     /// How far the move tool has slid the marks (reference pixels). A
@@ -1095,7 +1095,7 @@ extension StrokeDocument {
     // a pivot (a style's grid kind 4).
     // A document with no tears is still written as version 5, so the
     // versions before tearing still open it.
-    // 16: a pattern layer (Allscreen): after the header's elapsed time, 1
+    // 16: a pattern layer (Floodfill): after the header's elapsed time, 1
     // and its repeat, copies and tile (x, y, width, height), or 0.
     // 17: a placement may be flipped (Placement.mirrored): its scale is
     // written negative.
